@@ -61,7 +61,7 @@ export function NextActions({ items, run }: { items: Proposal[]; run: (fn: () =>
                 confirmMessage: <RequestPreview request={p.action.request} note={<>{p.why} Nothing is sent until you confirm.</>} />,
                 run: async () => {
                   let ok = false;
-                  await run(async () => { const r = await api(p.action!.request.method, p.action!.request.path, p.action!.request.body); ok = true; return r; });
+                  await run(async () => { const r = await api(p.action!.request.path, p.action!.request.method, p.action!.request.body); ok = true; return r; });
                   setSettled((m) => ({ ...m, [p.id]: ok ? "ok" : "bad" }));
                 },
               }}

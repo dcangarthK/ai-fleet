@@ -37,7 +37,7 @@ export function useRunIntent() {
     });
     if (!ok) return null;
     try {
-      await api(intent.request.method, intent.request.path, intent.request.body);
+      await api(intent.request.path, intent.request.method, intent.request.body);
       return null;
     } catch (e) {
       return e instanceof Error ? e.message : String(e);

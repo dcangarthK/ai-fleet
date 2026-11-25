@@ -2547,6 +2547,19 @@ def _branch_merged_ex(repo: str | None, branch: str | None) -> tuple[bool, str, 
     return False, "cannot check: " + (out.stderr.strip() or "git failed")[:200], False
 
 
+def _branch_ref_missing(repo: str | None, branch: str | None) -> bool:
+    """True only when git positively says refs/heads/<branch> does not exist (rc 1). Any doubt returns False."""
+    import subprocess
+    if not repo or not branch or not Path(repo).is_dir():
+        return False
+    try:
+        out = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch],
+                             capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 1
+
+
 def _branch_merged(repo: str | None, branch: str | None) -> tuple[bool, str]:
     """(merged, reason), strict ancestry only. Kept 2-valued for merge_close.py, which unpacks two values."""
     merged, reason, force_delete = _branch_merged_ex(repo, branch)
@@ -2571,6 +2584,8 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
             out = dict(out)
             if branch in ("main", "master"):  # never delete the trunk, whatever the task row says
                 out.update({"branch_kept": True, "reason": "protected branch"})
+            elif await asyncio.to_thread(_branch_ref_missing, task.get("repo"), branch):
+                out.update({"branch_kept": False, "reason": "branch already deleted"})
             elif merged:
                 done = await asyncio.to_thread(
                     subprocess.run, ["git", "-C", task["repo"], "branch", "-D" if force_delete else "-d", branch],

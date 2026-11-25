@@ -877,10 +877,13 @@ class ContinuationTests(HandoffBase):
 class RecoveryTests(HandoffBase):
     def test_a_crash_between_claim_and_insert_is_recovered(self):
         src = self.build()
-        self.fail_in_db(src["id"], resolution=json.dumps({"kind": "handing_off", "at": time.time() - 700}))
+        # The claim is written fresh: the controller's poll_loop runs recover() in the background, and it would
+        # release an already-stale claim before the resolve below (a 200, not the 409). Age it by passing a later
+        # `now` to recover_claims instead, so no background round can see it as stale.
+        self.fail_in_db(src["id"], resolution=json.dumps({"kind": "handing_off", "at": time.time()}))
         r = self.c.post(f"/api/tasks/{src['id']}/resolve", json={"kind": "dismissed"}, headers=W)
         self.assertEqual(r.status_code, 409)
-        self.c.portal.call(tasks.recover)
+        self.c.portal.call(lambda: handoff.recover_claims(time.time() + 700))
         self.assertIsNone(self.get(src["id"])["resolution"])
         self.assertEqual(self.schedule(src["id"])["state"], "scheduled")
         fresh = self.build()  # a recent claim is left alone

@@ -92,6 +92,13 @@ class ControllerCleanup(unittest.TestCase):
         self.assertFalse(out["branch_kept"])
         self.assertFalse(self.branch_exists())
 
+    def test_missing_branch_reports_already_deleted(self):
+        self.assertFalse(self.branch_exists())
+        out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertFalse(out["branch_kept"])
+        self.assertEqual(out["reason"], "branch already deleted")
+        self.assertFalse(tasks._branch_merged(str(self.repo), "fleet/t-2")[0])
+
     def test_uncheckable_keeps_branch(self):
         self.task["repo"] = "/nonexistent"
         out = asyncio.run(tasks.cleanup("t-2"))

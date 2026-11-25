@@ -107,6 +107,8 @@ class BriefRouteTests(ControllerCase):
 
     def test_cost_source_fallback_order(self):
         tid = self.task(kind="draft")["id"]
+        with db() as c:  # terminal state (not in tasks.ACTIVE): the controller must not rewrite usage mid-test
+            c.execute("UPDATE tasks SET state='done' WHERE id=?", (tid,))
 
         def seen():
             single = self.c.get(f"/api/tasks/{tid}", headers=W).json()["cost_source"]

@@ -75,6 +75,16 @@ class BashRules(unittest.TestCase):
             self.assertNotIn("Bash(" + r + ")", rules)
         self.assertNotIn("Bash", rules)
 
+    def test_swift_xcode_rules(self):
+        rules = set(wprofile.BASH_RULES)
+        for r in ("swift build:*", "swift test:*", "swift run:*", "swift package resolve:*", "swift --version",
+                  "xcodebuild:*", "xcrun simctl list:*", "xcrun simctl boot:*", "xcrun simctl shutdown:*",
+                  "xcrun --find:*", "git merge:*", "git branch:*", "git show:*"):
+            self.assertIn("Bash(" + r + ")", rules)
+        for r in ("git push:*", "git reset:*", "git clean:*", "git config:*", "git remote:*", "git:*",
+                  "curl:*", "rm:*", "sudo:*", "brew:*", "swift:*", "xcrun:*", "xcrun simctl:*"):
+            self.assertNotIn("Bash(" + r + ")", rules)
+
 
 class Filter(unittest.TestCase):
     def setUp(self):

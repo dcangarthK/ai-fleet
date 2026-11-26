@@ -34,6 +34,16 @@ BASH_RULES = [
     "Bash(diff:*)", "Bash(pwd)", "Bash(npm ci --ignore-scripts)", "Bash(npm run build)",
     # G2: `cd` (quiet_bash strips a leading in-worktree cd and leaves out-of-tree ones alone) and typecheck/lint.
     "Bash(cd:*)", "Bash(npx tsc:*)", "Bash(npm run typecheck)", "Bash(npm run lint)",
+    # Swift builds: Tandem tasks stalled on Bash denials for swift (owner request, 2026-11-26).
+    "Bash(swift build:*)", "Bash(swift test:*)", "Bash(swift run:*)", "Bash(swift package resolve:*)",
+    "Bash(swift --version)",
+    # Xcode builds: Tandem tasks stalled on Bash denials for xcodebuild (owner request, 2026-11-26).
+    "Bash(xcodebuild:*)",
+    # Simulator control and toolchain lookup: stalled Tandem tasks; no install/erase/delete (2026-11-26).
+    "Bash(xcrun simctl list:*)", "Bash(xcrun simctl boot:*)", "Bash(xcrun simctl shutdown:*)",
+    "Bash(xcrun --find:*)",
+    # Local git merge/branch/show: stalled Tandem tasks needed merges; still no push/reset/clean (2026-11-26).
+    "Bash(git merge:*)", "Bash(git branch:*)", "Bash(git show:*)",
 ]
 
 # Placeholder in settings-*.json hook commands; the runner substitutes the absolute path of quiet_bash.py.

@@ -371,7 +371,7 @@ class Launch(Base):
                                 "p", [], False)  # no kind: the old launch, policy list only
         self.assertEqual(flag(allow, "--allowedTools"), NEW_HEAD +
                          "Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(grep:*),Bash(diff:*),Bash(pwd),Bash(npm ci --ignore-scripts),Bash(npm run build),"
-                         "Bash(cd:*),Bash(npx tsc:*),Bash(npm run typecheck),Bash(npm run lint)")
+                         "Bash(cd:*),Bash(npx tsc:*),Bash(npm run typecheck),Bash(npm run lint),Bash(swift build:*),Bash(swift test:*),Bash(swift run:*),Bash(swift package resolve:*),Bash(swift --version),Bash(xcodebuild:*),Bash(xcrun simctl list:*),Bash(xcrun simctl boot:*),Bash(xcrun simctl shutdown:*),Bash(xcrun --find:*),Bash(git merge:*),Bash(git branch:*),Bash(git show:*)")
 
     def test_mode_filter_applies_to_explicit_tool_lists(self):
         self.assertEqual(self.settings_allow(kind="re_review", mode="read-only", tools=["Read", "Bash", "Edit"]),
@@ -442,7 +442,7 @@ class Launch(Base):
 NEW_HEAD = "Bash(python3:*),Bash(uv run:*),Bash(scripts/gate.sh:*),Bash(./scripts/gate.sh:*),Bash(npx vitest:*),Bash(python3 -m unittest:*),Bash(npm test),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),"
 SCOPED_BASH = NEW_HEAD + "Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(grep:*)," \
               "Bash(diff:*),Bash(pwd),Bash(npm ci --ignore-scripts),Bash(npm run build)," \
-              "Bash(cd:*),Bash(npx tsc:*),Bash(npm run typecheck),Bash(npm run lint)"
+              "Bash(cd:*),Bash(npx tsc:*),Bash(npm run typecheck),Bash(npm run lint),Bash(swift build:*),Bash(swift test:*),Bash(swift run:*),Bash(swift package resolve:*),Bash(swift --version),Bash(xcodebuild:*),Bash(xcrun simctl list:*),Bash(xcrun simctl boot:*),Bash(xcrun simctl shutdown:*),Bash(xcrun --find:*),Bash(git merge:*),Bash(git branch:*),Bash(git show:*)"
 SCOPED_BUILD = "Read,Edit,Write," + SCOPED_BASH + ",Grep,Glob"
 
 

@@ -1083,7 +1083,16 @@ class PipelineTests(HandoffBase):
         current = self.pass_build(p)
         review = current["reviews"]["0"]["task_id"]
         self.assertEqual(self.get(review)["agent"], "codex")
-        self.limit(review, text=f"You've hit your usage limit. Try again at {_later_today()}.")
+        # Hold the pipeline lock while the review settles and hands off: the controller's background poll_loop would
+        # otherwise run poll_pipeline between "failed" and the end of the handoff and see a half-handled review.
+        async def limited():
+            lock = controller._pipeline_locks.setdefault(p["id"], asyncio.Lock())
+            async with lock:
+                FakeRunner.jobs[review].update(state="exited", exit_code=1, gate={"state": "skipped"},
+                                               result=f"You've hit your usage limit. Try again at {_later_today()}.")
+                await tasks.poll_task(review)
+                await handoff.after_settled(review)
+        self.c.portal.call(limited)
         self.poll(p)
         current = self.pipeline(p)
         self.assertEqual(current["state"], "review_waiting")

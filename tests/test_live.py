@@ -389,13 +389,16 @@ class PresenceTests(LiveBase):
 
         async def waiting():
             return await asyncio.to_thread(
-                lambda: self.c.get(f"/api/tasks/wait?ids={t['id']}&timeout=2", headers=self.H).json())
+                lambda: self.c.get(f"/api/tasks/wait?ids={t['id']}&timeout=30", headers=self.H).json())
 
         fut = self.c.portal.start_task_soon(waiting)
         wait_for(lambda: presence.WAITS.get("orch-1"))
         [s] = self.live()["orchestrator"]
         self.assertEqual(s["waiting_on"], [t["id"]])
-        fut.result(timeout=10)
+        # end the wait deterministically (finish the task) rather than racing a short server timeout
+        FakeRunner.jobs[t["id"]].update(state="exited", exit_code=0, result="done")
+        self.c.portal.call(tasks.poll_task, t["id"])
+        fut.result(timeout=30)
         [s] = self.live()["orchestrator"]
         self.assertIsNone(s["waiting_on"])
         self.assertEqual(s["last_wait"]["ids"], [t["id"]])

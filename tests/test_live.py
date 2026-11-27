@@ -768,6 +768,14 @@ class HeartbeatTests(LiveBase):
         self.assertNotIn("tool_heartbeat", rows[b["id"]])
 
     def test_heartbeat_never_resets_runner_fails(self):
+        # The background node poll resets runner_fails on a good poll (controller.refresh_master), which raced
+        # with this test. Stop it for the test's duration, then let any poll already in flight land first.
+        async def no_poll(client):
+            return None
+        original = controller.refresh_master
+        controller.refresh_master = no_poll
+        self.addCleanup(setattr, controller, "refresh_master", original)
+        time.sleep(0.5)
         with db() as c:
             c.execute("UPDATE nodes SET runner_fails=3 WHERE id='master'")
         try:

@@ -8,6 +8,35 @@ Bounded **build/fix only** (CRUD, refactors, test scaffolding, boilerplate). Rev
 final reviews are refused. A review of an opencode build by opencode is refused. Reviewed by Codex (owner 2026-12-02),
 or Claude when Codex is limited.
 
+## Map tasks (`kind="map"`, docs/SPEC-opencode-map.md)
+A read-only pre-refactor survey: DeepSeek reads the affected part of the repo and returns Markdown with `## Scope`,
+`## Files affected`, `## Dependency edges` (`a -> b: symbol`), `## Entry points`, `## Risks`, `## Unknowns`. The
+orchestrator hands it to the builder by hand. Example:
+
+    spawn_task(agent="opencode", model="deepseek-v4.1-flash", kind="map", mode="read-only", repo="/abs/repo",
+               paths=["master/controller"], worktree=False,
+               prompt="Map everything that touches budget.admit before I change its signature.")
+
+Rules: `mode` must be `read-only`; `paths` is required (repo-relative, no `..`, at most 2,000 tracked files by
+`git ls-files`); `gate` is ignored; per-task cap `max_cost_usd_by_kind.map` = $0.50 (price UNVERIFIED until the live
+smoke test); private repos are refused until `opencode.zero_retention_confirmed`. Stage shows as `map` on Live. The
+result is stored as the task `result` and as `map.md` in the job dir (the trimmed MCP view shows it; `full=True` for all).
+A stored budget rule that predates this change keeps `kinds: ["build","fix"]`: add `map` on the Budget page.
+
+Enforcement: the runner launches `opencode run ... --agent plan` (no `--auto`) with `OPENCODE_MAP_POLICY`
+(`nodes/runner.py`): edit, shell and browser denied outright (a prefix allow like `rg*` would also match
+`rg x; git push`), webfetch denied, the same `.env*`/`*credentials*`/`*.pem`/`*.key` read denials. OpenCode's own
+read, glob and grep tools stay. A map refuses to launch on a dirty worktree (`opencode_dirty_worktree`, exit 126). At
+launch the runner snapshots HEAD and `git status --porcelain --ignored --untracked-files=all`; after the run, a
+changed snapshot, a moved HEAD, or a failing `git diff --quiet` / `git diff --cached --quiet` fails the task as
+`wrote_files`.
+
+**Read-only agent flag: verified 2026-12-02** against OpenCode v2.4.3 on the build node. `opencode run --help` lists
+`--agent string  Agent to use` and `--auto  Auto-approve permissions that are not explicitly denied`. `opencode debug
+agents` lists `plan` (primary, "Read-only agent for exploring the codebase and planning work before implementation")
+with `edit * deny`; its only edit allow is `~/.opencode/plan/*`, outside the worktree. Choice: `--agent plan`, no
+`--auto`, plus the fleet permission block. The `wrote_files` check is the backstop.
+
 ## Setup (per node)
 1. Install OpenCode. The installer puts the binary at `~/.opencode/bin/opencode`; the runner looks there as well as on PATH.
 2. Log in to the Zen provider once: `opencode auth login` (pick OpenCode Zen) and add credit. The key stays in

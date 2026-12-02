@@ -17,12 +17,12 @@ import usage
 
 # "test" (docs/SPEC-live-monitor.md 6): a test pass on someone else's build; never seeded for Fable (CLAUDE.md rule 0)
 KINDS = ("build", "fix", "review", "re_review", "final_review", "security_review", "merge", "benchmark", "check",
-         "draft", "test", "lead")
+         "draft", "test", "lead", "map")
 REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}
 EFFORTS = ("low", "medium", "high")
 TIERS = ("cheap", "standard", "premium", "scarce")
 PAID_AGENTS = {"claude", "codex", "opencode"}
-OPENCODE_KINDS = ("build", "fix")  # hard rule: no budget_override lifts it
+OPENCODE_KINDS = ("build", "fix", "map")  # hard rule: no budget_override lifts it
 KEY_AGENTS = {"claude", "codex", "opencode", "ollama"}
 # Never a fallback source or target, and never a limit-handoff slot (docs/SPEC-opencode-builder.md A11).
 FALLBACK_AGENTS = {"claude", "codex"}
@@ -50,8 +50,10 @@ DEFAULT_RULES = {
         # not listed above: governed conservatively rather than left outside the limit breaker and concurrency.
         "claude:*": {"tier": "standard", "max_concurrent": 2, "kinds": ["*"]},
         # DeepSeek via OpenCode Zen (docs/SPEC-opencode-builder.md A9, A16): bounded build/fix only, one at a time.
-        "opencode:*": {"tier": "cheap", "max_concurrent": 1, "kinds": ["build", "fix"],
-                       "daily_tokens_soft": None, "daily_tokens_hard": 5000000, "max_cost_usd": 1},
+        "opencode:*": {"tier": "cheap", "max_concurrent": 1, "kinds": ["build", "fix", "map"],
+                       "daily_tokens_soft": None, "daily_tokens_hard": 5000000, "max_cost_usd": 1,
+                       # docs/SPEC-opencode-map.md M2: a map reads far more than a build; its own, lower cap
+                       "max_cost_usd_by_kind": {"map": 0.5}},
     },
     # The owner flips zero_retention_confirmed on the Budget page once Zen's DeepSeek provider is confirmed
     # zero-retention; until then opencode runs only on repos listed in public_repos.
@@ -91,7 +93,7 @@ FALLBACK_ENTRY = {"tier": "standard", "max_concurrent": 2, "kinds": ["*"]}
 
 TOP_KEYS = set(DEFAULT_RULES)
 MODEL_FIELDS = {"tier", "max_concurrent", "kinds", "default_effort", "daily_tokens_soft", "daily_tokens_hard",
-                "max_cost_usd"}
+                "max_cost_usd", "max_cost_usd_by_kind"}
 
 
 class GuardDetail(dict):
@@ -238,6 +240,10 @@ def validate_rules(body) -> dict:
                 raise ValueError(f"models.{key}.{field} must be a non-negative integer or null")
         if entry.get("max_cost_usd") is not None and not _number(entry["max_cost_usd"], 0):
             raise ValueError(f"models.{key}.max_cost_usd must be a positive number or null")
+        by_kind = entry.get("max_cost_usd_by_kind")
+        if by_kind is not None:
+            if not isinstance(by_kind, dict) or any(k not in KINDS or not _number(v, 0) for k, v in by_kind.items()):
+                raise ValueError(f"models.{key}.max_cost_usd_by_kind must map a kind to a positive number")
     zero = body["opencode"]
     if not isinstance(zero, dict):
         raise ValueError("opencode must be an object")
@@ -1206,12 +1212,14 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
     if agent == "opencode":
         # Hard refusals: budget_override (the owner's kind-check bypass) never lifts these (Codex review t-fc012609).
         if kind not in OPENCODE_KINDS:
-            raise Refusal(400, f"opencode is reserved for build/fix only; {kind} tasks never run on it")
+            raise Refusal(400, f"opencode is reserved for build/fix only (plus read-only map); {kind} tasks never run on it")
         retention = rules.get("opencode") or {}
         public = {os.path.realpath(r) for r in retention.get("public_repos") or [] if _abs_repo(r)}
         if not retention.get("zero_retention_confirmed") and not (repo and os.path.realpath(repo) in public):
-            raise Refusal(400, "opencode is refused on private repos until zero retention is confirmed "
-                               "(opencode.zero_retention_confirmed on the Budget page, or list the repo in "
+            raise Refusal(400, ("opencode map is refused on private repos until zero retention is confirmed: a map "
+                                "sends far more code than a build " if kind == "map" else
+                                "opencode is refused on private repos until zero retention is confirmed ")
+                               + "(opencode.zero_retention_confirmed on the Budget page, or list the repo in "
                                "opencode.public_repos)")
     resolved = model or (node_default_model(agent, node_id) if paid else None)
     key = match_key(rules, agent, resolved)
@@ -1238,6 +1246,9 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
     if paid and key is None and resolved is None:
         key = fallback_key(agent)  # an unresolved paid identity is always governed, never skipped
     entry = entry_for(rules, key, agent)
+    if kind == "map" and agent != "opencode" and "map" not in (entry.get("kinds") or []):
+        # A "*" rule does not admit map: only opencode, or a rule that names it (docs/SPEC-opencode-map.md M1).
+        raise Refusal(400, "map is an opencode-only kind")
     if key and not override and not kind_allowed(entry, kind, origin_kind):
         alternative = cheapest_for(rules, kind, exclude=key)
         reserved = ", ".join(entry.get("kinds") or [])

@@ -4,6 +4,7 @@ Run: python3 -m unittest -v tests/test_runner_opencode.py
 """
 import json
 import os
+import subprocess
 import stat
 import sys
 import tempfile
@@ -33,6 +34,18 @@ if mode == "ok":
 elif mode == "costly":
     print(json.dumps({{"type": "text", "sessionID": "ses_costly", "part": {{"type": "text", "text": "done"}}}}))
     print(json.dumps({{"type": "step_finish", "sessionID": "ses_costly", "part": {{"cost": 0.6, "tokens": {{"input": 5, "output": 1}}}}}}))
+elif mode == "writes":
+    open("new.txt", "w").write("x")
+    sys.stdout.write(open({fixture!r}).read())
+elif mode == "writes_ignored":
+    open("ignored.log", "w").write("x")
+    sys.stdout.write(open({fixture!r}).read())
+elif mode == "edits_ignored":
+    open("kept.log", "a").write("y")
+    sys.stdout.write(open({fixture!r}).read())
+elif mode == "edits":
+    open("a.py", "a").write("y = 2\\n")
+    sys.stdout.write(open({fixture!r}).read())
 elif mode == "nousage":
     print(json.dumps({{"type": "text", "sessionID": "ses_x", "part": {{"type": "text", "text": "hi"}}}}))
 elif mode == "credit":
@@ -380,6 +393,130 @@ class ProjectConfig(OpenCodeBase):
         self.assertEqual(job["state"], "exited")
         self.assertTrue(job["error"].startswith("opencode_project_config:"), job["error"])
         self.assertEqual(len(self.launches()), 1)
+
+
+class MapKind(OpenCodeBase):
+    """docs/SPEC-opencode-map.md T1-T4 (+ M7 paths on the runner side): a map is read-only and leaves no trace."""
+
+    def setUp(self):
+        super().setUp()
+        git = ["git", "-C", str(self.code)]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.code / "a.py").write_text("x = 1\n")
+        (self.code / ".gitignore").write_text("*.log\n")
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], check=True)
+
+    def map_body(self, **kw):
+        return self.body(kind="map", mode="read-only", paths=["a.py"]) | kw
+
+    def run_map(self, **kw):
+        return self.run_job(**({"kind": "map", "mode": "read-only", "paths": ["a.py"]} | kw))
+
+    def refused(self, **kw):
+        with self.assertRaises(runner.HttpError) as caught:
+            self.m.create(self.map_body(**kw))
+        self.assertEqual(caught.exception.status, 400)
+        return str(caught.exception.detail)
+
+    def test_t1_argv_uses_the_read_only_agent_and_no_auto(self):
+        cmd = self.m._command(self.job("opencode", model="deepseek-v4.1-flash", kind="map", mode="read-only"),
+                              "p", [], False)
+        self.assertEqual(cmd[cmd.index("--agent") + 1], "plan")
+        self.assertNotIn("--auto", cmd)
+        self.assertIn("--format", cmd)
+
+    def test_t1_permissions_deny_edit_and_shell(self):
+        os.environ["FAKE_MODE"] = "ok"
+        self.run_map()
+        seen = json.loads(self.launches()[0].read_text())
+        self.assertNotIn("--auto", seen["argv"])
+        config = json.loads(seen["config"])
+        self.assertEqual(config, runner.OPENCODE_MAP_POLICY)
+        perms = [(p["action"], p["resource"], p["effect"]) for p in config["permissions"]]
+        self.assertIn(("edit", "*", "deny"), perms)
+        self.assertNotIn(("edit", "*", "allow"), perms)
+        self.assertNotIn(("shell", "git commit*", "allow"), perms)
+        self.assertIn(("webfetch", "*", "deny"), perms)
+        self.assertIn(("shell", "*", "deny"), perms)
+        self.assertEqual([r for a, r, e in perms if a == "shell" and e == "allow"], [])
+        for pattern in (".env*", "*credentials*", "*.pem", "*.key"):  # edit is denied wholesale; reads stay denied
+            self.assertIn(("read", pattern, "deny"), perms)
+        # the build policy is untouched
+        self.assertIn({"action": "edit", "resource": "*", "effect": "allow"}, runner.OPENCODE_POLICY["permissions"])
+
+    def test_t2_a_map_that_writes_a_file_fails_with_wrote_files(self):
+        os.environ["FAKE_MODE"] = "writes"
+        job = self.run_map()
+        self.assertNotEqual(job["exit_code"], 0)
+        self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
+        self.assertIn("new.txt", job["error"])
+
+    def test_map_on_a_dirty_worktree_is_refused_before_launch(self):
+        (self.code / "dirty.txt").write_text("already here")
+        os.environ["FAKE_MODE"] = "ok"
+        job = self.run_map()
+        self.assertEqual(job["exit_code"], 126)
+        self.assertTrue(job["error"].startswith("opencode_dirty_worktree:"), job["error"])
+        self.assertEqual(self.launches(), [])
+
+    def test_a_map_that_writes_an_ignored_file_fails_with_wrote_files(self):
+        os.environ["FAKE_MODE"] = "writes_ignored"
+        job = self.run_map()
+        self.assertNotEqual(job["exit_code"], 0)
+        self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
+
+    def test_a_map_that_edits_a_preexisting_ignored_file_fails_with_wrote_files(self):
+        (self.code / "kept.log").write_text("x")  # ignored by the committed .gitignore, present before launch
+        os.environ["FAKE_MODE"] = "edits_ignored"
+        job = self.run_map()
+        self.assertNotEqual(job["exit_code"], 0)
+        self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
+        self.assertIn("kept.log", job["error"])
+
+    def test_a_map_that_edits_a_tracked_file_fails_with_wrote_files(self):
+        os.environ["FAKE_MODE"] = "edits"
+        job = self.run_map()
+        self.assertNotEqual(job["exit_code"], 0)
+        self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
+
+    def test_t3_result_is_saved_as_map_md_and_cost_recorded(self):
+        os.environ["FAKE_MODE"] = "ok"
+        job = self.run_map()
+        self.assertEqual(job["exit_code"], 0)
+        text = "Hello. I'm running on DeepSeek V4.1 Flash 1017."
+        self.assertEqual(job["result"], text)
+        self.assertEqual((self.fleet / "jobs" / job["id"] / "map.md").read_text(), text)
+        self.assertAlmostEqual(job["usage"]["cost_usd"], 0.00313949)
+        self.assertIsNone(job["gate"])
+
+    def test_t4_map_with_a_write_mode_is_refused(self):
+        for mode in ("auto-edit", "full", "supervised"):
+            self.assertIn("map is read-only", self.refused(mode=mode))
+        self.assertEqual(self.launches(), [])
+        with self.assertRaises(RuntimeError):
+            self.m._command(self.job("opencode", kind="map", mode="auto-edit"), "p", [], False)
+
+    def test_build_still_refuses_read_only(self):
+        with self.assertRaises(runner.HttpError):
+            self.m.create(self.body(mode="read-only"))
+
+    def test_t7_paths_required_and_file_count_bounded(self):
+        for bad in (None, [], ["../x"], ["/etc"], [""], "a.py"):
+            self.assertIn("paths", self.refused(paths=bad))
+        with patch.object(runner, "OPENCODE_MAP_MAX_FILES", 0):
+            self.assertIn("tracked files", self.refused())
+        self.assertEqual(self.launches(), [])
+
+    def test_t8_over_the_cap_is_cost_cap(self):
+        os.environ["FAKE_MODE"] = "costly"
+        job = self.run_map(max_cost_usd=0.5)
+        self.assertTrue(job["error"].startswith("opencode_cost_cap:"), job["error"])
+
+    def test_t9_runner_still_refuses_review_test_merge(self):
+        for kind in ("review", "test", "merge"):
+            with self.assertRaises(runner.HttpError):
+                self.m.create(self.body(kind=kind))
 
 
 if __name__ == "__main__":

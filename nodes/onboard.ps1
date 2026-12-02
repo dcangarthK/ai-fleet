@@ -251,6 +251,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -279,6 +280,8 @@ JOB_REQUEST_KEYS = {
     "id", "agent", "engine", "prompt", "mode", "repo", "worktree", "cwd", "model", "gate", "gate_args",
     "allowed_tools", "resume_session", "instructions", "policy", "policy_hash",
     "effort", "tools", "max_turns", "max_cost_usd",
+    # docs/SPEC-opencode-map.md M7: the repo-relative paths a map task may read
+    "paths",
     # account pools and limit handoff (docs/SPEC-limit-handoff.md 3.1, 4.3)
     "profile", "base_branch", "source_job",
     # Part H: the task kind picks the lean worker profile and the turn/context caps
@@ -855,7 +858,7 @@ CODEX_BUNDLED = (
 
 
 OPENCODE_MINUTES = 20
-OPENCODE_KINDS = ("build", "fix")
+OPENCODE_KINDS = ("build", "fix", "map")
 # The fleet's own OpenCode policy, shipped with the runner (onboard.sh/.ps1 embed this file), so it applies whatever
 # the target repo's opencode.json says. v2.4.3 names (checked with `opencode debug config` 2026-12-02): `update`,
 # `policies` (provider.use), `permissions`, `agents.title.model`; the legacy `autoupdate`, `enabled_providers`,
@@ -1048,6 +1051,25 @@ OPENCODE_POLICY = json.loads(r'''
 }
 ''')
 OPENCODE_MAX_COST_USD = 1.0
+# docs/SPEC-opencode-map.md M4: a map is read-only. `plan` is OpenCode's read-only agent (verified with
+# `opencode run --help` and `opencode debug agents`, v2.4.3, docs/OPENCODE.md); the permission block below adds to it
+# and the post-run `git status` check (M5) is the backstop.
+OPENCODE_MAP_AGENT = "plan"
+OPENCODE_MAP_MAX_FILES = 2000
+
+
+def _opencode_map_policy():
+    """The fleet policy with shell, edit and browser denied. A map keeps OpenCode's own read, glob, grep and list
+    tools; no shell at all, because a prefix allow such as `rg*` also matches `rg x; git push` (Codex review
+    2026-12-02). `edit` covers writes too (`opencode debug agents` lists no separate write action)."""
+    policy = json.loads(json.dumps(OPENCODE_POLICY))
+    kept = [rule for rule in policy["permissions"] if rule["action"] not in ("edit", "shell")]
+    kept += [{"action": action, "resource": "*", "effect": "deny"} for action in ("edit", "shell", "browser")]
+    policy["permissions"] = kept
+    return policy
+
+
+OPENCODE_MAP_POLICY = _opencode_map_policy()
 OPENCODE_ENV_DROP = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN")
 OPENCODE_FAILURES = (
     ("credit", re.compile(r"insufficient[ _-]*(?:credit|balance|funds)|\b402\b|payment required|out of credit|"
@@ -2654,6 +2676,8 @@ class JobManager:
             return job["config_refused"]
         if job.get("cost_cap_hit"):
             return "opencode_cost_cap: run stopped, cost passed $%s" % job.get("max_cost_usd")
+        if job.get("wrote_files"):
+            return "opencode_wrote_files: a map must not change files: " + ", ".join(job["wrote_files"][:10])
         if job.get("exit_code") in (0, None):
             return None
         texts = []
@@ -2766,6 +2790,10 @@ class JobManager:
             if event_type == "ollama.result":
                 result = event.get("text") or ""
         job["session_id"] = session_id or job.get("session_id")
+        if job.get("agent") == "opencode" and job.get("kind") == "map" and result.strip():
+            fd = os.open(self._job_dir(job) / "map.md", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(result)  # the whole text; `result` below is trimmed
         job["result"] = trim(result or job.get("result", ""))
         job["denials"] = denials
 
@@ -2809,6 +2837,12 @@ class JobManager:
                     # A fast run can end between two cost checks: settle it as cost_cap all the same (A16).
                     job["cost_cap_hit"] = True
                     exit_code = exit_code or 125
+                    job["exit_code"] = exit_code
+            if job.get("agent") == "opencode" and job.get("kind") == "map":
+                changed = self._map_changes(job)
+                if changed:  # M5: a map that touched the worktree fails, whatever its exit code
+                    job["wrote_files"] = changed
+                    exit_code = exit_code or 1
                     job["exit_code"] = exit_code
             self._parse_events_safe(job)
             job["exit_code"] = exit_code
@@ -3307,6 +3341,75 @@ class JobManager:
         job["group_gone"] = gone
         return gone
 
+    @staticmethod
+    def _git_ok(cwd, *args):
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True).returncode == 0
+
+    @staticmethod
+    def _map_snapshot(job):
+        """HEAD plus every status line, ignored and untracked files included; None when git can't say."""
+        status = subprocess.run(["git", "-C", job["cwd"], "status", "--porcelain", "--ignored", "--untracked-files=all"],
+                                capture_output=True, text=True)
+        head = subprocess.run(["git", "-C", job["cwd"], "rev-parse", "HEAD"], capture_output=True, text=True)
+        if status.returncode or head.returncode:
+            return None
+        lines = sorted(status.stdout.splitlines())
+        return {"head": head.stdout.strip(), "status": lines, "files": JobManager._map_untracked_files(job["cwd"], lines)}
+
+    @staticmethod
+    def _map_untracked_files(cwd, lines):
+        """Ignored and untracked paths (directories walked, .git skipped) -> [size, mtime_ns, sha256 of files up to
+        1 MB]. `git diff` skips ignored files, so an edit to one is only visible here."""
+        found = {}
+
+        def record(path):
+            try:
+                info = os.lstat(path)
+                digest = None
+                if stat.S_ISREG(info.st_mode) and info.st_size <= 1024 * 1024:
+                    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                found[os.path.relpath(path, cwd)] = [info.st_size, info.st_mtime_ns, digest]
+            except OSError:
+                found[os.path.relpath(path, cwd)] = None
+
+        for line in lines:
+            if not line.startswith(("!! ", "?? ")):
+                continue
+            path = os.path.join(cwd, line[3:])
+            if os.path.isdir(path) and not os.path.islink(path):
+                for root, dirs, names in os.walk(path):
+                    dirs[:] = [d for d in dirs if d != ".git"]
+                    for name in names:
+                        record(os.path.join(root, name))
+            else:
+                record(path)
+        return found
+
+    def _map_dirty(self, job):
+        """Why a map may not start here (its worktree must be clean), or None. Ignored files are allowed: they are
+        part of the pre-run snapshot."""
+        snap = self._map_snapshot(job)
+        if snap is None:
+            return "git status failed"
+        dirty = [line for line in snap["status"] if not line.startswith("!! ")]
+        return ", ".join(line[3:] for line in dirty[:10]) if dirty else None
+
+    def _map_changes(self, job):
+        """What a map changed: empty when the worktree is exactly as it was at launch (M5)."""
+        before, after = job.get("map_snapshot"), self._map_snapshot(job)
+        if before is None or after is None:
+            return ["(git status unavailable)"]
+        changed = [line[3:] for line in sorted(set(before["status"]) ^ set(after["status"]))]
+        old, new = before.get("files") or {}, after.get("files") or {}
+        changed += [name for name in sorted(set(old) | set(new)) if old.get(name) != new.get(name)]
+        if before["head"] != after["head"]:
+            changed.append("(HEAD moved)")
+        if not self._git_ok(job["cwd"], "diff", "--quiet"):
+            changed.append("(unstaged changes)")
+        if not self._git_ok(job["cwd"], "diff", "--cached", "--quiet"):
+            changed.append("(staged changes)")
+        return list(dict.fromkeys(changed))
+
     def _opencode_cost(self, job):
         """Cost reported so far by this run's step_finish lines (None when there are none)."""
         try:
@@ -3498,12 +3601,15 @@ class JobManager:
             raise HttpError(400, "unknown agent")
         if agent == "opencode":
             # docs/SPEC-opencode-builder.md A3/A4: build and fix only, never a free-tier model.
-            if mode not in ("auto-edit", "full"):
+            if body.get("kind") == "map":
+                if mode != "read-only":
+                    raise HttpError(400, "map is read-only: use mode=read-only")
+            elif mode not in ("auto-edit", "full"):
                 raise HttpError(400, "opencode is build/fix only: use auto-edit or full mode")
             if isinstance(body.get("model"), str) and body["model"].lower().endswith("-free"):
                 raise HttpError(400, "free opencode models are refused")
             if body.get("kind") not in OPENCODE_KINDS:
-                raise HttpError(400, "opencode is build/fix only: kind must be build or fix")
+                raise HttpError(400, "opencode is build/fix only (plus read-only map): kind must be build, fix or map")
             cap = body.get("max_cost_usd")
             if cap is not None and (isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0):
                 raise HttpError(400, "max_cost_usd must be a positive number")
@@ -3578,6 +3684,21 @@ class JobManager:
             self._check_git_common_dir(repo, policy)
         base_branch, source = self._handoff_source(body, repo)
         carried = self._continue_source(body, repo, base_branch)
+        paths = None
+        if agent == "opencode" and body.get("kind") == "map":
+            paths = body.get("paths")
+            if (not isinstance(paths, list) or not paths or any(
+                    not isinstance(item, str) or not item or item.startswith(("/", "-")) or "\x00" in item
+                    or ".." in Path(item).parts for item in paths)):
+                raise HttpError(400, "map needs paths: repo-relative files or directories, without '..'")
+            where = repo or (self.check_path(body["cwd"], policy) if body.get("cwd") else None)
+            if not where:
+                raise HttpError(400, "map needs a repo")
+            listed = subprocess.run(["git", "-C", where, "ls-files", "--", *paths], capture_output=True, text=True)
+            if listed.returncode != 0:
+                raise HttpError(400, "map paths could not be listed with git ls-files")
+            if len(listed.stdout.splitlines()) > OPENCODE_MAP_MAX_FILES:
+                raise HttpError(400, "map covers more than %d tracked files: narrow paths" % OPENCODE_MAP_MAX_FILES)
         requested_cwd = None
         if body.get("cwd"):
             # A read-only review may run inside a build job's worktree (it lives under this runner's own
@@ -3647,6 +3768,7 @@ class JobManager:
                                        policy.get("limits", {}).get("task_minutes", self.max_job_minutes),
                                        *([OPENCODE_MINUTES] if agent == "opencode" else [])),
                 "max_cost_usd": (body.get("max_cost_usd") or OPENCODE_MAX_COST_USD) if agent == "opencode" else None,
+                "paths": paths,
             }
             job["run_started_at"] = job["started_at"]
             self.jobs[job_id] = job
@@ -3843,14 +3965,19 @@ class JobManager:
             cmd += self._lean_args(job, requested)
             return cmd  # prompt arrives on stdin
         if agent == "opencode":
-            if mode not in ("auto-edit", "full"):  # also refused at submit; never launched in another mode
+            is_map = job.get("kind") == "map"
+            if is_map and mode != "read-only":  # also refused at submit; a map never runs with write access
+                raise RuntimeError("map is read-only")
+            if not is_map and mode not in ("auto-edit", "full"):  # also refused at submit
                 raise RuntimeError("opencode is build/fix only")
             prompt_file = self._job_dir(job) / ("prompt.%d.txt" % job["runs"])
             # Message first: `-f` takes a list and would swallow a positional that follows it. The brief itself
             # travels as a file so argv stays short. The repo's opencode.json carries the permission rules.
             cmd = [self.agents[agent], "run", "Carry out the task described in the attached file.",
-                   "--format", "json", "--archived", "--standalone", "--auto",
-                   "--model", opencode_model(job.get("model"))]
+                   "--format", "json", "--archived", "--standalone"]
+            # A map never gets `--auto` (no auto-approved permissions) and runs as the read-only agent.
+            cmd += ["--agent", OPENCODE_MAP_AGENT] if is_map else ["--auto"]
+            cmd += ["--model", opencode_model(job.get("model"))]
             if resume and job.get("session_id"):
                 cmd += ["--session", job["session_id"]]
             cmd += ["-f", str(prompt_file)]
@@ -3918,6 +4045,15 @@ class JobManager:
                 self.audit("opencode_project_config", "%s: %s" % (job.get("id"), error_line(problem)))
                 self._save(job)
                 return
+        if job["agent"] == "opencode" and job.get("kind") == "map":
+            dirty = self._map_dirty(job)
+            if dirty:  # fail closed before launch: a map's changes can't be told from a dirty worktree afterwards
+                message = "opencode_dirty_worktree: a map needs a clean worktree (%s)" % dirty
+                job.update({"state": "exited", "exit_code": 126, "ended_at": now(), "config_refused": message,
+                            "error": message, "result": trim(message), "usage": None})
+                self.audit("opencode_dirty_worktree", "%s: %s" % (job.get("id"), error_line(dirty)))
+                self._save(job)
+                return
         cmd = self._command(job, delivered, allowed_tools, resume)
         job_dir = self._job_dir(job)
         exit_path = job_dir / job["exit_file"]
@@ -3940,9 +4076,14 @@ class JobManager:
         if job["agent"] == "opencode":
             job["cost_prior"] = job.get("cost_total") or 0.0  # spend of earlier runs of this task
             job["cost_cap_hit"] = False
+            job["wrote_files"] = None
+            if job.get("kind") == "map":
+                job["map_snapshot"] = self._map_snapshot(job)  # what a map must leave exactly as it found it
         raw = open(events_path, "ab", buffering=0)
         env = self.agent_env(job["agent"], os.environ.copy(), job.get("profile_id"))
         env["PATH"] = agent_search_path()
+        if job["agent"] == "opencode" and job.get("kind") == "map":
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(OPENCODE_MAP_POLICY)
         if job["agent"] == "claude" and lean_profile_kind(job.get("kind")) and lean_enabled():
             env["FLEET_JOB_DIR"] = str(job_dir)  # quiet_bash saves full test output here
         try:

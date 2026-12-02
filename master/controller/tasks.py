@@ -691,11 +691,19 @@ def live_display(t: dict, now: float | None = None, ctx: DisplayContext | None =
     return {"tone": "attention", "label": "Limit cleared: resume or hand off"}
 
 
+def map_reason(task: dict, reason: str | None) -> str | None:
+    """A map run that changed the worktree fails as `wrote_files` (docs/SPEC-opencode-map.md M5). lineage.py has no
+    such reason, so it is recognised here from the runner's error text."""
+    if task.get("kind") == "map" and str(task.get("error") or "").startswith("opencode_wrote_files"):
+        return "wrote_files"
+    return reason
+
+
 def derive_reason(t: dict) -> dict:
     """Read-path only: a failed task stored before lineage has no failure_reason; work it out from its text.
     The database is not rewritten."""
     if t.get("state") in FAILURE_STATES and not t.get("failure_reason"):
-        t["failure_reason"] = failure_reason(t)
+        t["failure_reason"] = map_reason(t, failure_reason(t))
         if t["failure_reason"] == "limit" and t.get("resets_at") is None:
             ended = t.get("ended_at") or t.get("updated_at")
             if ended:
@@ -749,7 +757,7 @@ def transition(task: dict, expected: set[str], state: str, *, where_node: str | 
             fields.update(close_run(task, now))
     if state in FAILURE_STATES:
         merged = {**task, **fields}
-        reason = failure_reason(merged, None, state)
+        reason = map_reason(merged, failure_reason(merged, None, state))
         fields["failure_reason"] = reason
         if task.get("agent") == "opencode" and reason in ("auth", "credit") and task["state"] != state:
             emit(task["id"], "task.escalated", {"title": task["title"], "node": task.get("node_id"),
@@ -887,6 +895,8 @@ async def start(task: dict) -> None:
             body["max_turns"] = extra["max_turns"]
         if extra.get("max_cost_usd"):
             body["max_cost_usd"] = extra["max_cost_usd"]
+        if extra.get("paths"):
+            body["paths"] = extra["paths"]
         if extra.get("continue_job"):
             body["continue_job"] = extra["continue_job"]  # same worktree and branch as the capped task (Part H 3.3)
         if task.get("review_of"):
@@ -1433,6 +1443,8 @@ class TaskIn(BaseModel):
     pin: bool = False  # Part G: never move this queued task to another account or model
     # Part H 3.3: carry on in the capped task's worktree and branch (a fresh session). Needs replaces to be the same task.
     continue_job: str | None = None
+    # docs/SPEC-opencode-map.md M7: what a `map` task may read (repo-relative paths); required for map
+    paths: list[str] = Field(default_factory=list)
 
     @field_validator("prompt")
     @classmethod
@@ -1717,6 +1729,51 @@ def _refusal_detail(refusal: "budget.Refusal", t: "TaskIn", kind: str, rules: di
     return refusal.detail
 
 
+MAP_MAX_FILES = 2000
+MAP_PROMPT = """You are mapping part of a repository before a refactor. Read only; never edit or create files.
+Read only under these paths: {paths}
+Return Markdown with exactly these sections, in this order:
+## Scope
+## Files affected
+(one line per file: path, then one line on why)
+## Dependency edges
+(one per line: `a -> b: symbol`)
+## Entry points
+## Risks
+## Unknowns
+
+Task:
+{prompt}
+"""
+
+
+def map_submit_checks(t: "TaskIn") -> None:
+    """docs/SPEC-opencode-map.md M4, M5, M7: a map is read-only, scoped by `paths`, has no gate, and shows as stage map."""
+    if t.mode != "read-only":
+        raise HTTPException(400, "map is read-only: use mode=read-only")
+    paths = [p.strip() for p in t.paths]
+    if not paths:
+        raise HTTPException(400, "map needs paths: the repo-relative files or directories it may read")
+    for p in paths:
+        if not p or p.startswith(("/", "-")) or "\x00" in p or ".." in Path(p).parts or "\n" in p:
+            raise HTTPException(400, f"map paths must be repo-relative, without '..': {p!r}")
+    t.paths = paths
+    t.gate = None  # no gate run for a map
+    if t.stage is None:
+        t.stage = "map"
+    if t.repo and os.path.isdir(t.repo):  # the runner counts again on the node that holds the repo
+        import subprocess
+        try:
+            out = subprocess.run(["git", "-C", t.repo, "ls-files", "--", *paths], capture_output=True, text=True,
+                                 timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            out = None
+        if out is not None and out.returncode == 0 and len(out.stdout.splitlines()) > MAP_MAX_FILES:
+            raise HTTPException(400, f"map covers {len(out.stdout.splitlines())} tracked files; the limit is "
+                                     f"{MAP_MAX_FILES}: narrow paths")
+    t.prompt = MAP_PROMPT.format(paths=", ".join(paths), prompt=t.prompt.strip())
+
+
 async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None = None,
                       pipeline: bool = False) -> dict:
     """Create (and try to start) a task. `scope` is the caller's access; in-process callers are the controller.
@@ -1752,11 +1809,13 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         raise HTTPException(400, f"mode must be one of {MODES}")
     if t.agent == "ollama" and not t.model:
         raise HTTPException(400, "ollama tasks need a model")
-    if t.agent == "opencode":
+    if requested_kind == "map" and t.agent == "opencode":
+        map_submit_checks(t)
+    elif t.agent == "opencode":
         if t.mode not in ("auto-edit", "full"):
             raise HTTPException(400, "opencode is build/fix only: use auto-edit or full mode")
-        if (t.model or "").lower().endswith("-free"):
-            raise HTTPException(400, "free opencode models are refused")
+    if t.agent == "opencode" and (t.model or "").lower().endswith("-free"):
+        raise HTTPException(400, "free opencode models are refused")
     if t.trusted_bypass:
         if t.agent not in ("claude", "codex"):
             raise HTTPException(400, "skipping permission prompts is only for Claude and Codex tasks")
@@ -1993,9 +2052,12 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     if t.continue_job:
         extra["continue_job"] = t.continue_job
     if agent == "opencode":  # per-task spend cap, enforced by the runner (A16)
-        cap = (rules["models"].get(decision["key"]) or {}).get("max_cost_usd")
-        if cap:
-            extra["max_cost_usd"] = cap
+        oc_entry = rules["models"].get(decision["key"]) or {}
+        caps = [c for c in (oc_entry.get("max_cost_usd"), (oc_entry.get("max_cost_usd_by_kind") or {}).get(kind)) if c]
+        if caps:  # a per-kind cap (map: 0.50) narrows the task cap (docs/SPEC-opencode-map.md M2)
+            extra["max_cost_usd"] = min(caps)
+        if kind == "map":
+            extra["paths"] = list(t.paths)
     ids: list[str] = []
     for index, part in enumerate(parts):
         task_id = first_id if index == 0 else "t-" + secrets.token_hex(4)

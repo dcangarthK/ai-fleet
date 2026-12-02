@@ -13,6 +13,11 @@ from tests.test_tasks_lineage import fresh_loop_state
 
 import controller
 import lineage
+import task_admission
+import task_nodes
+import task_run
+import task_state
+import task_view
 import tasks
 from store import db
 
@@ -248,11 +253,14 @@ class BatchTests(DisplayBase):
                 def __exit__(self, *a):
                     return self.cm.__exit__(*a)
 
-            tasks.db = Counting
+            mods = (tasks, task_state, task_nodes, task_view, task_run, task_admission)  # each binds db itself now
+            for m in mods:
+                m.db = Counting
             try:
                 got = tasks.list_tasks(limit=2000)
             finally:
-                tasks.db = real
+                for m in mods:
+                    m.db = real
             self.assertTrue(set(ids) <= {t["id"] for t in got})
             return count["n"]
 

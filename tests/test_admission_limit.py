@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import tasks
+import task_run
 import task_nodes
 import task_state
 import task_view
@@ -30,10 +31,10 @@ def run_denial(verdict):
     with mock.patch.object(task_view, "denied_tool_names", return_value=["Bash"]), \
          mock.patch.object(task_state, "get_task", return_value=task), \
          mock.patch.object(task_state, "update"), \
-         mock.patch.object(tasks, "emit"), \
+         mock.patch.object(task_run, "emit"), \
          mock.patch.object(task_view, "approvable_tools", side_effect=lambda t, tools: list(dict.fromkeys(tools))), \
          mock.patch.object(task_state, "transition", side_effect=fake_transition), \
-         mock.patch.object(tasks, "resume", side_effect=tasks.NotAdmitted(verdict)):
+         mock.patch.object(task_run, "resume", side_effect=tasks.NotAdmitted(verdict)):
         asyncio.run(tasks.auto_approve_denials(task))
     return calls
 

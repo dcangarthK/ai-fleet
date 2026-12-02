@@ -12,6 +12,7 @@ import budget
 import handoff
 import leader
 import tasks
+import task_run
 import task_view
 from store import db
 
@@ -45,7 +46,7 @@ class CappedContinuationTests(HandoffBase):
     def test_deferred_continuation_stays_queued(self):
         src = self.build()
         FakeRunner.jobs[src["id"]].update(state="capped", exit_code=0, result="s", branch="fleet/x", gate={"state": "skipped"})
-        with patch.object(tasks, "try_start", return_value=False):  # admission deferred: no start
+        with patch.object(task_run, "try_start", return_value=False):  # admission deferred: no start
             self.c.portal.call(tasks.poll_task, src["id"])
         [new] = self.children(src["id"])
         self.assertEqual(self.get(new)["state"], "queued")
@@ -71,7 +72,7 @@ class CappedContinuationTests(HandoffBase):
     def test_continuation_chain_stops_at_the_limit(self):
         src = self.build()
         FakeRunner.jobs[src["id"]].update(state="capped", exit_code=0, result="s", branch="fleet/x", gate={"state": "skipped"})
-        with patch.object(tasks, "continuation_depth", return_value=3):
+        with patch.object(task_run, "continuation_depth", return_value=3):
             self.c.portal.call(tasks.poll_task, src["id"])
         self.assertEqual(self.children(src["id"]), [])
         with db() as c:

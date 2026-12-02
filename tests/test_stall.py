@@ -17,6 +17,7 @@ import handoff
 import live
 import stall
 import tasks
+import task_run
 import task_nodes
 import task_state
 from store import db
@@ -252,8 +253,8 @@ class VerdictTests(StallBase):
         self.set_jobs(job(t["id"]))
         # The background poll loop answers GET /jobs/{id} fine and would clear the counters set by hand below
         # (a rare race under load, also on main): freeze that clearing for this test.
-        self.addCleanup(setattr, tasks, "clear_unreachable", tasks.clear_unreachable)
-        tasks.clear_unreachable = lambda task_id: None
+        self.addCleanup(setattr, task_run, "clear_unreachable", task_run.clear_unreachable)
+        task_run.clear_unreachable = lambda task_id: None
         tasks.UNREACHABLE_POLLS[t["id"]] = 5
         tasks.UNREACHABLE_SINCE[t["id"]] = time.time() + 30  # failures began after the latest /health report
         self.assertNotEqual(self.verdict(t["id"])["kind"], "unreachable")

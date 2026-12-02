@@ -128,6 +128,7 @@ class BriefRouteTests(ControllerCase):
         self.assertEqual(seen(), "result")
 
     def test_preloaded_context_avoids_per_task_cost_query(self):
+        import task_view
         import tasks
         import ui_api
         tid = self.task(kind="draft")["id"]
@@ -160,16 +161,16 @@ class BriefRouteTests(ControllerCase):
 
         ctx = tasks.DisplayContext()
         ctx.load_cost_sources([tid])
-        with patch.object(tasks, "db", SpyDb):
+        with patch.object(task_view, "db", SpyDb):
             view = tasks.task_view(rows[0], ctx)
         self.assertEqual(view["cost_source"], "reported")
         self.assertEqual(single, [])  # preloaded: no per-row query
-        with patch.object(tasks, "db", SpyDb):
+        with patch.object(task_view, "db", SpyDb):
             tasks.task_view(rows[0])  # control: without a preload the spy sees the single-row query
         self.assertEqual(len(single), 1)
         # The work-item path preloads too (ui_api._work_members -> task_view with a loaded context).
         single.clear()
-        with patch.object(tasks, "db", SpyDb):
+        with patch.object(task_view, "db", SpyDb):
             members = ui_api._work_members(tid)
         self.assertEqual(members[0]["cost_source"], "reported")
         self.assertEqual(single, [])

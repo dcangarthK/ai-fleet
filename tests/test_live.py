@@ -24,6 +24,7 @@ import handoff
 import live
 import presence
 import tasks
+import task_run
 import task_nodes
 import task_state
 from store import db
@@ -1181,8 +1182,8 @@ class FailoverTests(LiveBase):
         # (a race under load, also on main). Stub it so only the stale start can claim the task.
         async def no_recover():
             return None
-        self.addCleanup(setattr, tasks, "recover", tasks.recover)
-        tasks.recover = no_recover
+        self.addCleanup(setattr, task_run, "recover", task_run.recover)
+        task_run.recover = no_recover
         dead = self.offline()
         live.STARTED_AT = time.time() - 120
         t = self.ok(agent="claude", model=SONNET, kind="draft")

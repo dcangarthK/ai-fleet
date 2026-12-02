@@ -1481,7 +1481,7 @@ class OpenCodeBudgetTests(unittest.TestCase):
 
     def test_failure_reasons_come_from_the_runner_error(self):
         import lineage
-        for reason in ("auth", "credit", "provider_error", "cost_cap"):
+        for reason in ("auth", "credit", "provider_error", "cost_cap", "project_config"):
             task = {"state": "failed", "agent": "opencode", "error": f"opencode_{reason}: boom"}
             self.assertEqual(lineage.failure_reason(task), reason)
         self.assertIn("credit", lineage.REASONS)
@@ -1496,6 +1496,8 @@ class OpenCodeBudgetTests(unittest.TestCase):
             self.assertNotIn(legacy, config)
         use = [(p["resource"], p["effect"]) for p in config["policies"] if p["action"] == "provider.use"]
         self.assertEqual(use, [("*", "deny"), ("opencode", "allow")])
+        for action in ("mcp.use", "skill.use", "plugin.use", "websearch.use"):
+            self.assertIn({"action": action, "resource": "*", "effect": "deny"}, config["policies"])
         self.assertEqual((config["share"], config["update"]), ("disabled", "disable"))
         self.assertNotIn("openrouter", json.dumps(config).lower())
         self.assertNotIn("mcp", config)

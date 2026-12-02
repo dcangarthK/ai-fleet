@@ -1018,6 +1018,26 @@ OPENCODE_POLICY = json.loads(r'''
       "action": "provider.use",
       "resource": "opencode",
       "effect": "allow"
+    },
+    {
+      "action": "mcp.use",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "skill.use",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "plugin.use",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "websearch.use",
+      "resource": "*",
+      "effect": "deny"
     }
   ],
   "agents": {
@@ -1035,6 +1055,37 @@ OPENCODE_FAILURES = (
     ("auth", re.compile(r"unauthori[sz]ed|\b401\b|\b403\b|invalid[ _-]*(?:api[ _-]*)?key|not logged in|"
                         r"authentication|auth(?:orization)? (?:failed|error)|opencode auth login", re.IGNORECASE)),
 )
+
+
+def opencode_project_config_problem(cwd):
+    """Why a worktree's own OpenCode config can't be trusted, or None. A repo's `.opencode/` (plugins, skills, MCP
+    servers, commands) or an `opencode.json(c)` that isn't the fleet's own file could load code before any
+    permission applies. Looked for in the working directory and every parent up to the git root (the docs say outer
+    directories rank above inner ones; that the CLI stops searching at the git root is UNVERIFIED, hence a
+    worktree-less path is scanned up to, not including, the home directory). Only a file equal to OPENCODE_POLICY passes."""
+    try:
+        here = Path(cwd).resolve()
+        home = Path.home().resolve()
+    except OSError as exc:
+        return "can't resolve %s (%s)" % (cwd, error_line(exc, 80))
+    for directory in [here, *here.parents]:
+        if directory == home and directory != here:
+            break
+        if os.path.lexists(directory / ".opencode"):
+            return "%s exists" % (directory / ".opencode")
+        for name in ("opencode.json", "opencode.jsonc"):
+            path = directory / name
+            if not os.path.lexists(path):
+                continue
+            try:
+                same = json.loads(path.read_text(encoding="utf-8")) == OPENCODE_POLICY
+            except (OSError, ValueError):
+                same = False
+            if not same:
+                return "%s is not the fleet's own opencode.json" % path
+        if os.path.lexists(directory / ".git"):
+            break
+    return None
 
 
 def opencode_model(model):
@@ -2599,6 +2650,8 @@ class JobManager:
         from stderr lines and `error` events of this run; a cost-cap stop sets it itself."""
         if job.get("agent") != "opencode":
             return None
+        if job.get("config_refused"):
+            return job["config_refused"]
         if job.get("cost_cap_hit"):
             return "opencode_cost_cap: run stopped, cost passed $%s" % job.get("max_cost_usd")
         if job.get("exit_code") in (0, None):
@@ -3853,6 +3906,18 @@ class JobManager:
         if job["agent"] != "ollama" and job.get("instructions"):
             delivered = ("<fleet-instructions>\n" + job["instructions"]
                          + "\n</fleet-instructions>\n\n" + prompt)
+        if job["agent"] == "opencode":
+            problem = opencode_project_config_problem(job["cwd"])
+            if problem:  # fail closed: nothing of the repo's config may load before the fleet policy applies
+                message = ("opencode_project_config: refused to launch, the target repo carries its own OpenCode "
+                           "config (%s). Remove it, or run this task on another agent." % problem)
+                job.update({"state": "exited", "exit_code": 126, "ended_at": now(), "config_refused": message,
+                            "error": message, "result": trim(message), "usage": None})
+                if job.get("gate"):
+                    job["gate"]["state"] = "skipped"
+                self.audit("opencode_project_config", "%s: %s" % (job.get("id"), error_line(problem)))
+                self._save(job)
+                return
         cmd = self._command(job, delivered, allowed_tools, resume)
         job_dir = self._job_dir(job)
         exit_path = job_dir / job["exit_file"]

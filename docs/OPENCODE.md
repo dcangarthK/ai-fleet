@@ -32,7 +32,7 @@ supervised and read-only modes are refused at submit. `*-free` models are refuse
   (the controller refuses too, from `agent_usage`). Wall-clock limit 20 minutes.
 - Hard refusals that `budget_override` never lifts: kinds other than build/fix, and the zero-retention gate. The runner
   also refuses any job whose kind isn't build/fix. `independence="waived"` can't let opencode review an opencode build. Split big specs; don't raise timeouts.
-- Failure reasons: `opencode_auth`, `opencode_credit`, `opencode_provider_error`, `opencode_cost_cap`. On any of
+- Failure reasons: `opencode_auth`, `opencode_credit`, `opencode_provider_error`, `opencode_cost_cap`, `opencode_project_config`. On any of
   these stop and tell the owner. No retry elsewhere: opencode is never a fallback or handoff target
   (`allow_cross_vendor` stays false, never in `limits.fallbacks`).
 - Private repos are refused until the owner sets `opencode.zero_retention_confirmed` to true on the Budget page.
@@ -48,6 +48,17 @@ repo's own `opencode.json` can't replace it. Inherited `OPENCODE_CONFIG*` variab
 - Model and title model pinned to Zen DeepSeek, no MCP servers, webfetch denied, read/edit of `.env*`, `*credentials*`,
   `*.pem`, `*.key` denied, shell denied except git status/diff/log/add/commit, ls and test commands; `git push`,
   `git remote`, `git config` denied.
+- Code-loading domains denied (`policies`, names from https://opencode.ai/docs/policies/ and accepted by v2.4.3's
+  `debug config`): `mcp.use`, `skill.use`, `plugin.use`, `websearch.use`, each `*` deny, never followed by an allow.
+  Per those docs, policies from broader configuration are evaluated after narrower ones and the last match wins, but
+  where inline `OPENCODE_CONFIG_CONTENT` ranks is UNVERIFIED, so the denies are backed by a launch check:
+- **Launch check (fail closed).** Before every launch and resume the runner looks in the working directory and each
+  parent up to the git root (a path with no git root: up to, not including, the home directory) for `.opencode/`
+  or an `opencode.json`/`opencode.jsonc`. Any `.opencode/`, and any file whose parsed content differs from the fleet
+  policy, refuses the job: state `exited`, exit 126, error `opencode_project_config: ...`, failure reason
+  `project_config` (shown as "Failed: repo has OpenCode config"). The ai-fleet repo passes (its file equals the
+  policy). Whether the CLI searches above the git root is UNVERIFIED; the docs only say outer directories outrank
+  inner ones. `debug config` does load `.opencode/opencode.json` as a source, which is why the check exists.
 - UNVERIFIED: that the CLI decides by last matching rule. `opencode debug agents` lists the inline policy after the
   project's rules, which is the order the policy relies on. The project config can't be switched off:
   `OPENCODE_DISABLE_PROJECT_CONFIG` and `OPENCODE_CONFIG_PROJECT_DISABLE` exist in the binary but behaved unexpectedly

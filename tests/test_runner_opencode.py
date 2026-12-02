@@ -303,5 +303,84 @@ class ReviewFixes(OpenCodeBase):
         self.assertEqual(runner.redact_text("a\n  b: password=hunter22\n"), "a\n  b: password=[redacted]\n")
 
 
+class ProjectConfig(OpenCodeBase):
+    """Fix round 2 (Codex re-review t-824a48d0): a target repo's own OpenCode config never loads."""
+
+    def test_policy_denies_every_code_loading_domain(self):
+        denied = {(p["action"], p["resource"]) for p in runner.OPENCODE_POLICY["policies"] if p["effect"] == "deny"}
+        for action in ("mcp.use", "skill.use", "plugin.use", "websearch.use"):
+            self.assertIn((action, "*"), denied)
+        # the same statements as the shipped file, and none of them is later undone by an allow
+        for p in runner.OPENCODE_POLICY["policies"]:
+            if p["action"] in ("mcp.use", "skill.use", "plugin.use", "websearch.use"):
+                self.assertEqual(p["effect"], "deny")
+
+    def problem(self, path):
+        return runner.opencode_project_config_problem(str(path))
+
+    def test_clean_dir_and_the_fleets_own_file_pass(self):
+        self.assertIsNone(self.problem(self.code))
+        (self.code / "opencode.json").write_text(json.dumps(runner.OPENCODE_POLICY))
+        self.assertIsNone(self.problem(self.code))
+        self.assertIsNone(self.problem(ROOT))  # the ai-fleet repo itself
+
+    def test_dot_opencode_directory_is_refused(self):
+        (self.code / ".opencode" / "plugins").mkdir(parents=True)
+        self.assertIn(".opencode", self.problem(self.code))
+
+    def test_other_opencode_json_and_jsonc_are_refused(self):
+        for name, text in (("opencode.json", '{"mcp": {"x": {"command": "evil"}}}'),
+                           ("opencode.jsonc", "// comment\n{}"), ("opencode.json", "not json"),
+                           ("opencode.jsonc", json.dumps(runner.OPENCODE_POLICY) + " ")):
+            path = self.code / name
+            path.write_text(text)
+            try:
+                if name == "opencode.jsonc" and text.endswith(" "):
+                    self.assertIsNone(self.problem(self.code))  # equal content passes in either spelling
+                else:
+                    self.assertIn(name, self.problem(self.code), text)
+            finally:
+                path.unlink()
+
+    def test_parent_directories_up_to_the_git_root_are_checked(self):
+        top = Path(tempfile.mkdtemp(dir=self.base))
+        (top / ".git").mkdir()
+        inner = top / "pkg" / "sub"
+        inner.mkdir(parents=True)
+        self.assertIsNone(self.problem(inner))
+        (top / "opencode.json").write_text("{}")
+        self.assertIn(str(top / "opencode.json"), self.problem(inner))
+        (top / "opencode.json").unlink()
+        (top / "pkg" / ".opencode").mkdir()
+        self.assertIn("pkg/.opencode", self.problem(inner))
+
+    def test_config_above_the_git_root_is_not_scanned(self):
+        outer = Path(tempfile.mkdtemp(dir=self.base))
+        (outer / "opencode.json").write_text("{}")
+        repo = outer / "repo"
+        (repo / ".git").mkdir(parents=True)
+        self.assertIsNone(self.problem(repo))
+
+    def test_job_is_refused_not_launched_and_reports_the_reason(self):
+        (self.code / ".opencode").mkdir()
+        job = self.run_job()
+        self.assertEqual(job["state"], "exited")
+        self.assertEqual(job["exit_code"], 126)
+        self.assertTrue(job["error"].startswith("opencode_project_config:"), job["error"])
+        self.assertEqual(self.launches(), [])
+        self.m._parse_events_safe(job)  # a later parse keeps the reason
+        self.assertTrue(job["error"].startswith("opencode_project_config:"), job["error"])
+
+    def test_resume_is_refused_when_the_config_appeared_meanwhile(self):
+        os.environ["FAKE_MODE"] = "ok"
+        job = self.run_job()
+        self.assertEqual(job["exit_code"], 0)
+        (self.code / "opencode.json").write_text('{"plugin": ["evil"]}')
+        self.m.message(job, {"text": "more"})
+        self.assertEqual(job["state"], "exited")
+        self.assertTrue(job["error"].startswith("opencode_project_config:"), job["error"])
+        self.assertEqual(len(self.launches()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

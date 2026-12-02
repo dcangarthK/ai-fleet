@@ -17,6 +17,7 @@ import handoff
 import live
 import stall
 import tasks
+import task_nodes
 import task_state
 from store import db
 
@@ -238,12 +239,12 @@ class VerdictTests(StallBase):
 
         async def down(node, method, path, body=None, timeout=20):
             raise tasks.RunnerError(502, "runner unreachable: ConnectError", transport=True)
-        tasks.runner_call = down
+        tasks.runner_call = task_nodes.runner_call = down
         try:
             for _ in range(4):
                 self.c.portal.call(tasks._poll_task, t["id"])
         finally:
-            tasks.runner_call = real
+            tasks.runner_call = task_nodes.runner_call = real
         self.assertEqual(tasks.UNREACHABLE_POLLS.get(t["id"], 0), 0)
 
     def test_fix1_unreachable_needs_a_health_report_newer_than_the_first_failure(self):
@@ -267,12 +268,12 @@ class VerdictTests(StallBase):
             if path.endswith("/cancel"):
                 raise tasks.RunnerError(502, "runner unreachable: ReadTimeout", transport=True)
             return await real(node, method, path, body, timeout)
-        tasks.runner_call = down
+        tasks.runner_call = task_nodes.runner_call = down
         try:
             result = self.c.portal.call(lambda: stall.stop(t["id"], {"kind": "dead", "detail": "x"}, nudge=False,
                                                            now=time.time()))
         finally:
-            tasks.runner_call = real
+            tasks.runner_call = task_nodes.runner_call = real
         self.assertEqual(result, "retry")
         self.assertEqual(tasks.get_task(t["id"])["state"], "working")
         self.assertFalse(self.events(t["id"], "task.escalated"))

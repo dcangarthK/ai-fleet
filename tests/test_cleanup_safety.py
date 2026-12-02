@@ -16,6 +16,7 @@ from tests.test_controller import TMP  # noqa: E402,F401  (sets up the controlle
 from tests.test_runner_budget import Base  # noqa: E402
 
 import tasks  # noqa: E402
+import task_nodes  # noqa: E402
 import task_state  # noqa: E402
 
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
@@ -67,13 +68,13 @@ class ControllerCleanup(unittest.TestCase):
 
         async def fake_call(*a, **k):
             return {"id": "t-2"}
-        tasks.node_of = lambda t: {}
-        tasks.runner_call = fake_call
+        task_nodes.node_of = lambda t: {}
+        task_nodes.runner_call = fake_call
         tasks.emit = lambda *a, **k: None
         tasks._locks.clear()
 
     def tearDown(self):
-        task_state.get_task, tasks.node_of, tasks.runner_call, tasks.emit = self.saved
+        task_state.get_task, task_nodes.node_of, task_nodes.runner_call, tasks.emit = self.saved
         self.tmp.cleanup()
 
     def branch_exists(self):

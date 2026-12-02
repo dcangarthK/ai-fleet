@@ -16,6 +16,7 @@ import budget
 import capacity
 import handoff
 import tasks
+import task_nodes
 import usage
 from store import db
 
@@ -55,13 +56,13 @@ class RestartCapTests(CapacityBase):
         async def refuse(*args, **kw):
             raise HTTPException(409, "runner refused")
 
-        tasks.runner_call = refuse
+        tasks.runner_call = task_nodes.runner_call = refuse
         try:
             for i in range(3):
                 self.assertEqual(tasks.get_task(task["id"])["state"], "queued", i)
                 self.assertFalse(self.c.portal.call(capacity.restart_requeued, tasks.get_task(task["id"])))
         finally:
-            tasks.runner_call = real
+            tasks.runner_call = task_nodes.runner_call = real
         after = tasks.get_task(task["id"])
         self.assertEqual(len([e for e in events_of("task.restart_failed") if e["task_id"] == task["id"]]), 3)
         gave_up = [e for e in events_of("task.restart_gave_up") if e["task_id"] == task["id"]]
@@ -77,11 +78,11 @@ class RestartCapTests(CapacityBase):
         async def refuse(*args, **kw):
             raise HTTPException(409, "runner refused")
 
-        tasks.runner_call = refuse
+        tasks.runner_call = task_nodes.runner_call = refuse
         try:
             self.c.portal.call(capacity.restart_requeued, tasks.get_task(task["id"]))
         finally:
-            tasks.runner_call = real
+            tasks.runner_call = task_nodes.runner_call = real
         self.assertEqual(tasks.get_task(task["id"])["state"], "queued")
         self.assertFalse(events_of("task.restart_gave_up"))
 

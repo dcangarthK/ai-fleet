@@ -43,6 +43,7 @@ from store import db, task_root
 
 import task_view as task_view_module
 import task_state
+import task_nodes
 import task_git
 
 # Re-exports: every name that moved out is still reachable as tasks.<name> (docs/SPEC-tasks-split.md S2).
@@ -89,6 +90,60 @@ from task_state import (  # noqa: F401
     outcome,
     gate_field,
     gate_failures,
+)
+from task_nodes import (  # noqa: F401
+    rank,
+    local_minute,
+    effective_policy,
+    runner_url,
+    RunnerError,
+    node_runner_token,
+    relay_token,
+    runner_call,
+    runner_health,
+    NODE_ID_RE,
+    HEALTH_FIELDS,
+    POSTURE_STATUS,
+    POSTURE_BACKENDS,
+    clean_firewall,
+    clean_inventory,
+    MAX_HEALTH_JOBS,
+    JOB_ID_RE,
+    ACTIVITY_SOURCES,
+    _number_or_none,
+    clean_jobs,
+    clean_health,
+    merge_health,
+    health_age,
+    node_rows,
+    ceiling,
+    eligible,
+    HEARTBEAT_TTL,
+    NODE_POLL_SECONDS,
+    in_startup_grace,
+    runner_offline,
+    warm_models,
+    warm_models_by_engine,
+    ram,
+    temporary_reason,
+    stored_escalation_policy,
+    _esc_view,
+    LABEL_RE,
+    PROFILE_RE,
+    profile_support,
+    signed_out,
+    node_slots,
+    usable,
+    placement,
+    accounts_of,
+    pick_node,
+    node_of,
+    budget_support,
+    local_engine,
+    launch_tools,
+    CONTINUE_RETRY,
+    TRANSIENT_INELIGIBLE,
+    node_hold,
 )
 from task_git import (  # noqa: F401
     AUTOSAVE_SUBJECT,
@@ -141,6 +196,58 @@ __all__ = [
     "outcome",
     "gate_field",
     "gate_failures",
+    "rank",
+    "local_minute",
+    "effective_policy",
+    "runner_url",
+    "RunnerError",
+    "node_runner_token",
+    "relay_token",
+    "runner_call",
+    "runner_health",
+    "NODE_ID_RE",
+    "HEALTH_FIELDS",
+    "POSTURE_STATUS",
+    "POSTURE_BACKENDS",
+    "clean_firewall",
+    "clean_inventory",
+    "MAX_HEALTH_JOBS",
+    "JOB_ID_RE",
+    "ACTIVITY_SOURCES",
+    "_number_or_none",
+    "clean_jobs",
+    "clean_health",
+    "merge_health",
+    "health_age",
+    "node_rows",
+    "ceiling",
+    "eligible",
+    "HEARTBEAT_TTL",
+    "NODE_POLL_SECONDS",
+    "in_startup_grace",
+    "runner_offline",
+    "warm_models",
+    "warm_models_by_engine",
+    "ram",
+    "temporary_reason",
+    "stored_escalation_policy",
+    "_esc_view",
+    "LABEL_RE",
+    "PROFILE_RE",
+    "profile_support",
+    "signed_out",
+    "node_slots",
+    "usable",
+    "placement",
+    "accounts_of",
+    "pick_node",
+    "node_of",
+    "budget_support",
+    "local_engine",
+    "launch_tools",
+    "CONTINUE_RETRY",
+    "TRANSIENT_INELIGIBLE",
+    "node_hold",
     "AUTOSAVE_SUBJECT",
     "CACHE_DIRS",
     "_is_noise_path",
@@ -154,498 +261,6 @@ __all__ = [
 router = APIRouter()
 
 
-def rank(mode: str) -> int:
-    return task_state.MODES.index(mode)
-
-
-def local_minute() -> int:
-    """Master-local minute of day; kept injectable for scheduler tests."""
-    current = datetime.datetime.now().astimezone()
-    return current.hour * 60 + current.minute
-
-
-def effective_policy(node: str, role: str | None, agent: str, task_policy: dict | None = None,
-                     skill_ids: list[str] | None = None) -> dict:
-    """Load the newest applicable layers and compute the immutable task snapshot."""
-    wanted = [("fleet", "*", "fleet"), ("node", node, f"node:{node}")]
-    if role:
-        wanted.append(("role", role, f"role:{role}"))
-    wanted.append(("agent", agent, f"agent:{agent}"))
-    layers = []
-    with db() as c:
-        for scope, scope_id, label in wanted:
-            instruction = c.execute(
-                "SELECT text FROM instructions WHERE scope=? AND scope_id=? ORDER BY version DESC LIMIT 1",
-                (scope, scope_id)).fetchone()
-            policy = c.execute(
-                "SELECT body FROM policies WHERE scope=? AND scope_id=? ORDER BY version DESC LIMIT 1",
-                (scope, scope_id)).fetchone()
-            if instruction or policy:
-                layers.append({"layer": label, "instructions": instruction["text"] if instruction else None,
-                               "policy": json.loads(policy["body"]) if policy else {}})
-    if task_policy is not None:
-        fleet_policy.validate(task_policy)
-        layers.append({"layer": "task", "instructions": None, "policy": task_policy})
-    effective = fleet_policy.merge(layers)
-    return fleet_skills.add_to_effective(effective, fleet_skills.snapshot(node, role, agent, skill_ids))
-
-
-# ---------- runner client ----------
-
-def runner_url(node: dict) -> str:
-    return task_state.LOCAL_RUNNER if node["id"] == task_state.MASTER_ID else f"http://{node['ip']}:{task_state.RUNNER_PORT}"
-
-
-class RunnerError(HTTPException):
-    """`transport` is True when the runner never answered (connection refused, timeout): not an HTTP error answer."""
-    def __init__(self, status_code: int, detail: str, transport: bool = False):
-        super().__init__(status_code, detail)
-        self.transport = transport
-
-
-def node_runner_token(node: dict | str) -> str:
-    node_id = node if isinstance(node, str) else node["id"]
-    with db() as c:
-        row = c.execute("SELECT runner_token FROM nodes WHERE id=?", (node_id,)).fetchone()
-    if row and row["runner_token"]:
-        return row["runner_token"]
-    if task_state.RUNNER_TOKEN:
-        return task_state.RUNNER_TOKEN
-    if node_id == task_state.MASTER_ID:
-        token_path = Path(task_state.FLEET_DIR).expanduser() / "runner.token" if task_state.FLEET_DIR else Path.home() / ".ai-fleet/runner.token"
-        try:
-            return token_path.read_text(encoding="utf-8").strip()
-        except OSError:
-            pass
-    return ""
-
-
-def relay_token(node_token: str) -> str:
-    """The LiteLLM credential for a node's runner relay (docs/SPEC-relay-routing.md 1): HMAC-SHA256 of the node's own
-    runner token. It opens only POST /v1/chat/completions on that runner. Never derived from the global fallback."""
-    return hmac.new(node_token.encode("utf-8"), b"relay-chat-v1", hashlib.sha256).hexdigest()
-
-
-async def runner_call(node: dict, method: str, path: str, body: dict | None = None, timeout: float = 20) -> dict:
-    token = node_runner_token(node)
-    headers = {"X-Runner-Token": token} if token else {}
-    try:
-        async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
-            r = await client.request(method, runner_url(node) + path, json=body, headers=headers)
-    except httpx.HTTPError as e:
-        raise RunnerError(502, f"runner unreachable: {e.__class__.__name__}", transport=True)
-    if r.is_error:
-        detail = r.json().get("detail", r.text) if r.content else r.reason_phrase
-        raise RunnerError(502 if r.status_code >= 500 else r.status_code, f"runner: {detail}")
-    return r.json()
-
-
-async def runner_health(client: httpx.AsyncClient, base: str, node: dict | str = task_state.MASTER_ID) -> dict | None:
-    token = node_runner_token(node)
-    headers = {"X-Runner-Token": token} if token else {}
-    node_id = node if isinstance(node, str) else node["id"]
-    if NODE_ID_RE.fullmatch(node_id or ""):
-        # The runner learns its node id from us (docs/SPEC-live-monitor.md 12.1), for its signed heartbeats.
-        headers["X-Fleet-Node-Id"] = node_id
-    try:
-        r = await client.get(f"{base}/health", timeout=3, headers=headers)
-        r.raise_for_status()
-        body = r.json()
-        return clean_health(body) if isinstance(body, dict) and body.get("ok") else None
-    except (httpx.HTTPError, ValueError):
-        return None
-
-
-NODE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
-# The /health fields the controller keeps, whether polled or pushed in a heartbeat (live monitor 12.1): a
-# heartbeat can claim nothing a poll couldn't, and unknown fields are dropped.
-HEALTH_FIELDS = {"ok", "version", "digest", "power", "max_mode", "agents", "engines", "running", "gate_profiles",
-                 "allow_raw_gates", "allowed_roots", "max_jobs", "models", "policy", "network", "budget",
-                 "codex_profile", "claude_profile", "profiles", "checkpoint", "default_models", "metrics", "heartbeat",
-                 "age_s", "codex_rate_limits", "capacity", "services", "firewall", "inventory",
-                 "relay_chat"}
-POSTURE_STATUS = ("pass", "warn", "fail", "unknown")
-POSTURE_BACKENDS = ("macos-pf", "macos-application-firewall", "windows-defender", "unknown")
-
-
-def clean_firewall(value) -> dict:
-    """The runner's posture object (docs/SPEC-networking.md 5.2), parsed field by field: an unknown status or backend
-    becomes "unknown", wrong types become null, details are at most 12 short strings."""
-    raw = value if isinstance(value, dict) else {}
-
-    def flag(name):
-        return raw[name] if isinstance(raw.get(name), bool) else None
-    details = [d[:160] for d in raw.get("details") or [] if isinstance(d, str)][:12] if isinstance(raw.get("details"), list) else []
-    return {"checked_at": _number_or_none(raw.get("checked_at"), 1e12),
-            "age_s": _number_or_none(raw.get("age_s"), 365 * 86400),
-            "status": raw["status"] if raw.get("status") in POSTURE_STATUS else "unknown",
-            "backend": raw["backend"] if raw.get("backend") in POSTURE_BACKENDS else "unknown",
-            "runner_tailnet_only": flag("runner_tailnet_only"), "engine_loopback_only": flag("engine_loopback_only"),
-            "ipv6_wildcard": flag("ipv6_wildcard"), "details": details}
-
-
-def clean_inventory(value) -> dict:
-    hardware = value.get("hardware") if isinstance(value, dict) and isinstance(value.get("hardware"), dict) else {}
-    return {"hardware": {k: _number_or_none(hardware.get(k), 1e6) for k in ("ram_gb", "cores")}}
-
-
-MAX_HEALTH_JOBS = 32
-JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-ACTIVITY_SOURCES = ("output", "files", "cpu", "session")
-
-
-def _number_or_none(value, cap: float) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
-        return None
-    return float(min(value, cap))
-
-
-def clean_jobs(value) -> list[dict] | None:
-    """The runner's per-job activity (docs/SPEC-stall-reroute.md 12.8), parsed explicitly: at most 32 entries, only
-    the contract's fields, wrong types become null. None when the value isn't a list (the field is dropped)."""
-    if not isinstance(value, list):
-        return None
-    out = []
-    for entry in value:
-        if len(out) >= MAX_HEALTH_JOBS:
-            break
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not JOB_ID_RE.fullmatch(entry["id"]):
-            continue
-        state = entry.get("state")
-        out.append({"id": entry["id"],
-                    "state": state if isinstance(state, str) and len(state) <= 16 else None,
-                    "alive": entry["alive"] if isinstance(entry.get("alive"), bool) else None,
-                    "gate_alive": entry["gate_alive"] if isinstance(entry.get("gate_alive"), bool) else None,
-                    # computed on the runner's clock, so clock skew doesn't matter; capped at a week
-                    "idle_s": _number_or_none(entry.get("idle_s"), 7 * 86400),
-                    "activity_src": entry["activity_src"] if entry.get("activity_src") in ACTIVITY_SOURCES else None,
-                    "cpu_s": _number_or_none(entry.get("cpu_s"), 1e9)})
-    return out
-
-
-def clean_health(body: dict) -> dict:
-    out = {k: v for k, v in body.items() if k in HEALTH_FIELDS}
-    if "codex_rate_limits" in out:
-        out["codex_rate_limits"] = budget.clean_codex_rate_limits(out["codex_rate_limits"])
-    if "firewall" in out:
-        out["firewall"] = clean_firewall(out["firewall"])
-    if "inventory" in out:
-        out["inventory"] = clean_inventory(out["inventory"])
-    if "services" in out:  # Part G 7: {name: {"up": bool}} for claude-mem / controller worker, nothing else kept
-        raw = out["services"] if isinstance(out["services"], dict) else {}
-        out["services"] = {k: {"up": bool(v.get("up"))} for k, v in raw.items()
-                           if isinstance(k, str) and len(k) <= 40 and isinstance(v, dict) and "up" in v}
-    if "capacity" in out:  # Part G 1: observed_at is on this controller's clock (the runner's age_s, not its time)
-        out["capacity"] = capacity_usage.clean_capacity(out["capacity"], time.time())
-    jobs = clean_jobs(body.get("jobs")) if "jobs" in body else None
-    if jobs is not None:
-        out["jobs"] = jobs
-    return out
-
-
-def merge_health(stored: dict, body: dict) -> dict:
-    """A heartbeat's report over the stored one. A report without "jobs" (an older runner) removes the stored list,
-    so stale job data never looks fresh (its verdict is "unknown")."""
-    out = {**stored, **clean_health(body)}
-    if "jobs" not in clean_health(body):
-        out.pop("jobs", None)
-    out["relay_chat"] = body.get("relay_chat") is True  # a downgraded runner loses the flag on its next heartbeat
-    return out
-
-
-def health_age(body: dict | None) -> float | None:
-    """The runner's own age of its cached metrics (the body's age_s, or the metrics block's)."""
-    if not isinstance(body, dict):
-        return None
-    for value in (body.get("age_s"), (body.get("metrics") or {}).get("age_s") if isinstance(body.get("metrics"), dict) else None):
-        if isinstance(value, (int, float)) and value >= 0:
-            return float(value)
-    return None
-
-
-# ---------- scheduling ----------
-
-def node_rows() -> list[dict]:
-    with db() as c:
-        rows = [dict(r) for r in c.execute("SELECT * FROM nodes")]
-        running = dict(c.execute(
-            "SELECT node_id, COUNT(*) FROM tasks WHERE state IN ('starting','working') GROUP BY node_id").fetchall())
-    # A snapshot: sync endpoints call this from a worker thread while the loop adds and removes reservations.
-    for _key, _account, node_id in list(budget.RESERVED.values()):  # admitted continuations hold the node's slot too
-        running[node_id] = running.get(node_id, 0) + 1
-    for n in rows:
-        n.pop("runner_token", None)
-        n["runner"] = json.loads(n["runner"]) if n.get("runner") else None
-        n["models"] = json.loads(n["models"] or "[]")
-        n["inventory"] = json.loads(n["inventory"]) if n.get("inventory") else None
-        n["running_tasks"] = running.get(n["id"], 0)
-    return rows
-
-
-def ceiling(node: dict) -> str:
-    """Effective mode ceiling: the stricter of the dashboard setting and the node's own runner config."""
-    runner_max = (node["runner"] or {}).get("max_mode", "read-only")
-    mine = node.get("ceiling") or task_state.DEFAULT_MODE
-    return min(mine, runner_max if runner_max in task_state.MODES else "read-only", key=rank)
-
-
-def eligible(node: dict, agent: str, model: str | None, mode: str, gate: str | None = None,
-             policy: dict | None = None, escalation: bool = False, engine: str = "ollama") -> str | None:
-    """None if the node can take the task, else the reason it can't.
-
-    ``escalation`` marks a grounded-ask escalation task. It only ever adds a requirement: the agent must still be
-    in the merged (fleet, node, role, agent, task) ``escalation.agents`` allow-list. Default is none.
-    """
-    if node["status"] != "approved":
-        return "not approved"
-    offline = runner_offline(node)
-    if offline:
-        return offline
-    dmr = agent == "ollama" and engine == "dmr"
-    dmr_status = (node["runner"].get("engines") or {}).get("dmr") or {}
-    if dmr:  # DMR is reported only under engines, never as the ollama agent
-        if dmr_status.get("reachable") is not True:
-            return "no dmr engine on this node"
-    elif not (node["runner"].get("agents") or {}).get(agent):
-        return "no node has opencode" if agent == "opencode" else f"no {agent} on this node"
-    power = node["runner"].get("power") or {}
-    if (agent in ("claude", "codex") and power.get("on_battery") is True and power.get("ok") is False):
-        pct = power.get("battery_pct")
-        return f"on battery ({pct}%)" if isinstance(pct, int) else "on battery"
-    if agent == "ollama":
-        if engine not in ("ollama", "dmr"):
-            return f"unknown engine {engine}"
-        if engine == "dmr":
-            engine_models = {item.get("reference") for item in dmr_status.get("models") or [] if isinstance(item, dict)}
-            available = engine_models
-        else:  # only the ollama engine may use the node's ollama model list
-            available = set(node["models"])
-        if model not in available:
-            return f"model {model} not on this node's {engine} engine"
-    runner = node["runner"]
-    if (gate and str(runner.get("version")) == "2"
-            and gate not in (runner.get("gate_profiles") or []) and not runner.get("allow_raw_gates")):
-        return f"gate profile {gate} not on this node"
-    if rank(mode) > rank(ceiling(node)):
-        return f"mode {mode} is above this node's ceiling ({ceiling(node)})"
-    policy_ceiling = (policy or {}).get("mode_ceiling")
-    if policy_ceiling and rank(mode) > rank(policy_ceiling):
-        return f"mode {mode} is above the effective policy ceiling ({policy_ceiling})"
-    if escalation and agent not in ((policy or {}).get("escalation") or {}).get("agents", []):
-        return f"node policy does not allow escalation to {agent}"
-    return None
-
-
-HEARTBEAT_TTL = float(os.environ.get("FLEET_HEARTBEAT_TTL", "25"))
-NODE_POLL_SECONDS = float(os.environ.get("FLEET_POLL_SECONDS", "30"))  # the controller's node poll (controller.py)
-
-
-def in_startup_grace(now: float | None = None) -> bool:
-    import live  # local import: live builds on this module
-    now = time.time() if now is None else now
-    return now - live.STARTED_AT < HEARTBEAT_TTL + NODE_POLL_SECONDS
-
-
-def runner_offline(node: dict, now: float | None = None, grace: bool | None = None) -> str | None:
-    """The one liveness rule (docs/SPEC-live-monitor.md 12.2): why this node's runner is OFFLINE, or None.
-    1. no runner report, or 3 failed polls in a row (every runner);
-    2. heartbeat expiry: an accepted heartbeat, more than HEARTBEAT_TTL old, and the last good poll (or none) more
-       than two poll intervals + 5 s old (a tick runs past its sleep, so a healthy poll can be older than one). Not applied during the controller's startup grace."""
-    now = time.time() if now is None else now
-    if not node.get("runner") or (node.get("runner_fails") or 0) >= 3:
-        return "runner offline"
-    beat = node.get("heartbeat_at")
-    if beat is None:
-        return None
-    if grace is None:
-        grace = in_startup_grace(now)
-    if grace:
-        return None
-    polled = node.get("polled_at")
-    if now - beat > HEARTBEAT_TTL and (polled is None or now - polled > 2 * NODE_POLL_SECONDS + 5):
-        return f"runner offline: no heartbeat for {int(now - beat)} s"
-    return None
-
-
-def warm_models(node: dict, now: float | None = None) -> set[str]:
-    """Ollama models loaded on the node per its latest /health (poll or heartbeat), only while that report is under
-    60 s old by `now - max(heartbeat_at, polled_at) + runner_age_s` (12.3)."""
-    now = time.time() if now is None else now
-    seen = max([t for t in (node.get("heartbeat_at"), node.get("polled_at")) if t] or [0])
-    if not seen or now - seen + (node.get("runner_age_s") or 0) >= 60:
-        return set()
-    metrics = (node.get("runner") or {}).get("metrics") or {}
-    loaded = (metrics.get("ollama") or {}).get("loaded") if isinstance(metrics, dict) else None
-    return {m for m in loaded or [] if isinstance(m, str)}
-
-
-def warm_models_by_engine(node: dict, now: float | None = None) -> set[tuple[str, str]]:
-    """Fresh, directly observed warm models, keeping engine identity in the routing key."""
-    warm = {("ollama", model) for model in warm_models(node, now)}
-    now = time.time() if now is None else now
-    seen = max([t for t in (node.get("heartbeat_at"), node.get("polled_at")) if t] or [0])
-    if not seen or now - seen + (node.get("runner_age_s") or 0) >= 60:
-        return warm
-    engines = (node.get("runner") or {}).get("engines") or {}
-    for engine, status in engines.items():
-        for item in (status or {}).get("models") or []:
-            if isinstance(item, dict) and item.get("warm") is True and isinstance(item.get("reference"), str):
-                warm.add((engine, item["reference"]))
-    return warm
-
-
-def ram(node: dict) -> int:
-    return ((node["inventory"] or {}).get("hardware") or {}).get("ram_gb") or 0
-
-
-def temporary_reason(node: dict, policy: dict) -> str | None:
-    """Why a hard-eligible node cannot start this snapshot right now."""
-    limits = policy.get("limits") or {}
-    maximum = limits.get("max_concurrent")
-    if maximum is not None and node["running_tasks"] >= maximum:
-        return "max concurrent tasks reached"
-    budget = limits.get("agent_minutes_per_day")
-    if budget is not None:
-        with db() as c:
-            used = c.execute(
-                "SELECT COALESCE(SUM(agent_seconds),0) FROM tasks WHERE node_id=? AND created_at>=?",
-                (node["id"], time.time() - 86400)).fetchone()[0]
-        if used >= budget * 60:
-            return "daily agent budget used"
-    if fleet_policy.in_quiet_hours(limits.get("quiet_hours") or [], local_minute()):
-        return "quiet hours"
-    return None
-
-
-def stored_escalation_policy(node: str, role: str | None, agent: str, snapshot: dict, task_policy: dict | None) -> dict:
-    """Policy used for the escalation check: a task's own layer may narrow escalation.agents but never grant it,
-    so when the request carries a policy the check also needs the stored layers alone to opt in."""
-    if task_policy is None:
-        return snapshot["policy"]
-    stored = effective_policy(node, role, agent, None)["policy"].get("escalation") or {}
-    merged = snapshot["policy"].get("escalation") or {}
-    allowed = [a for a in merged.get("agents", []) if a in stored.get("agents", [])]
-    return snapshot["policy"] | {"escalation": {"agents": allowed}}
-
-
-def _esc_view(node: dict, role, agent, snapshot, task_policy, escalation: bool) -> dict:
-    return (stored_escalation_policy(node["id"], role, agent, snapshot, task_policy)
-            if escalation else snapshot["policy"])
-
-
-# ---------- slots: (node, agent, profile) places paid work can run (docs/SPEC-limit-handoff.md 3) ----------
-
-LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-
-
-def profile_support(node: dict) -> bool:
-    """A runner that takes `profile`, `base_branch` and checkpoints (older runners get no handoffs)."""
-    runner = node.get("runner") or {}
-    return isinstance(runner.get("profiles"), dict) and bool(runner.get("checkpoint"))
-
-
-def signed_out() -> dict[tuple[str, str, str], str]:
-    """Slots marked "not signed in" after an auth failure, until the owner clears them."""
-    with db() as c:
-        return {(r["node"], r["agent"], r["profile"]): r["reason"] or ""
-                for r in c.execute("SELECT * FROM slot_flags WHERE state='not_signed_in'")}
-
-
-def node_slots(node: dict, agent: str, flags: dict | None = None) -> list[dict]:
-    """This node's profiles for the agent, in its runner's order. A runner that reports none has one: `fleet`."""
-    reported = (node.get("runner") or {}).get("profiles") if profile_support(node) else None
-    entries = reported.get(agent) if isinstance(reported, dict) else None
-    legacy = not isinstance(entries, list)
-    if legacy:
-        entries = [{"id": "fleet", "label": None, "ready": True}]
-    flags = signed_out() if flags is None else flags
-    out = []
-    for entry in entries:
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not PROFILE_RE.fullmatch(entry["id"]):
-            continue
-        label = entry.get("label") if isinstance(entry.get("label"), str) and LABEL_RE.fullmatch(entry["label"]) else None
-        flagged = (node["id"], agent, entry["id"]) in flags
-        out.append({"node": node["id"], "node_name": node.get("name"), "agent": agent, "profile": entry["id"],
-                    "label": label, "ready": entry.get("ready") is not False, "signed_out": flagged,
-                    "legacy": legacy, "account": budget.account_key(agent, node["id"], entry["id"], label)})
-    return out
-
-
-def usable(slot: dict) -> bool:
-    return slot["ready"] and not slot["signed_out"]
-
-
-def placement(agent: str, wanted: str | None) -> list[dict]:
-    """Usable slots for this agent on eligible-looking nodes (the named node only, when one is named), least busy
-    node first, then each node's own profile order."""
-    nodes = [n for n in node_rows() if n["status"] == "approved" and n.get("runner")
-             and ((n["runner"].get("agents") or {}).get(agent)) and runner_offline(n) is None]
-    if wanted:
-        nodes = [n for n in nodes if n["id"] == wanted or n["name"] == wanted]
-    nodes.sort(key=lambda n: (n["running_tasks"], -ram(n)))
-    flags = signed_out()
-    return [s for n in nodes for s in node_slots(n, agent, flags) if usable(s)]
-
-
-def accounts_of(slots: list[dict], agent: str) -> list[str]:
-    return list(dict.fromkeys(s["account"] for s in slots if s["agent"] == agent))
-
-
-def pick_node(agent: str, model: str | None, mode: str, wanted: str | None, gate: str | None = None,
-              role: str | None = None, task_policy: dict | None = None,
-              skill_ids: list[str] | None = None, escalation: bool = False,
-              allowed: set[str] | None = None, engine: str = "ollama", task_id: str | None = None,
-              record: bool = True) -> tuple[dict, dict, str | None]:
-    nodes = node_rows()
-    if allowed is not None and not wanted:
-        nodes = [n for n in nodes if n["id"] in allowed] or nodes
-    if wanted:
-        match = [n for n in nodes if n["id"] == wanted] or [n for n in nodes if n["name"] == wanted]
-        if not match:
-            raise HTTPException(404, f"unknown node {wanted}")
-        if len(match) > 1:
-            raise HTTPException(409, f"several nodes are named {wanted}; use an id: {[n['id'] for n in match]}")
-        snapshot = effective_policy(match[0]["id"], role, agent, task_policy, skill_ids)
-        why = eligible(match[0], agent, model, mode, gate,
-                       _esc_view(match[0], role, agent, snapshot, task_policy, escalation), escalation, engine)
-        if why:
-            raise HTTPException(409, f"{wanted}: {why}")
-        return match[0], snapshot, temporary_reason(match[0], snapshot["policy"])
-    candidates = [(n, effective_policy(n["id"], role, agent, task_policy, skill_ids)) for n in nodes]
-    ok = [(n, snapshot) for n, snapshot in candidates
-          if not eligible(n, agent, model, mode, gate, _esc_view(n, role, agent, snapshot, task_policy, escalation),
-                          escalation, engine)]
-    if not ok:
-        reasons = {n["name"]: eligible(n, agent, model, mode, gate,
-                                       _esc_view(n, role, agent, snapshot, task_policy, escalation), escalation, engine)
-                   for n, snapshot in candidates}
-        raise HTTPException(409, f"no node can run {agent} in {mode} mode: {reasons}")
-    # Prefer a node that can start now, then (Ollama) one with the model already loaded (live monitor 12.3), then
-    # least busy, then the bigger machine.
-    now = time.time()
-    node, snapshot = sorted(ok, key=lambda item: (
-        temporary_reason(item[0], item[1]["policy"]) is not None,
-        agent == "ollama" and (engine, model) not in warm_models_by_engine(item[0], now),
-        item[0]["running_tasks"], -ram(item[0])))[0]
-    inputs = {"agent": agent, "model": model, "mode": mode, "role": role}
-    if record and decisions.changed((task_id, json.dumps(inputs, sort_keys=True)), node["id"]):  # only on a change
-        decisions.record(task_id, "placement", inputs, [n["id"] for n, _ in ok], "least_busy", node["id"])
-    return node, snapshot, temporary_reason(node, snapshot["policy"])
-
-
-def node_of(task: dict) -> dict:
-    for n in node_rows():
-        if n["id"] == task["node_id"]:
-            return n
-    raise HTTPException(409, f"task node {task['node_id']} is gone")
-
-
-def budget_support(node: dict) -> bool:
-    """Runners that understand effort/tools/max_turns and reviewing a build worktree read-only."""
-    return bool((node.get("runner") or {}).get("budget"))
-
-
 def _default_model_of(task: dict) -> str | None:
     """The kind default recorded at admission (placement.default_model). A row from before that key existed
     (key absent, not None) falls back to the kind's default."""
@@ -657,7 +272,7 @@ def _default_model_of(task: dict) -> str | None:
 
 async def start(task: dict) -> None:
     """Start (or adopt) the runner job. Caller holds the task lock and has moved it to 'starting'."""
-    node = node_of(task)
+    node = task_nodes.node_of(task)
     policy = task["policy"]
     runner_policy = {name: policy[name] for name in ("filesystem", "tools", "network") if name in policy}
     if "task_minutes" in (policy.get("limits") or {}):
@@ -670,9 +285,9 @@ async def start(task: dict) -> None:
             "instructions": task["instructions"], "policy": runner_policy, "policy_hash": task["policy_hash"]}
     if task["agent"] == "ollama" and (task.get("engine") or "ollama") != "ollama":
         body["engine"] = task["engine"]  # omitted for plain ollama: older runners reject unknown job fields
-    support = budget_support(node)
+    support = task_nodes.budget_support(node)
     extra = task.get("launch_extra") or {}
-    if profile_support(node) and task["agent"] in budget.PAID_AGENTS:
+    if task_nodes.profile_support(node) and task["agent"] in budget.PAID_AGENTS:
         # Only the profile id: the runner maps it to a directory from its own config.
         if task.get("profile"):
             body["profile"] = task["profile"]
@@ -699,10 +314,10 @@ async def start(task: dict) -> None:
             if source.get("cwd"):
                 body.update(repo=None, cwd=source["cwd"], worktree=False)
     try:
-        job = await runner_call(node, "POST", "/jobs", body)
-    except RunnerError as e:
+        job = await task_nodes.runner_call(node, "POST", "/jobs", body)
+    except task_nodes.RunnerError as e:
         if e.status_code == 409:  # the runner already has it (e.g. we crashed mid-start): adopt it
-            job = await runner_call(node, "GET", f"/jobs/{task['id']}")
+            job = await task_nodes.runner_call(node, "GET", f"/jobs/{task['id']}")
         elif e.status_code == 502:
             task_state.update(task["id"], error=str(e.detail))  # stays 'starting'; recover() retries it
             return
@@ -722,10 +337,10 @@ async def try_start(task: dict) -> bool:
     """Start one queued task if its stored snapshot currently admits it."""
     if task["state"] != "queued":
         return False
-    node = node_of(task)
-    why = eligible(node, task["agent"], task["model"], task["mode"], task["gate"], task["policy"],
+    node = task_nodes.node_of(task)
+    why = task_nodes.eligible(node, task["agent"], task["model"], task["mode"], task["gate"], task["policy"],
                    engine=task.get("engine") or "ollama")
-    why = why or temporary_reason(node, task["policy"])
+    why = why or task_nodes.temporary_reason(node, task["policy"])
     wait = None
     held_until = task.get("not_before")  # Part G req 4: a limit failure waits for its reset
     if not why and held_until and capacity_usage.now() < held_until:
@@ -812,7 +427,7 @@ def _earliest_limit_reset(task: dict, now: float) -> float | None:
     if _profile_is_pinned(task) and task.get("account"):
         accounts = [task["account"]]  # a pinned task can only use its own account's reset
     else:
-        accounts = accounts_of(placement(task["agent"], None), task["agent"])
+        accounts = task_nodes.accounts_of(task_nodes.placement(task["agent"], None), task["agent"])
         if task.get("account"):
             accounts.insert(0, task["account"])
         accounts = list(dict.fromkeys(accounts))
@@ -877,7 +492,7 @@ async def _poll_task(task_id: str) -> bool:
             clear_unreachable(task_id)
             return False
         try:
-            job = await runner_call(node_of(task), "GET", f"/jobs/{task_id}", timeout=5)
+            job = await task_nodes.runner_call(task_nodes.node_of(task), "GET", f"/jobs/{task_id}", timeout=5)
         except HTTPException as e:
             if getattr(e, "transport", False):
                 clear_unreachable(task_id)  # the runner itself is unreachable: Part D's concern, not this job's
@@ -1219,41 +834,6 @@ class ModeIn(BaseModel):
     mode: str
 
 
-def local_engine(agent: str, model: str | None, role: str | None, node: str | None,
-                 requested: str | None) -> str | None:
-    if agent != "ollama":
-        if requested is not None:
-            raise HTTPException(400, "engine is only valid for ollama tasks")
-        return None
-    if requested is not None and requested not in ("ollama", "dmr"):
-        raise HTTPException(400, f"unknown engine {requested}")
-    candidates = []
-    with db() as c:
-        if role:
-            query = ("SELECT DISTINCT a.engine FROM assignments a LEFT JOIN nodes n ON n.id=a.node "
-                     "WHERE a.role=? AND a.state='active'")
-            args = [role]
-            if model:
-                query += " AND a.model=?"
-                args.append(model)
-            if node:
-                query += " AND (a.node=? OR n.name=?)"
-                args.extend((node, node))
-            candidates = [row[0] or "ollama" for row in c.execute(query, args)]
-        if not candidates and model:
-            candidates = [row[0] or "ollama" for row in c.execute(
-                "SELECT DISTINCT engine FROM model_catalog WHERE reference=?", (model,))]
-    candidates = list(dict.fromkeys(candidates))
-    if requested:
-        if role and candidates and requested not in candidates:
-            raise HTTPException(400, f"role {role} is assigned to {candidates}, not {requested}")
-        return requested
-    # Omitted engine means ollama (SPEC-networking §14.1), so a same-named dmr model never changes old callers.
-    if len(candidates) > 1 and "ollama" not in candidates:
-        raise HTTPException(400, f"model {model} exists on several engines; specify engine")
-    return "ollama" if "ollama" in candidates or not candidates else candidates[0]
-
-
 @router.get("/api/tasks")
 def list_tasks(state: str | None = None, parent_id: str | None = None, limit: int = 200) -> list[dict]:
     q, args = "SELECT * FROM tasks WHERE 1=1", []
@@ -1274,18 +854,6 @@ def list_tasks(state: str | None = None, parent_id: str | None = None, limit: in
     return views
 
 
-def launch_tools(agent: str, policy: dict, mode: str | None = None) -> list[str]:
-    """Tools a stored policy pre-approves, granted at launch instead of after a denial (SPEC-paid-budget 3.8).
-    Only when the policy would auto-approve denied tools for this agent anyway; claude_deny still wins.
-    A read-only task never had them, so it gets none; a supervised one is asked after each denial."""
-    if mode in ("read-only", "supervised"):
-        return []
-    auto = policy.get("auto_approve") or {}
-    if agent not in (auto.get("agents") or []) or auto.get("denied_tools") is not True:
-        return []
-    return task_view_module.approvable_tools({"policy": policy}, auto.get("tools") or [])
-
-
 @router.post("/api/tasks")
 async def create_task_route(t: TaskIn, request: Request) -> dict:
     return await create_task(t, scope=getattr(request.state, "scope", "admin"))
@@ -1303,12 +871,12 @@ INDEPENDENT_KINDS = budget.REVIEW_KINDS | {"test"}
 
 def profile_slots(agent: str, profile: str, wanted_node: str | None) -> list[dict]:
     """Usable slots of one pinned profile; 400 when no node has it, or none has it ready and signed in."""
-    usable_slots = [s for s in placement(agent, wanted_node) if s["profile"] == profile]
+    usable_slots = [s for s in task_nodes.placement(agent, wanted_node) if s["profile"] == profile]
     if usable_slots:
         return usable_slots
-    flags = signed_out()
-    known = [s for n in node_rows() if n["status"] == "approved" and n.get("runner")
-             for s in node_slots(n, agent, flags) if s["profile"] == profile]
+    flags = task_nodes.signed_out()
+    known = [s for n in task_nodes.node_rows() if n["status"] == "approved" and n.get("runner")
+             for s in task_nodes.node_slots(n, agent, flags) if s["profile"] == profile]
     if not known:
         raise HTTPException(400, f"unknown {agent} profile {profile}")
     raise HTTPException(400, f"{agent} profile {profile} isn't ready or isn't signed in")
@@ -1363,7 +931,7 @@ def allocate(t: "TaskIn") -> None:
             row = c.execute("SELECT node_id FROM tasks WHERE id=?", (t.review_of,)).fetchone()
         node_id = row["node_id"] if row else None
     elif t.node:
-        found = [n["id"] for n in node_rows() if n["id"] == t.node or n.get("name") == t.node]
+        found = [n["id"] for n in task_nodes.node_rows() if n["id"] == t.node or n.get("name") == t.node]
         node_id = found[0] if len(found) == 1 else t.node
     choices = handoff.rank_slots(kind, (), {"id": t.parent_id or t.review_of, "node_id": node_id})
     if not choices:
@@ -1549,7 +1117,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         if t.agent not in ("claude", "codex"):
             raise HTTPException(400, "skipping permission prompts is only for Claude and Codex tasks")
         t.mode = "full"
-    if t.gate and rank(t.mode) < rank("auto-edit"):
+    if t.gate and task_nodes.rank(t.mode) < task_nodes.rank("auto-edit"):
         raise HTTPException(400, "a gate runs shell commands, so it needs auto-edit or full mode")
     if t.link_reason is not None and not t.replaces:
         raise HTTPException(400, "link_reason needs replaces")
@@ -1591,7 +1159,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                 runner_info = json.loads(row["runner"] or "null") if row else None
             except (TypeError, ValueError):
                 runner_info = None
-            if not budget_support({"runner": runner_info or {}}):
+            if not task_nodes.budget_support({"runner": runner_info or {}}):
                 raise HTTPException(400, f"node {t.node}'s runner can't continue a worktree (it needs a newer runner); "
                                          "update it first")
     if t.link is not None and t.link not in LINKS:
@@ -1621,7 +1189,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     if t.profile is not None:
         if t.agent not in budget.PAID_AGENTS:
             raise HTTPException(400, "profile is for Claude and Codex tasks")
-        if not PROFILE_RE.fullmatch(t.profile):
+        if not task_nodes.PROFILE_RE.fullmatch(t.profile):
             raise HTTPException(400, "profile must be a runner profile id")
         if t.profile != "fleet" and not t.model:
             # A named profile has its own config dir: the runner's reported default (the fleet profile's) may not be
@@ -1684,7 +1252,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             if t.profile and of_agent == t.agent:
                 slot_cache[of_agent] = profile_slots(of_agent, t.profile, t.node)
             else:
-                found = placement(of_agent, t.node) if of_agent in budget.PAID_AGENTS else []
+                found = task_nodes.placement(of_agent, t.node) if of_agent in budget.PAID_AGENTS else []
                 if of_agent == t.agent and of_agent in budget.PAID_AGENTS and not t.model:
                     # No model named: admission accounts it at the fleet default, which only the fleet profile
                     # runs (a named profile has its own config dir), so only fleet slots are candidates.
@@ -1695,13 +1263,13 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     if t.profile:
         slots_for(t.agent)  # an unknown or unready profile is a 400 before admission
     elif t.agent in budget.PAID_AGENTS and not t.model and not slots_for(t.agent):
-        if any(s["profile"] != "fleet" for s in placement(t.agent, t.node)):
+        if any(s["profile"] != "fleet" for s in task_nodes.placement(t.agent, t.node)):
             raise HTTPException(400, f"no usable fleet profile for {t.agent}: name a model to run on another profile")
 
     try:
         decision = budget.admit(agent=t.agent, model=t.model or kind_default, kind=kind, effort=t.effort, override=bool(override),
                                 failures=failures, node_id=t.node, origin_kind=t.origin_kind, repo=t.repo,
-                                accounts_for=lambda of_agent: accounts_of(slots_for(of_agent), of_agent),
+                                accounts_for=lambda of_agent: task_nodes.accounts_of(slots_for(of_agent), of_agent),
                                 forbidden=forbidden, reroute=not t.profile)  # a pinned profile never moves
     except budget.Refusal as refusal:
         budget.log_decision("refused", refusal.detail, agent=t.agent, model=t.model, kind=kind,
@@ -1709,7 +1277,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         raise HTTPException(refusal.status, _refusal_detail(refusal, t, kind, rules))
     agent, model = decision["agent"], decision["model"]
     row_model = None if (kind_default and not t.model and agent == t.agent and model == kind_default) else model
-    engine = local_engine(agent, model, t.role, t.node, t.engine)
+    engine = task_nodes.local_engine(agent, model, t.role, t.node, t.engine)
     task_policy = t.policy
     review_exec = decision.get("review_exec") or {}
     if review_exec.get("task_minutes"):
@@ -1730,31 +1298,31 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         if task_policy is not None:
             fleet_policy.validate(task_policy)
         try:
-            node, effective, queued_reason = pick_node(agent, model, t.mode, t.node, t.gate, t.role, task_policy,
+            node, effective, queued_reason = task_nodes.pick_node(agent, model, t.mode, t.node, t.gate, t.role, task_policy,
                                                        t.skills, t.escalation,
                                                        allowed={s["node"] for s in on_account} if on_account else None,
                                                        engine=engine or "ollama", task_id=first_id)
         except HTTPException as exc:
             # docs/SPEC-opencode-builder.md A10: no node has opencode yet -> queue on an approved node, don't fail.
-            held = [n for n in node_rows() if n["status"] == "approved"] if agent == "opencode" and not t.node else []
+            held = [n for n in task_nodes.node_rows() if n["status"] == "approved"] if agent == "opencode" and not t.node else []
             if exc.status_code != 409 or not held:
                 raise
             node = min(held, key=lambda n: n["running_tasks"])
-            effective = effective_policy(node["id"], t.role, agent, task_policy, t.skills)
+            effective = task_nodes.effective_policy(node["id"], t.role, agent, task_policy, t.skills)
             queued_reason = "no node has opencode"
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    if kind == "lead" and not budget_support(node):
+    if kind == "lead" and not task_nodes.budget_support(node):
         # Part H 3.4: the 30-turn and 30-minute caps set below are passed only to a runner that enforces them.
         raise HTTPException(400, f"lead tasks need caps (30 turns, 30 minutes) and node {node['id']}'s runner can't "
                                  "enforce them; update its runner first")
     # The profile this task runs under: the chosen account's slot on the chosen node.
     slot = next((s for s in on_account if s["node"] == node["id"]), None)
     if slot is None and agent in budget.PAID_AGENTS:
-        mine = node_slots(node, agent)
+        mine = task_nodes.node_slots(node, agent)
         if not t.model and agent == t.agent:
             mine = [s for s in mine if s["profile"] == "fleet"]
-        slot = next((s for s in mine if usable(s)), mine[0] if mine else None)
+        slot = next((s for s in mine if task_nodes.usable(s)), mine[0] if mine else None)
     account = (slot["account"] if slot else None) if agent in budget.PAID_AGENTS else None
     # Before the row and any budget decision is logged, so a refused task leaves no trace (Fable's note b).
     waiver = check_independence(t, kind, agent, model, node, pipeline, slot["profile"] if slot else "fleet")
@@ -1773,7 +1341,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                                  "for it on the Policies page (and the node must allow full mode)")
     state = "awaiting_approval" if t.mode in task_state.NEEDS_APPROVAL and not pre_approved else "queued"
     waiting = decision["reason"] if decision["wait"] else queued_reason
-    tools_at_launch = launch_tools(agent, effective["policy"], t.mode)
+    tools_at_launch = task_nodes.launch_tools(agent, effective["policy"], t.mode)
     extra = ({"tools": review_exec.get("tools"), "max_turns": review_exec.get("max_turns")} if review_exec else {})
     # Part G req 11 / Part H req 4: a controller lead is always a short-lived session.
     if kind == "lead":
@@ -1925,42 +1493,19 @@ async def task_log(task_id: str, offset: int = 0) -> dict:
     task = task_state.get_task(task_id)
     if task["state"] in ("queued", "awaiting_approval", "starting"):
         return {"offset": 0, "text": ""}
-    return await runner_call(node_of(task), "GET", f"/jobs/{task_id}/log?offset={offset}")
+    return await task_nodes.runner_call(task_nodes.node_of(task), "GET", f"/jobs/{task_id}/log?offset={offset}")
 
 
 @router.get("/api/tasks/{task_id}/diff")
 async def task_diff(task_id: str) -> dict:
     task = task_state.get_task(task_id)
-    return await runner_call(node_of(task), "GET", f"/jobs/{task_id}/diff")
+    return await task_nodes.runner_call(task_nodes.node_of(task), "GET", f"/jobs/{task_id}/diff")
 
 
 def refuse_if_moved(task: dict) -> None:
     moved = task_view_module.moved_to(task)
     if moved:
         raise HTTPException(409, moved)
-
-
-CONTINUE_RETRY = 60  # a continuation held by the node's policy (quiet hours, its concurrency) is retried after this
-# eligible() reasons that pass on their own (the rest, e.g. mode ceiling or a missing agent, need the owner)
-TRANSIENT_INELIGIBLE = ("runner offline", "on battery")
-
-
-def node_hold(node: dict, agent: str, model: str | None, mode: str, gate: str | None, policy: dict,
-              now: float | None = None, engine: str = "ollama") -> dict | None:
-    """The node side of admission, shared by new tasks' starts, continuations and handoffs: a refusal when the
-    node can't take this work at all (agent, model, mode ceiling, gate), a defer while its policy holds work back
-    (quiet hours, its concurrency, its daily agent minutes). None when the node admits it."""
-    now = time.time() if now is None else now
-    why = eligible(node, agent, model, mode, gate, policy, engine=engine)
-    if why and why.startswith(TRANSIENT_INELIGIBLE):
-        # The node is briefly unreachable or on battery: retry shortly, as a queued new task would keep waiting.
-        return {"outcome": "defer", "until": now + CONTINUE_RETRY, "reason": why, "wait": "node"}
-    if why:
-        return {"outcome": "refuse", "until": None, "reason": why, "wait": None}
-    why = temporary_reason(node, policy)
-    if why:
-        return {"outcome": "defer", "until": now + CONTINUE_RETRY, "reason": why, "wait": "node"}
-    return None
 
 
 def continuation(task: dict, *, effort: str | None = None, now: float | None = None) -> dict:
@@ -1972,10 +1517,10 @@ def continuation(task: dict, *, effort: str | None = None, now: float | None = N
     if verdict["outcome"] != "admit":
         return verdict
     try:
-        node = node_of(task)
+        node = task_nodes.node_of(task)
     except HTTPException as exc:
         return {"outcome": "refuse", "until": None, "reason": str(exc.detail), "wait": None}
-    return node_hold(node, task["agent"], task.get("model"), task["mode"], task.get("gate"),
+    return task_nodes.node_hold(node, task["agent"], task.get("model"), task["mode"], task.get("gate"),
                      task.get("policy") or {}, now, task.get("engine") or "ollama") or verdict
 
 
@@ -2031,15 +1576,15 @@ async def _send_resume(task: dict, text: str, allowed_tools: list[str], *, reset
     tools = task_view_module.approvable_tools(task, [*(task.get("approved_tools") or []), *allowed_tools])
     if tools != task.get("approved_tools"):
         task_state.update(task["id"], approved_tools=json.dumps(tools))
-    node = node_of(task)
+    node = task_nodes.node_of(task)
     message_body = {"text": text, "allowed_tools": tools, "mode": None}
-    if effort and budget_support(node):
+    if effort and task_nodes.budget_support(node):
         message_body["effort"] = effort
-    await runner_call(node, "POST", f"/jobs/{task['id']}/message", message_body)
+    await task_nodes.runner_call(node, "POST", f"/jobs/{task['id']}/message", message_body)
     fields = {"runs": (task["runs"] or 0) + 1, "ended_at": None, "denials": "[]", "error": None,
               "failure_reason": None, "resets_at": None, "resolution": None,
               "run_prompt_bytes": len(text.encode()), "usage": None, "num_turns": None}
-    if effort and budget_support(node):
+    if effort and task_nodes.budget_support(node):
         fields["effort"] = effort
     if reset_auto_approvals:
         fields["auto_approvals"] = 0
@@ -2103,7 +1648,7 @@ async def cancel(task_id: str) -> dict:
         was_running = task["state"] in ("starting", "working")
         if was_running:
             try:
-                job = await runner_call(node_of(task), "POST", f"/jobs/{task_id}/cancel")
+                job = await task_nodes.runner_call(task_nodes.node_of(task), "POST", f"/jobs/{task_id}/cancel")
                 if isinstance(job.get("usage"), dict):
                     fields["usage"] = json.dumps(job["usage"])
             except HTTPException as e:
@@ -2265,7 +1810,7 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
         task = task_state.get_task(task_id)
         if task["state"] in task_state.ACTIVE:
             raise HTTPException(409, "task is still active")
-        out = await runner_call(node_of(task), "POST", f"/jobs/{task_id}/cleanup")
+        out = await task_nodes.runner_call(task_nodes.node_of(task), "POST", f"/jobs/{task_id}/cleanup")
         if not force:
             import subprocess
             branch = task.get("branch") or "fleet/" + task_id
@@ -2315,7 +1860,7 @@ async def posture_check(node: str) -> dict:
     if not found:
         raise HTTPException(404, f"unknown node {node}")
     row = dict(found)
-    firewall = clean_firewall(await runner_call(row, "POST", "/posture/check", {}, timeout=15))
+    firewall = task_nodes.clean_firewall(await task_nodes.runner_call(row, "POST", "/posture/check", {}, timeout=15))
     with db() as c:
         current = c.execute("SELECT runner FROM nodes WHERE id=?", (row["id"],)).fetchone()
         try:

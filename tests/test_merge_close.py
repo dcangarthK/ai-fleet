@@ -17,6 +17,7 @@ from tests.test_cleanup_safety import git, make_repo  # noqa: E402
 import handoff  # noqa: E402
 import merge_close  # noqa: E402
 import tasks  # noqa: E402
+import task_nodes  # noqa: E402
 import task_state  # noqa: E402
 
 
@@ -41,8 +42,8 @@ class MergeClose(unittest.TestCase):
             self.calls.append(path)
             return {"id": "t-3"}
         tasks.transition = task_state.transition = transition
-        tasks.node_of = lambda t: {}
-        tasks.runner_call = fake_call
+        task_nodes.node_of = lambda t: {}
+        task_nodes.runner_call = fake_call
         tasks.emit = lambda *a, **k: None
         merge_close.emit = lambda tid, kind, data: self.events.append((tid, kind, data))
         handoff.pipeline_owned = lambda _id: False
@@ -144,7 +145,7 @@ class MergeClose(unittest.TestCase):
 
         async def boom(*a, **k):
             raise RuntimeError("runner down")
-        tasks.runner_call = boom
+        task_nodes.runner_call = boom
         self.assertTrue(asyncio.run(merge_close.close_if_merged("t-3")))
         self.assertEqual(self.task["state"], "done")
         self.assertEqual([e[1] for e in self.events], ["task.auto_close_failed"])

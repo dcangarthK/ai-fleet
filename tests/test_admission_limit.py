@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import tasks
+import task_nodes
 import task_state
 import task_view
 
@@ -63,9 +64,9 @@ class RequeuedResumeTests(unittest.TestCase):
         task = {"id": "t-x", "state": "queued", "agent": "claude", "model": "m", "mode": "auto-edit", "gate": None,
                 "policy": {}, "runs": 1, "not_before": not_before, "budget_wait": "limit", "error": "x"}
         restart = mock.AsyncMock(return_value=True)
-        with mock.patch.object(tasks, "node_of", return_value={}), \
-             mock.patch.object(tasks, "eligible", return_value=None), \
-             mock.patch.object(tasks, "temporary_reason", return_value=None), \
+        with mock.patch.object(task_nodes, "node_of", return_value={}), \
+             mock.patch.object(task_nodes, "eligible", return_value=None), \
+             mock.patch.object(task_nodes, "temporary_reason", return_value=None), \
              mock.patch.object(task_state, "update"), \
              mock.patch.object(tasks.budget, "start_wait", return_value=(None, None)), \
              mock.patch.object(capacity, "restart_requeued", restart):

@@ -1,6 +1,6 @@
 # SPEC: split `master/controller/tasks.py` into focused modules
 
-Status: DRAFT, awaiting owner OK. Date: 2026-12-02. Input: DeepSeek map t-04e12ba4
+Status: APPROVED 2026-12-02 (owner: flat files, test patch targets updated in the same task). Date: 2026-12-02. Input: DeepSeek map t-04e12ba4
 (`~/.ai-fleet/jobs/t-04e12ba4/map.md`, Risks section), checked against `tasks.py` at e15e2a1.
 
 ## Goal
@@ -105,8 +105,8 @@ Spend estimate: one Sonnet build (likely one continuation), one Codex review, on
 - R4 Merge conflicts: any open branch touching `tasks.py` conflicts with this one. Build when no other
   `tasks.py` work is in flight; check `list_tasks` first.
 
-## Open points for owner
-- P1 Flat `task_*.py` files (proposed, matches the rest of the controller) or a `tasks/` package? A package
+## Decided (owner 2026-12-02)
+- P1 DECIDED: flat files. Flat `task_*.py` files (proposed, matches the rest of the controller) or a `tasks/` package? A package
   changes `tasks.py` to `tasks/__init__.py` and makes `git log --follow` noisier; flat keeps history simple.
-- P2 OK to update test patch targets (S4b) as part of the same task? The alternative, making moved code look
+- P2 DECIDED: yes. OK to update test patch targets (S4b) as part of the same task? The alternative, making moved code look
   names up through `tasks`, keeps tests untouched but brings back the cycle the split is meant to remove.

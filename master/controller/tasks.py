@@ -51,7 +51,7 @@ POLL_SECONDS = float(os.environ.get("FLEET_TASK_POLL_SECONDS", "3"))
 MODES = ["read-only", "supervised", "auto-edit", "full"]
 DEFAULT_MODE = "auto-edit"
 NEEDS_APPROVAL = {"supervised", "full"}
-AGENTS = {"claude", "codex", "ollama"}
+AGENTS = {"claude", "codex", "opencode", "ollama"}
 ROLE_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 ACTIVE = {"queued", "awaiting_approval", "starting", "working"}
 CONTINUATION_PROMPT_MAX = 4096  # Part H 3.3: bytes
@@ -315,7 +315,7 @@ def eligible(node: dict, agent: str, model: str | None, mode: str, gate: str | N
         if dmr_status.get("reachable") is not True:
             return "no dmr engine on this node"
     elif not (node["runner"].get("agents") or {}).get(agent):
-        return f"no {agent} on this node"
+        return "no node has opencode" if agent == "opencode" else f"no {agent} on this node"
     power = node["runner"].get("power") or {}
     if (agent in ("claude", "codex") and power.get("on_battery") is True and power.get("ok") is False):
         pct = power.get("battery_pct")
@@ -751,6 +751,9 @@ def transition(task: dict, expected: set[str], state: str, *, where_node: str | 
         merged = {**task, **fields}
         reason = failure_reason(merged, None, state)
         fields["failure_reason"] = reason
+        if task.get("agent") == "opencode" and reason in ("auth", "credit") and task["state"] != state:
+            emit(task["id"], "task.escalated", {"title": task["title"], "node": task.get("node_id"),
+                                                "reason": "Zen: owner action needed (%s)" % reason})
         fields["resets_at"] = None
         if reason == "limit":
             text = f"{tail(merged.get('result'))}\n{tail(merged.get('error'))}"
@@ -882,6 +885,8 @@ async def start(task: dict) -> None:
             body["tools"] = extra["tools"]
         if extra.get("max_turns"):
             body["max_turns"] = extra["max_turns"]
+        if extra.get("max_cost_usd"):
+            body["max_cost_usd"] = extra["max_cost_usd"]
         if extra.get("continue_job"):
             body["continue_job"] = extra["continue_job"]  # same worktree and branch as the capped task (Part H 3.3)
         if task.get("review_of"):
@@ -1165,6 +1170,8 @@ async def auto_continue(task_id: str, now: float | None = None) -> str | None:
     if retry and now < retry["next_at"]:
         return None
     limit = int((budget.current_rules().get("limits") or {}).get("max_continuations", 3))
+    if task.get("agent") == "opencode":
+        limit = 0  # no automatic continuations for opencode (A16)
     depth = continuation_depth(task)
     if depth >= limit:
         reason = f"capped {depth + 1} times in a row (limit {limit} continuations); needs the owner"
@@ -1574,6 +1581,11 @@ def check_independence(t: "TaskIn", kind: str, agent: str, model: str | None, no
     model can't be resolved."""
     if pipeline or kind not in INDEPENDENT_KINDS or not t.parent_id:
         return None
+    if agent == "opencode":  # never waivable: DeepSeek doesn't review or test its own builds
+        import handoff
+        if any(a == "opencode" for a, _ in handoff.build_attempts(t.parent_id)):
+            raise HTTPException(400, "independence: opencode built this work, so opencode can't review or test it, "
+                                     "waiver or not; use Claude (or Codex for security-sensitive work)")
     if t.independence == "waived":
         import redaction  # local import: keeps this module's imports as they were
         reason = " ".join(redaction.redact(t.independence_reason or "", strict=True).split())
@@ -1584,6 +1596,9 @@ def check_independence(t: "TaskIn", kind: str, agent: str, model: str | None, no
     if not resolved:
         raise HTTPException(400, f"independence: can't tell which {agent} model this {kind} would run, so it can't be "
                                  "checked against the builders; name a model, or set independence 'waived' with a reason")
+    if agent == "opencode" and any(a == "opencode" for a, _ in handoff.build_attempts(t.parent_id)):
+        raise HTTPException(400, "independence: opencode built this work, so opencode can't review or test it; "
+                                 "use Claude (or Codex for security-sensitive work)")
     if (agent, resolved) in handoff.build_attempts(t.parent_id):
         raise HTTPException(400, f"independence: {agent}:{resolved} built this work, so it can't {kind} it; use another "
                                  "model, or set independence 'waived' with a reason (shown to the owner)")
@@ -1737,6 +1752,11 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         raise HTTPException(400, f"mode must be one of {MODES}")
     if t.agent == "ollama" and not t.model:
         raise HTTPException(400, "ollama tasks need a model")
+    if t.agent == "opencode":
+        if t.mode not in ("auto-edit", "full"):
+            raise HTTPException(400, "opencode is build/fix only: use auto-edit or full mode")
+        if (t.model or "").lower().endswith("-free"):
+            raise HTTPException(400, "free opencode models are refused")
     if t.trusted_bypass:
         if t.agent not in ("claude", "codex"):
             raise HTTPException(400, "skipping permission prompts is only for Claude and Codex tasks")
@@ -1892,7 +1912,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
 
     try:
         decision = budget.admit(agent=t.agent, model=t.model or kind_default, kind=kind, effort=t.effort, override=bool(override),
-                                failures=failures, node_id=t.node, origin_kind=t.origin_kind,
+                                failures=failures, node_id=t.node, origin_kind=t.origin_kind, repo=t.repo,
                                 accounts_for=lambda of_agent: accounts_of(slots_for(of_agent), of_agent),
                                 forbidden=forbidden, reroute=not t.profile)  # a pinned profile never moves
     except budget.Refusal as refusal:
@@ -1921,10 +1941,19 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     try:
         if task_policy is not None:
             fleet_policy.validate(task_policy)
-        node, effective, queued_reason = pick_node(agent, model, t.mode, t.node, t.gate, t.role, task_policy,
-                                                   t.skills, t.escalation,
-                                                   allowed={s["node"] for s in on_account} if on_account else None,
-                                                   engine=engine or "ollama", task_id=first_id)
+        try:
+            node, effective, queued_reason = pick_node(agent, model, t.mode, t.node, t.gate, t.role, task_policy,
+                                                       t.skills, t.escalation,
+                                                       allowed={s["node"] for s in on_account} if on_account else None,
+                                                       engine=engine or "ollama", task_id=first_id)
+        except HTTPException as exc:
+            # docs/SPEC-opencode-builder.md A10: no node has opencode yet -> queue on an approved node, don't fail.
+            held = [n for n in node_rows() if n["status"] == "approved"] if agent == "opencode" and not t.node else []
+            if exc.status_code != 409 or not held:
+                raise
+            node = min(held, key=lambda n: n["running_tasks"])
+            effective = effective_policy(node["id"], t.role, agent, task_policy, t.skills)
+            queued_reason = "no node has opencode"
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     if kind == "lead" and not budget_support(node):
@@ -1963,6 +1992,10 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         extra["max_turns"] = 30
     if t.continue_job:
         extra["continue_job"] = t.continue_job
+    if agent == "opencode":  # per-task spend cap, enforced by the runner (A16)
+        cap = (rules["models"].get(decision["key"]) or {}).get("max_cost_usd")
+        if cap:
+            extra["max_cost_usd"] = cap
     ids: list[str] = []
     for index, part in enumerate(parts):
         task_id = first_id if index == 0 else "t-" + secrets.token_hex(4)
@@ -2178,12 +2211,30 @@ class NotAdmitted(HTTPException):
         self.verdict = verdict
 
 
+def refuse_if_cost_capped(task: dict) -> None:
+    """opencode's max_cost_usd is per task, not per launch (docs/SPEC-opencode-builder.md A16): a resume is refused
+    once the cost recorded over all its runs has reached the cap."""
+    if task.get("agent") != "opencode":
+        return
+    extra = task.get("launch_extra") or {}
+    cap = extra.get("max_cost_usd") if isinstance(extra, dict) else None
+    if not cap:
+        return
+    with db() as c:
+        spent = c.execute("SELECT COALESCE(SUM(cost_usd), 0) AS s FROM agent_usage WHERE task_id=?",
+                          (task["id"],)).fetchone()["s"]
+    if spent >= cap:
+        raise HTTPException(409, f"opencode_cost_cap: this task has already cost ${spent:.4f} of its ${cap} cap; "
+                                 "start a new task instead")
+
+
 async def resume(task: dict, text: str, allowed_tools: list[str], *, reset_auto_approvals: bool = False,
                  effort: str | None = None, auto_approved: bool = False) -> None:
     """Caller holds the task lock. `effort` (pipelines' fix rounds) is sent only to runners that understand it.
     Every continuation passes admission here, before the runner hears of it, and holds its slot on the account
     until the task is working (raises NotAdmitted otherwise)."""
     refuse_if_moved(task)  # two writers never share one branch: the handoff attempt owns this work now
+    refuse_if_cost_capped(task)
     verdict = continuation(task, effort=effort)
     if verdict["outcome"] != "admit":
         raise NotAdmitted(verdict)

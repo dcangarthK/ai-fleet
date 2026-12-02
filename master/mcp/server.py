@@ -471,7 +471,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
                profile: str = "", stage: str = "", independence: str = "", independence_reason: str = "",
                brief: dict | None = None) -> str:
     """Start a task for an agent on the fleet; returns at once; wait_tasks blocks until it settles.
-    agent: 'codex' or 'claude' (coding agents), or 'ollama' (one-shot answer; needs model).
+    agent: 'codex' or 'claude' (coding agents), 'opencode' (DeepSeek via OpenCode Zen: kind build/fix only,
+    auto-edit/full, docs/OPENCODE.md), or 'ollama' (one-shot answer; needs model).
     prompt: the instructions (legacy). Or pass brief={goal, files_allowed, acceptance, context_refs, done_when, gate}.
     repo: absolute git repo path; the agent works in its own worktree/branch.
     kind: build, fix, review, re_review, final_review, security_review, merge, benchmark, check, draft, test, lead.

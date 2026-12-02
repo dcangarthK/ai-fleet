@@ -1361,6 +1361,200 @@ class PipelineBudgetTests(unittest.TestCase):
         self.assertIsInstance(self.c.get("/api/budget/local-reviewers").json(), list)
 
 
+class OpenCodeBudgetTests(unittest.TestCase):
+    """docs/SPEC-opencode-builder.md T9-T13: DeepSeek via OpenCode is a paid, cheap-tier, build/fix-only agent."""
+
+    @classmethod
+    def setUpClass(cls):
+        fresh_loop_state()
+        cls.ctx = TestClient(controller.app, base_url="http://127.0.0.1")
+        cls.c = cls.ctx.__enter__()
+        FakeRunner.agents["opencode"] = "/x/opencode"
+        cls.c.post("/api/refresh", headers=W)
+        wait_for(lambda: any(n["id"] == "master" and n["runner_ok"] and n["runner"].get("agents", {}).get("opencode")
+                             for n in cls.c.get("/api/fleet").json()["nodes"]))
+
+    @classmethod
+    def tearDownClass(cls):
+        FakeRunner.agents["opencode"] = None
+        unmetered_claude_rules()
+        cls.ctx.__exit__(None, None, None)
+
+    def setUp(self):
+        FakeRunner.agents["opencode"] = "/x/opencode"
+        self.put_rules(rules(opencode__zero_retention_confirmed=True))
+        self.settle_all()
+
+    def tearDown(self):
+        self.settle_all()
+        self.put_rules(rules())
+
+    def put_rules(self, body):
+        r = self.c.put("/api/budget/rules", json={"body": body}, headers=W)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def settle_all(self):
+        with db() as c:
+            ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE state IN "
+                                           "('queued','starting','working','awaiting_approval')")]
+            c.execute("UPDATE tasks SET state='done', failure_reason=NULL WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)
+        for job in FakeRunner.jobs.values():
+            if job["state"] == "running":
+                job["state"] = "cancelled"
+
+    def post(self, **body):
+        return self.c.post("/api/tasks", json={"prompt": "do the thing", "agent": "opencode",
+                                               "model": "deepseek-v4.1-flash", "kind": "build", "mode": "auto-edit",
+                                               "worktree": False} | body, headers=W)
+
+    def test_defaults(self):
+        entry = budget.DEFAULT_RULES["models"]["opencode:*"]
+        self.assertEqual((entry["tier"], entry["max_concurrent"], entry["kinds"]), ("cheap", 1, ["build", "fix"]))
+        self.assertEqual((entry["daily_tokens_hard"], entry["max_cost_usd"]), (5000000, 1))
+        self.assertIs(budget.DEFAULT_RULES["opencode"]["zero_retention_confirmed"], False)
+        self.assertEqual(budget.DEFAULT_RULES["limits"]["fallbacks"].get("opencode:*"), None)
+        self.assertIn("opencode", budget.PAID_AGENTS)
+        self.assertIn("opencode", budget.KEY_AGENTS)
+        self.assertIs(budget.DEFAULT_RULES["limits"]["allow_cross_vendor"], False)
+
+    def test_t9_build_and_fix_allowed_other_kinds_refused(self):
+        r = self.post()
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["budget_key"], "opencode:*")
+        self.settle_all()
+        self.assertEqual(self.post(kind="fix").status_code, 200)
+        self.settle_all()
+        for kind in ("review", "re_review", "final_review", "security_review", "test", "merge", "draft"):
+            r = self.post(kind=kind)
+            self.assertEqual(r.status_code, 400, kind)
+            self.assertIn("reserved", str(r.json()), kind)
+
+    def test_t9_modes_and_free_models_refused(self):
+        for mode in ("read-only", "supervised"):
+            self.assertEqual(self.post(mode=mode).status_code, 400, mode)
+        self.assertEqual(self.post(model="big-pickle-free").status_code, 400)
+
+    def test_t9_cost_cap_reaches_the_runner(self):
+        t = self.post().json()
+        sent = [b for p, b in FakeRunner.calls if p == "/jobs" and b["id"] == t["id"]]
+        self.assertEqual(sent[0].get("max_cost_usd"), 1)
+
+    def test_t10_zero_retention_gate(self):
+        self.put_rules(rules())  # default: not confirmed
+        r = self.post(repo=str(ROOT))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("zero retention", str(r.json()))
+        self.put_rules(rules(opencode__public_repos=[str(ROOT)]))
+        self.assertEqual(self.post(repo=str(ROOT)).status_code, 200)
+        self.settle_all()
+        self.assertEqual(self.post(repo=str(ROOT / "other")).status_code, 400)  # only the flagged repo
+
+    def test_t11_no_node_with_opencode_queues_with_a_reason(self):
+        FakeRunner.agents["opencode"] = None
+        self.c.post("/api/refresh", headers=W)
+        wait_for(lambda: not any(n["runner"].get("agents", {}).get("opencode")
+                                 for n in self.c.get("/api/fleet").json()["nodes"] if n.get("runner")))
+        r = self.post()
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["state"], "queued")
+        self.assertIn("no node has opencode", r.json()["error"])
+
+    def test_t12_opencode_never_reviews_its_own_build_and_is_never_a_fallback(self):
+        build = self.post().json()
+        self.settle_all()
+        r = self.post(kind="review", parent_id=build["id"], link="review", mode="read-only")
+        self.assertEqual(r.status_code, 400)
+        for bad in (rules(limits__fallbacks={"codex": ["opencode:deepseek-v4.1-flash"]}),
+                    rules(limits__fallbacks={"opencode:*": ["claude:claude-sonnet-5-5"]})):
+            with self.assertRaises(ValueError):
+                budget.validate_rules(bad)
+        import handoff
+        slots = handoff.rank_slots("build", nodes=tasks.node_rows())
+        self.assertNotIn("opencode", {s["agent"] for s in slots})
+
+    def test_opencode_continuations_are_zero(self):
+        t = self.post().json()
+        with db() as c:
+            c.execute("UPDATE tasks SET state='capped', branch='b', worktree=1 WHERE id=?", (t["id"],))
+        self.assertIsNone(self.c.portal.call(tasks.auto_continue, t["id"]))
+        self.assertIn("limit 0 continuations", tasks.get_task(t["id"])["error"])
+
+    def test_failure_reasons_come_from_the_runner_error(self):
+        import lineage
+        for reason in ("auth", "credit", "provider_error", "cost_cap", "project_config"):
+            task = {"state": "failed", "agent": "opencode", "error": f"opencode_{reason}: boom"}
+            self.assertEqual(lineage.failure_reason(task), reason)
+        self.assertIn("credit", lineage.REASONS)
+
+    def test_t13_opencode_json(self):
+        # v2.4.3 names (checked with `opencode debug config`): the legacy permission/autoupdate/enabled_providers/
+        # small_model keys are only migrated, so the shipped file uses update/policies/permissions/agents.
+        config = json.loads((ROOT / "opencode.json").read_text())
+        self.assertEqual(config["model"], "opencode/deepseek-v4.1-flash")
+        self.assertEqual(config["agents"]["title"]["model"], "opencode/deepseek-v4.1-flash")
+        for legacy in ("small_model", "enabled_providers", "autoupdate", "permission"):
+            self.assertNotIn(legacy, config)
+        use = [(p["resource"], p["effect"]) for p in config["policies"] if p["action"] == "provider.use"]
+        self.assertEqual(use, [("*", "deny"), ("opencode", "allow")])
+        for action in ("mcp.use", "skill.use", "plugin.use", "websearch.use"):
+            self.assertIn({"action": action, "resource": "*", "effect": "deny"}, config["policies"])
+        self.assertEqual((config["share"], config["update"]), ("disabled", "disable"))
+        self.assertNotIn("openrouter", json.dumps(config).lower())
+        self.assertNotIn("mcp", config)
+        rules_ = [(p["action"], p["resource"], p["effect"]) for p in config["permissions"]]
+        self.assertIn(("webfetch", "*", "deny"), rules_)
+        self.assertIn(("shell", "*", "deny"), rules_)
+        for pattern in ("git push*", "git remote*", "git config*"):
+            self.assertIn(("shell", pattern, "deny"), rules_)
+        for tool in ("read", "edit"):
+            for pattern in (".env*", "*credentials*", "*.pem", "*.key"):
+                self.assertIn((tool, pattern, "deny"), rules_)
+
+    def test_f1_budget_override_never_lifts_the_opencode_gates(self):
+        self.put_rules(rules())  # zero retention not confirmed
+        r = self.post(repo=str(ROOT), budget_override="owner says so")
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("zero retention", str(r.json()))
+        self.put_rules(rules(opencode__zero_retention_confirmed=True))
+        for kind in ("review", "test", "merge", "final_review"):
+            r = self.post(kind=kind, budget_override="owner says so")
+            self.assertEqual(r.status_code, 400, kind)
+            self.assertIn("build/fix only", str(r.json()), kind)
+        self.assertEqual(self.post(budget_override="owner says so").status_code, 200)  # build still fine
+
+    def test_f6_one_opencode_task_at_a_time_across_all_accounts(self):
+        self.assertEqual(self.post().status_code, 200)
+        decision = budget.admit(agent="opencode", model="deepseek-v4.1-flash", kind="build", effort=None,
+                                override=False, accounts_for=lambda agent: ["opencode@a/one", "opencode@b/two"])
+        self.assertEqual(decision["wait"], "slot")  # a second account doesn't open a second slot
+
+    def test_f7_waiver_cannot_let_opencode_review_its_own_build(self):
+        build = self.post().json()
+        self.settle_all()
+        from types import SimpleNamespace
+        t = SimpleNamespace(parent_id=build["id"], independence="waived", independence_reason="same model is fine")
+        with self.assertRaises(tasks.HTTPException) as caught:
+            tasks.check_independence(t, "review", "opencode", "deepseek-v4.1-flash", {"id": "master"}, False)
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn("waiver or not", str(caught.exception.detail))
+        # a different reviewer can still be waived
+        self.assertTrue(tasks.check_independence(t, "review", "claude", "claude-sonnet-5-5", {"id": "master"}, False)["waived"])
+
+    def test_f2_resume_refused_once_the_task_has_cost_its_cap(self):
+        task = tasks.get_task(self.post().json()["id"])
+        with db() as c:
+            c.execute("INSERT INTO agent_usage (ts, task_id, run, agent, cost_usd, outcome) VALUES (?,?,?,?,?,?)",
+                      (time.time(), task["id"], 1, "opencode", 0.4, "ok"))
+        tasks.refuse_if_cost_capped(task)  # $0.40 of $1: fine
+        with db() as c:
+            c.execute("INSERT INTO agent_usage (ts, task_id, run, agent, cost_usd, outcome) VALUES (?,?,?,?,?,?)",
+                      (time.time(), task["id"], 2, "opencode", 0.6, "ok"))
+        with self.assertRaises(tasks.HTTPException) as caught:
+            tasks.refuse_if_cost_capped(task)
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertIn("opencode_cost_cap", str(caught.exception.detail))
+
+
 class StaticChecks(unittest.TestCase):
     def test_setup_never_reads_or_copies_codex_auth(self):
         text = (ROOT / "master" / "setup.sh").read_text()

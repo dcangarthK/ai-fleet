@@ -8,6 +8,7 @@ Admission never approves, unblocks or widens anything: it can only queue, rerout
 import copy
 import datetime
 import json
+import os
 import re
 import time
 
@@ -20,8 +21,11 @@ KINDS = ("build", "fix", "review", "re_review", "final_review", "security_review
 REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}
 EFFORTS = ("low", "medium", "high")
 TIERS = ("cheap", "standard", "premium", "scarce")
-PAID_AGENTS = {"claude", "codex"}
-KEY_AGENTS = {"claude", "codex", "ollama"}
+PAID_AGENTS = {"claude", "codex", "opencode"}
+OPENCODE_KINDS = ("build", "fix")  # hard rule: no budget_override lifts it
+KEY_AGENTS = {"claude", "codex", "opencode", "ollama"}
+# Never a fallback source or target, and never a limit-handoff slot (docs/SPEC-opencode-builder.md A11).
+FALLBACK_AGENTS = {"claude", "codex"}
 STAGES = ("local", "paid")
 TOOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\(.{0,200}\))?$")
 CONCRETE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$")
@@ -45,7 +49,13 @@ DEFAULT_RULES = {
         # A Claude run whose model is unknown (no model named, no single default reported) and any Claude model
         # not listed above: governed conservatively rather than left outside the limit breaker and concurrency.
         "claude:*": {"tier": "standard", "max_concurrent": 2, "kinds": ["*"]},
+        # DeepSeek via OpenCode Zen (docs/SPEC-opencode-builder.md A9, A16): bounded build/fix only, one at a time.
+        "opencode:*": {"tier": "cheap", "max_concurrent": 1, "kinds": ["build", "fix"],
+                       "daily_tokens_soft": None, "daily_tokens_hard": 5000000, "max_cost_usd": 1},
     },
+    # The owner flips zero_retention_confirmed on the Budget page once Zen's DeepSeek provider is confirmed
+    # zero-retention; until then opencode runs only on repos listed in public_repos.
+    "opencode": {"zero_retention_confirmed": False, "public_repos": []},
     "unlisted": "allow",
     "prompt": {"max_kb": 40, "hard_max_kb": 120, "max_line_chars": 1000,
                "exclude_globs": ["master/controller/ui/dist/**", "**/*.min.js", "**/*.bundle.js",
@@ -66,7 +76,7 @@ DEFAULT_RULES = {
                # counted apart from limit handoffs; the next stall escalates.
                "on_task_stall": {"*": "reroute"}, "max_stall_handoffs": 2,
                # Part H 3.3: automatic fresh-session continuations of one capped build; past this it escalates.
-               "max_continuations": 3},
+               "max_continuations": 3},  # opencode: always 0 (tasks.continue_capped)
     "effort_ladder": {"build": ["medium", "medium", "high"], "fix": ["low", "medium", "high"], "re_review": ["low", "medium"]},
     # "auto": a Claude limit holds the whole account (every model shares it), Codex limits stay per model.
     "limit_scope": "auto",
@@ -80,7 +90,8 @@ DEFAULT_RULES = {
 FALLBACK_ENTRY = {"tier": "standard", "max_concurrent": 2, "kinds": ["*"]}
 
 TOP_KEYS = set(DEFAULT_RULES)
-MODEL_FIELDS = {"tier", "max_concurrent", "kinds", "default_effort", "daily_tokens_soft", "daily_tokens_hard"}
+MODEL_FIELDS = {"tier", "max_concurrent", "kinds", "default_effort", "daily_tokens_soft", "daily_tokens_hard",
+                "max_cost_usd"}
 
 
 class GuardDetail(dict):
@@ -221,6 +232,17 @@ def validate_rules(body) -> dict:
         for field in ("daily_tokens_soft", "daily_tokens_hard"):
             if entry.get(field) is not None and not _int(entry[field], 0):
                 raise ValueError(f"models.{key}.{field} must be a non-negative integer or null")
+        if entry.get("max_cost_usd") is not None and not _number(entry["max_cost_usd"], 0):
+            raise ValueError(f"models.{key}.max_cost_usd must be a positive number or null")
+    zero = body["opencode"]
+    if not isinstance(zero, dict):
+        raise ValueError("opencode must be an object")
+    _unknown(zero, {"zero_retention_confirmed", "public_repos"}, "opencode")
+    if not isinstance(zero.get("zero_retention_confirmed"), bool):
+        raise ValueError("opencode.zero_retention_confirmed must be true or false")
+    if not isinstance(zero.get("public_repos"), list) or not all(isinstance(r, str) and 0 < len(r) <= 300
+                                                                  for r in zero["public_repos"]):
+        raise ValueError("opencode.public_repos must be a list of repo paths")
     if body["unlisted"] not in ("allow", "refuse"):
         raise ValueError("unlisted must be allow or refuse")
     prompt = body["prompt"]
@@ -265,11 +287,11 @@ def validate_rules(body) -> dict:
     if not isinstance(fallbacks, dict):
         raise ValueError("limits.fallbacks must be an object")
     for source, targets in fallbacks.items():
-        if not valid_key(source) or not isinstance(targets, list):
-            raise ValueError(f"limits.fallbacks.{source} must be a list")
+        if not valid_key(source) or not isinstance(targets, list) or source.split(":", 1)[0] not in FALLBACK_AGENTS:
+            raise ValueError(f"limits.fallbacks.{source} must be a list (opencode is never a fallback)")
         for target in targets:
             agent, sep, model = target.partition(":") if isinstance(target, str) else ("", "", "")
-            if agent not in PAID_AGENTS or not sep or not CONCRETE_MODEL_RE.fullmatch(model or ""):
+            if agent not in FALLBACK_AGENTS or not sep or not CONCRETE_MODEL_RE.fullmatch(model or ""):
                 raise ValueError(f"fallback {target!r} must name one concrete model, e.g. claude:claude-sonnet-5-5")
     ladder = body["effort_ladder"]
     if not isinstance(ladder, dict) or any(k not in KINDS or not isinstance(v, list) or not v
@@ -642,7 +664,7 @@ def valid_hold_key(key) -> bool:
     """An account key as account_key() builds it (agent/label or agent@node/profile), with the model-key rules."""
     if not isinstance(key, str) or not 0 < len(key) <= 128 or (set(key) & GLOB_BAD) or " " in key:
         return False
-    return bool(re.fullmatch(r"(claude|codex|ollama)(@[^/]+)?/.+", key)) and key.split("/", 1)[0].split("@")[0] in KEY_AGENTS
+    return bool(re.fullmatch(r"(claude|codex|opencode|ollama)(@[^/]+)?/.+", key)) and key.split("/", 1)[0].split("@")[0] in KEY_AGENTS
 
 
 _reported_bad_hold: set[int] = set()
@@ -1125,7 +1147,7 @@ def blocked_by(rules: dict, state: dict, agent: str, key: str | None, ident: str
 
 def admit(*, agent: str, model: str | None, kind: str, effort: str | None, override: bool, failures: int = 0,
           now: float | None = None, node_id: str | None = None, origin_kind: str | None = None,
-          accounts_for=None, reroute: bool = True, forbidden=None) -> dict:
+          accounts_for=None, reroute: bool = True, forbidden=None, repo: str | None = None) -> dict:
     """Decide how a new task may run. Raises Refusal for a 400/409; otherwise returns the (possibly rerouted)
     agent/model, its rules key, the effort, the account it should run on, and whether it must wait (queued) and why.
 
@@ -1167,11 +1189,23 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
                     first_limit = (until, why, account, False)
                 continue
             maximum = of_entry.get("max_concurrent")
-            if maximum is None or of_key is None or running_count(of_key, account=account) < maximum:
+            # opencode has one Zen login for the whole fleet: its limit is global, not per account.
+            counted = None if of_agent == "opencode" else account
+            if maximum is None or of_key is None or running_count(of_key, account=counted) < maximum:
                 return (account, None, None), (first_watch if first_watch[0] is not None else first_limit)
             chosen = chosen or (account, "slot", f"waiting for a {label(of_key)} slot")
         return chosen, (first_watch if first_watch[0] is not None else first_limit)
     paid = agent in PAID_AGENTS
+    if agent == "opencode":
+        # Hard refusals: budget_override (the owner's kind-check bypass) never lifts these (Codex review t-fc012609).
+        if kind not in OPENCODE_KINDS:
+            raise Refusal(400, f"opencode is reserved for build/fix only; {kind} tasks never run on it")
+        retention = rules.get("opencode") or {}
+        public = {os.path.realpath(r) for r in retention.get("public_repos") or []}
+        if not retention.get("zero_retention_confirmed") and not (repo and os.path.realpath(repo) in public):
+            raise Refusal(400, "opencode is refused on private repos until zero retention is confirmed "
+                               "(opencode.zero_retention_confirmed on the Budget page, or list the repo in "
+                               "opencode.public_repos)")
     resolved = model or (node_default_model(agent, node_id) if paid else None)
     key = match_key(rules, agent, resolved)
     # The guard runs first for every kind (check and draft included), on the identity the caller named.
@@ -1216,7 +1250,7 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
             if on_limit == "refuse" and not watched:
                 raise Refusal(409, why)
             rerouted = False
-            if on_limit == "fallback" and reroute:
+            if on_limit == "fallback" and reroute and agent != "opencode":
                 for target in (rules["limits"].get("fallbacks") or {}).get(key) or []:
                     f_agent, _, f_model = target.partition(":")
                     if forbidden and ((f_agent, None) in forbidden or (
@@ -1347,7 +1381,7 @@ def admission(task: dict, now: float | None = None, *, effort: str | None = None
         decision = admit(agent=task["agent"], model=task.get("model"), kind=task.get("kind") or "draft",
                          effort=effort, override=bool(task.get("budget_override")), now=now,
                          node_id=task.get("node_id"),
-                         accounts_for=lambda _agent: [account], reroute=False)
+                         accounts_for=lambda _agent: [account], reroute=False, repo=task.get("repo"))
     except Refusal as refusal:
         return {"outcome": "refuse", "until": None, "reason": refusal.message, "wait": None}
     if decision["wait"] is None:

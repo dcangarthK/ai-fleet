@@ -5,8 +5,8 @@ Spec: `docs/SPEC-opencode-builder.md`. Agent name `opencode`; model `deepseek-v4
 
 ## Scope
 Bounded **build/fix only** (CRUD, refactors, test scaffolding, boilerplate). Reviews, tests, merges, benchmarks and
-final reviews are refused. A review of an opencode build by opencode is refused. Reviewed by Claude, or Codex for
-security-sensitive work.
+final reviews are refused. A review of an opencode build by opencode is refused. Reviewed by Codex (owner 2026-12-02),
+or Claude when Codex is limited.
 
 ## Setup (per node)
 1. Install OpenCode. The installer puts the binary at `~/.opencode/bin/opencode`; the runner looks there as well as on PATH.

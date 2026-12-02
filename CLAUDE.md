@@ -74,7 +74,7 @@ machines and alerts.
 | Work | Default | Escalate to |
 |---|---|---|
 | Builds, fix rounds | Sonnet | Opus/Codex only for hard or security-critical builds |
-| Bounded builds/fixes (CRUD, refactors, test scaffolding, boilerplate) | DeepSeek via `opencode` (cheap tier, 1 at a time) | Sonnet when it fails twice |
+| Bounded builds/fixes (CRUD, refactors, test scaffolding, boilerplate) | DeepSeek via `opencode` (cheap tier, 2 at a time) | Sonnet when it fails twice |
 | Merges, benchmark runs, commits, mechanical edits | Sonnet (or Haiku) | never Codex |
 | Review of a round | one reviewer, different from the builder: Fable or Sonnet (Opus when the owner names it) | Codex for security-sensitive or design changes |
 | Re-review after fixes | the same reviewer, delta only (the controller sends the delta for pipelines) | — |
@@ -89,7 +89,8 @@ machines and alerts.
    (`high` only for final or security reviews). Never `gpt-5.6-sol` unless the owner names it for that task.
    Codex limits come from Codex itself (`/status`, i.e. the `rate_limits` it logs per session: 5-hour and weekly
    `used_percent` and `resets_at`), not from parsed error text.
-1. **Codex is the scarcest model.** Use it for final reviews, security-sensitive reviews and hard builds only.
+1. **Codex is the scarcest model.** Use it for final reviews, security-sensitive reviews, reviews of DeepSeek (`opencode`) builds
+   and hard builds only.
    Never use it for merges, benchmarks, availability checks or routine re-reviews.
    It is also the *default* for a final review (2026-11-16: three final reviews sent to capped Claude accounts
    produced no verdict, `docs/TOKEN-AUDIT-2026-11-16.md` 2.3; `final_review` now has its own cap). Check
@@ -114,7 +115,8 @@ machines and alerts.
 
 ## DeepSeek builder (agent `opencode`, docs/OPENCODE.md, docs/SPEC-opencode-builder.md)
 - Bounded **build/fix only**: CRUD, refactors, test scaffolding, boilerplate. Never review, test, merge, benchmark or lead.
-- Reviewed by Claude (Sonnet/Opus), or Codex for security-sensitive work. **Never reviewed by DeepSeek** (refused).
+- Reviewed by Codex (`kind="review"`, terra, medium; owner 2026-12-02, budget rules v10), or Claude Sonnet/Opus when
+  Codex is limited. **Never reviewed by DeepSeek** (refused).
 - Done only when the gate passes. Split a large spec into several tasks; don't raise timeouts (20 min per task).
 - Zen provider only. On an auth, credit, provider or cost-cap error: stop and tell the owner; don't retry elsewhere.
   It is never a fallback or handoff target, and has no automatic continuations.

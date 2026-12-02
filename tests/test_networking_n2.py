@@ -17,6 +17,7 @@ import controller
 import evaluations
 import events
 import live
+import task_nodes
 import tasks
 from store import db, init_db
 
@@ -265,7 +266,7 @@ class CheckNow(unittest.TestCase):
 
         async def no_health(*a, **k):
             return None  # a failed poll only bumps runner_fails; it never writes nodes.runner
-        with mock.patch.object(tasks, "runner_health", no_health):
+        with mock.patch.object(task_nodes, "runner_health", no_health):
             with db() as c:
                 c.execute("UPDATE nodes SET runner=NULL WHERE id='master'")
             r = self.c.post("/api/nodes/master/posture/check", headers=W)
@@ -284,7 +285,7 @@ class CheckNow(unittest.TestCase):
         self.assertEqual(self.c.post("/api/nodes/nope/posture/check", headers=W).status_code, 404)
 
     def test_runner_unreachable_is_an_error_not_a_pass(self):
-        with mock.patch.object(tasks, "runner_url", return_value="http://127.0.0.1:1"):
+        with mock.patch.object(task_nodes, "runner_url", return_value="http://127.0.0.1:1"):
             r = self.c.post("/api/nodes/master/posture/check", headers=W)
         self.assertEqual(r.status_code, 502)
 

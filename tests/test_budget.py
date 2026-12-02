@@ -1409,7 +1409,8 @@ class OpenCodeBudgetTests(unittest.TestCase):
 
     def test_defaults(self):
         entry = budget.DEFAULT_RULES["models"]["opencode:*"]
-        self.assertEqual((entry["tier"], entry["max_concurrent"], entry["kinds"]), ("cheap", 1, ["build", "fix"]))
+        self.assertEqual((entry["tier"], entry["max_concurrent"], entry["kinds"]), ("cheap", 1, ["build", "fix", "map"]))
+        self.assertEqual(entry["max_cost_usd_by_kind"], {"map": 0.5})
         self.assertEqual((entry["daily_tokens_hard"], entry["max_cost_usd"]), (5000000, 1))
         self.assertIs(budget.DEFAULT_RULES["opencode"]["zero_retention_confirmed"], False)
         self.assertEqual(budget.DEFAULT_RULES["limits"]["fallbacks"].get("opencode:*"), None)
@@ -1428,6 +1429,70 @@ class OpenCodeBudgetTests(unittest.TestCase):
             r = self.post(kind=kind)
             self.assertEqual(r.status_code, 400, kind)
             self.assertIn("reserved", str(r.json()), kind)
+
+    # ---- docs/SPEC-opencode-map.md T5-T9 ----
+    def post_map(self, **body):
+        return self.post(kind="map", mode="read-only", paths=["master/controller"], repo=str(ROOT),
+                         worktree=False, **body)
+
+    def test_map_t5_allowed_for_opencode_refused_for_claude_and_codex(self):
+        r = self.post_map()
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["stage"], "map")
+        self.assertIsNone(r.json()["gate"])
+        self.settle_all()
+        for agent, model in (("claude", "claude-sonnet-5-5"), ("claude", "claude-haiku-5-5"), ("codex", "gpt-5.6-terra")):
+            r = self.post(agent=agent, model=model, kind="map", mode="read-only")
+            self.assertEqual(r.status_code, 400, agent + model)
+            self.assertIn("opencode-only kind", str(r.json()), agent + model)
+
+    def test_map_t6_private_repo_refused_until_zero_retention(self):
+        self.put_rules(rules())
+        r = self.post_map()
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("zero_retention_confirmed", str(r.json()))
+        self.assertIn("map", str(r.json()))
+        r = self.post_map(budget_override="owner says so")
+        self.assertEqual(r.status_code, 400)  # the override never lifts it
+
+    def test_map_t7_needs_paths_and_a_bounded_file_count(self):
+        r = self.post(kind="map", mode="read-only", repo=str(ROOT), worktree=False)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("paths", str(r.json()))
+        for bad in (["../x"], ["/etc"], [""]):
+            self.assertEqual(self.post(kind="map", mode="read-only", repo=str(ROOT), worktree=False,
+                                       paths=bad).status_code, 400, bad)
+        saved = tasks.MAP_MAX_FILES
+        tasks.MAP_MAX_FILES = 1
+        try:
+            r = self.post_map()
+        finally:
+            tasks.MAP_MAX_FILES = saved
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("tracked files", str(r.json()))
+
+    def test_map_is_read_only_only(self):
+        for mode in ("auto-edit", "full", "supervised"):
+            r = self.post(kind="map", mode=mode, paths=["master"])
+            self.assertEqual(r.status_code, 400, mode)
+            self.assertIn("map is read-only", str(r.json()), mode)
+
+    def test_map_t8_cost_cap_is_half_a_dollar_and_reaches_the_runner(self):
+        t = self.post_map().json()
+        sent = [b for p, b in FakeRunner.calls if p == "/jobs" and b["id"] == t["id"]]
+        self.assertEqual(sent[0].get("max_cost_usd"), 0.5)
+        self.assertEqual(sent[0].get("paths"), ["master/controller"])
+        self.assertIn("MAP", sent[0]["prompt"].upper())
+        self.assertIn("## Dependency edges", sent[0]["prompt"])
+
+    def test_map_t9_review_test_merge_stay_refused_even_with_override(self):
+        self.assertEqual(budget.OPENCODE_KINDS, ("build", "fix", "map"))
+        self.assertNotIn("map", budget.REVIEW_KINDS)
+        for kind in ("review", "re_review", "final_review", "security_review", "test", "merge", "benchmark"):
+            for extra in ({}, {"budget_override": "owner says so"}):
+                r = self.post(kind=kind, **extra)
+                self.assertEqual(r.status_code, 400, kind)
+                self.assertIn("build/fix only", str(r.json()), kind)
 
     def test_t9_modes_and_free_models_refused(self):
         for mode in ("read-only", "supervised"):

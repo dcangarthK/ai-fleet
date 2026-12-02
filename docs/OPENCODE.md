@@ -8,6 +8,32 @@ Bounded **build/fix only** (CRUD, refactors, test scaffolding, boilerplate). Rev
 final reviews are refused. A review of an opencode build by opencode is refused. Reviewed by Codex (owner 2026-12-02),
 or Claude when Codex is limited.
 
+## Map tasks (`kind="map"`, docs/SPEC-opencode-map.md)
+A read-only pre-refactor survey: DeepSeek reads the affected part of the repo and returns Markdown with `## Scope`,
+`## Files affected`, `## Dependency edges` (`a -> b: symbol`), `## Entry points`, `## Risks`, `## Unknowns`. The
+orchestrator hands it to the builder by hand. Example:
+
+    spawn_task(agent="opencode", model="deepseek-v4.1-flash", kind="map", mode="read-only", repo="/abs/repo",
+               paths=["master/controller"], worktree=False,
+               prompt="Map everything that touches budget.admit before I change its signature.")
+
+Rules: `mode` must be `read-only`; `paths` is required (repo-relative, no `..`, at most 2,000 tracked files by
+`git ls-files`); `gate` is ignored; per-task cap `max_cost_usd_by_kind.map` = $0.50 (price UNVERIFIED until the live
+smoke test); private repos are refused until `opencode.zero_retention_confirmed`. Stage shows as `map` on Live. The
+result is stored as the task `result` and as `map.md` in the job dir (the trimmed MCP view shows it; `full=True` for all).
+A stored budget rule that predates this change keeps `kinds: ["build","fix"]`: add `map` on the Budget page.
+
+Enforcement: the runner launches `opencode run ... --agent plan` (no `--auto`) with `OPENCODE_MAP_POLICY`
+(`nodes/runner.py`): edit denied, webfetch denied, shell only `ls`, `git ls-files`, `git log`, `rg`, `grep`, and the
+same `.env*`/`*credentials*`/`*.pem`/`*.key` read denials. After the run it compares `git status --porcelain` with the
+launch state; any new change fails the task as `wrote_files`.
+
+**Read-only agent flag: UNVERIFIED.** `~/.opencode/bin/opencode run --help` could not be run in the build session
+(the command needed approval and was refused), so `--agent plan` is taken from OpenCode's documented agent option, not
+from the installed v2.4.3 help. Before the first live map, run `opencode run --help` on a node and confirm `--agent`
+exists and `plan` is read-only. If not, change `OPENCODE_MAP_AGENT` in `nodes/runner.py`, run `python3 nodes/build.py`.
+The permission block and the `wrote_files` check hold either way.
+
 ## Setup (per node)
 1. Install OpenCode. The installer puts the binary at `~/.opencode/bin/opencode`; the runner looks there as well as on PATH.
 2. Log in to the Zen provider once: `opencode auth login` (pick OpenCode Zen) and add credit. The key stays in

@@ -286,6 +286,9 @@ def _trim_on(full: bool) -> bool:
     return not full and os.environ.get("FLEET_MCP_TRIM", "1") != "0"
 
 
+MAP_CAP = 20 * 1024
+
+
 def trim_task(t: dict) -> dict:
     """The orchestrator's view of a task: state, verdict line, findings (HIGH/MED/LOW blocks, each to the next
     blank line) and gate summary (Ran/OK/FAILED lines plus failing test names). Fallbacks so nothing is silently
@@ -336,7 +339,12 @@ def trim_task(t: dict) -> dict:
             done = None
     if isinstance(done, dict) and done.get("kind") == "handed_off" and done.get("task_id"):
         out["handed_off_to"] = done["task_id"]
-    if result and (not findings and (not verdict or not _APPROVE_RE.search(verdict))):
+    if t.get("kind") == "map" and result:
+        # docs/SPEC-opencode-map.md M6: the map is the product, so it is shown whole up to 20 KB
+        out["map"] = result[:MAP_CAP]
+        if len(result) > MAP_CAP:
+            out["map_truncated"] = "map cut at %d bytes; task_status(id, full=True) has the whole text" % MAP_CAP
+    elif result and (not findings and (not verdict or not _APPROVE_RE.search(verdict))):
         out["result_tail"] = result[-RESULT_TAIL:]
     return out
 
@@ -469,13 +477,14 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
                gate: str = "", model: str = "", node: str = "", parent_id: str = "", worktree: bool = True,
                role: str = "", kind: str = "", effort: str = "", budget_override: str = "", link: str = "",
                profile: str = "", stage: str = "", independence: str = "", independence_reason: str = "",
-               brief: dict | None = None) -> str:
+               brief: dict | None = None, paths: list[str] | None = None) -> str:
     """Start a task for an agent on the fleet; returns at once; wait_tasks blocks until it settles.
     agent: 'codex' or 'claude' (coding agents), 'opencode' (DeepSeek via OpenCode Zen: kind build/fix only,
-    auto-edit/full, docs/OPENCODE.md), or 'ollama' (one-shot answer; needs model).
+    auto-edit/full; kind map: read-only survey, needs paths, docs/OPENCODE.md), or 'ollama' (one-shot answer; needs model).
     prompt: the instructions (legacy). Or pass brief={goal, files_allowed, acceptance, context_refs, done_when, gate}.
     repo: absolute git repo path; the agent works in its own worktree/branch.
-    kind: build, fix, review, re_review, final_review, security_review, merge, benchmark, check, draft, test, lead.
+    kind: build, fix, review, re_review, final_review, security_review, merge, benchmark, check, draft, test, lead,
+    map (opencode only: mode=read-only, paths=[repo-relative files or dirs], at most 2,000 tracked files).
     The budget rules refuse a kind a model isn't for.
     model: 'auto' picks the best eligible model for kind.
     mode: read-only, supervised, auto-edit (default), full (needs user approval).
@@ -485,6 +494,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
     body = {"agent": agent, "prompt": prompt, "mode": mode, "worktree": worktree}
     if brief is not None:
         body["brief"] = brief
+    if paths:
+        body["paths"] = paths
     for k, v in {"title": title, "repo": repo, "gate": gate, "model": model, "node": node,
                  "parent_id": parent_id, "role": role, "kind": kind, "effort": effort,
                  "budget_override": budget_override, "link": link, "profile": profile, "stage": stage,

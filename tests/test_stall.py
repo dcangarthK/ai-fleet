@@ -764,7 +764,8 @@ class AutoAllocationTests(StallBase):
 
 class ResourcesTests(StallBase):
     def test_resources_gain_tier_allowed_kinds_and_idle(self):
-        rows = self.c.get("/api/resources", headers={"X-Fleet-Scope": "view"}).json()
+        # Placement rows list every rule key; /api/resources hides Fable unless enabled (2026-12-02).
+        rows = handoff.resources()
         fable = next(r for r in rows if r["model"] == "claude:claude-fable-*")
         self.assertEqual(fable["tier"], "premium")
         self.assertNotIn("build", fable["allowed_kinds"])
@@ -775,7 +776,7 @@ class ResourcesTests(StallBase):
         body = rules()
         body["models"]["claude:claude-fable-*"]["kinds"] = ["*"]
         self.put_rules(body)
-        rows = self.c.get("/api/resources").json()
+        rows = handoff.resources()
         fable = next(r for r in rows if r["model"] == "claude:claude-fable-*")
         self.assertNotIn("build", fable["allowed_kinds"])  # rule 0 holds whatever the rules say
 

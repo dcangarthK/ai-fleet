@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { get, post, put } from "../../lib/api";
 import { useCan, useRun } from "../../lib/data";
-import { clockTime } from "../../lib/budget";
+import { clockTime, formatTokens } from "../../lib/budget";
 import { accountTone, type Account, type Live } from "../../lib/live";
 import { ErrorBanner } from "../bits";
 import { Button, Card, Empty, ErrorState, Loading, StatusPill, Table, useConfirm, type Column } from "../ui";
@@ -63,6 +63,8 @@ export function AccountsPanel() {
       cell: (r) => r.live?.last_limit ? `${clockTime(r.live.last_limit.at)}${r.live.last_limit.resets_at ? `, resets ${clockTime(r.live.last_limit.resets_at)}` : ""}` : "—",
     },
     { key: "running", header: "Running", numeric: true, cell: (r) => r.live?.running ?? 0 },
+    { key: "tokens", header: "Tokens today", numeric: true, cell: (r) => formatTokens(r.live?.tokens_today ?? 0) },
+    { key: "cost", header: "Cost today", numeric: true, cell: (r) => r.live?.cost_today_usd == null ? "—" : `$${r.live.cost_today_usd.toFixed(2)}` },
     {
       key: "hold", header: "Hold",
       cell: (r) => (

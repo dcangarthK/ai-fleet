@@ -211,7 +211,42 @@ def allowed_kinds(agent: str, key: str, entry: dict) -> list[str]:
             and not budget.rule0_blocks(agent, key, k)]
 
 
-def resources(nodes: list[dict] | None = None, now: float | None = None) -> list[dict]:
+# The model the runner's own opencode.json pins (nodes/runner.py, fleet opencode config "model").
+OPENCODE_MODEL = "deepseek-v4.1-flash"
+
+
+def slot_enabled(rules: dict, agent: str, key: str, node_id: str, fallback_models: set, running: int,
+                 tokens_today: int, defaults: dict) -> bool:
+    """Show a rules key on a node only with evidence it is in use there: opencode on a node reporting opencode,
+    a key naming one concrete model, the node's default model, a fallback target, or work running/today.
+    A wildcard rule alone (e.g. claude-fable-*) is not evidence."""
+    if agent == "opencode" or running or tokens_today:
+        return True
+    _agent, _, glob = key.partition(":")
+    if not glob or not any(ch in glob for ch in "*?"):  # a bare agent key ("codex") or one concrete model
+        return True
+    if (agent, node_id) not in defaults:
+        defaults[(agent, node_id)] = budget.node_default_model(agent, node_id)
+    default = defaults[(agent, node_id)]
+    if default and budget.match_key(rules, agent, default) == key:
+        return True
+    return any(t.partition(":")[0] == agent and budget.match_key(rules, agent, t.partition(":")[2]) == key
+               for t in fallback_models)
+
+
+def today_costs(rules: dict, now: float) -> dict[str, float]:
+    """Cost (USD) per rules key since local midnight, from agent_usage (only runs that report cost)."""
+    out: dict[str, float] = {}
+    with db() as c:
+        for r in c.execute("SELECT agent, model, cost_usd FROM agent_usage WHERE ts>=? AND cost_usd IS NOT NULL",
+                           (budget.local_midnight(now),)):
+            key = budget.match_key(rules, r["agent"], r["model"])
+            if key:
+                out[key] = round(out.get(key, 0.0) + float(r["cost_usd"]), 6)
+    return out
+
+
+def resources(nodes: list[dict] | None = None, now: float | None = None, view: bool = False) -> list[dict]:
     """One row per slot (node, agent, profile, model rule): free, busy n/max, limited until T, at budget, offline or
     not signed in, with its tier, the kinds it may take, whether it is idle and the concrete model it would run
     (Part E 12.14). Labels only, never directories. No probes: state the controller already holds."""
@@ -222,13 +257,17 @@ def resources(nodes: list[dict] | None = None, now: float | None = None) -> list
     snaps: dict = {}
     tokens = {key: budget.today_tokens(rules, key, now) for key in rules["models"]
               if key.split(":", 1)[0] in budget.PAID_AGENTS}
+    costs = today_costs(rules, now)
     known = known_models(rules)
     defaults: dict = {}
     frozen = budget.held_accounts()  # the owner's hold (req 9): a held account takes no new placement anywhere
+    fallback_models = {str(t) for ts in ((rules.get("limits") or {}).get("fallbacks") or {}).values() for t in ts or []}
     rows = []
     for node in nodes:
         runner = node.get("runner") or {}
-        for agent in ("claude", "codex"):
+        # Placement callers keep claude/codex and every rule key; the Budget page view (view=True) also lists
+        # opencode and only keys with evidence they are enabled on the node.
+        for agent in (sorted(budget.PAID_AGENTS) if view else ("claude", "codex")):
             if not (runner.get("agents") or {}).get(agent):
                 continue
             for slot in tasks.node_slots(node, agent, flags):
@@ -239,6 +278,12 @@ def resources(nodes: list[dict] | None = None, now: float | None = None) -> list
                     if key.split(":", 1)[0] != agent:
                         continue
                     running = budget.running_count(key, account=account)
+                    model = concrete_model(rules, agent, key, node["id"], slot["profile"], known, defaults)
+                    if agent == "opencode" and model is None:
+                        model = OPENCODE_MODEL
+                    if view and not slot_enabled(rules, agent, key, node["id"], fallback_models, running,
+                                                 tokens.get(key, 0), defaults):
+                        continue
                     maximum = entry.get("max_concurrent")
                     until = None
                     if _offline(node):
@@ -261,10 +306,10 @@ def resources(nodes: list[dict] | None = None, now: float | None = None) -> list
                                  "signed_out": bool(slot["signed_out"]),
                                  "running": running, "max": maximum, "until": until,
                                  "kinds": list(entry.get("kinds") or ["*"]), "today_tokens": tokens.get(key, 0),
+                                 "today_cost_usd": costs.get(key),
                                  "account": account, "tier": entry.get("tier"),
                                  "allowed_kinds": allowed_kinds(agent, key, entry), "idle": state == "free",
-                                 "concrete_model": concrete_model(rules, agent, key, node["id"], slot["profile"],
-                                                                  known, defaults)})
+                                 "concrete_model": model})
     return rows
 
 
@@ -1107,7 +1152,7 @@ class SlotIn(BaseModel):
 @router.get("/api/resources")
 def list_resources() -> list[dict]:
     """View scope: slots and their state. Labels only, never directories."""
-    return resources()
+    return resources(view=True)
 
 
 @router.post("/api/resources/signed-in")

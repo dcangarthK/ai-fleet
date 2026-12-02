@@ -76,7 +76,7 @@ def known_accounts() -> dict[str, dict]:
     out = {s["account"]: {"account": s["account"], "agent": s["agent"], "label": s["label"]} for s in all_slots()}
     with db() as c:
         for r in c.execute("SELECT DISTINCT account, agent, account_label FROM agent_usage WHERE account IS NOT NULL "
-                           "AND agent IN ('claude','codex')"):
+                           "AND agent IN ('claude','codex','opencode')"):
             out.setdefault(r["account"], {"account": r["account"], "agent": r["agent"], "label": r["account_label"]})
     return out
 
@@ -444,6 +444,8 @@ def accounts(now: float) -> list[dict]:
                     for key, value in (_json(r[0]) or {}).items():
                         if key in mine and isinstance(value, int):
                             mine[key] += value
+            today = c.execute("SELECT SUM(COALESCE(input,0)+COALESCE(output,0)), SUM(cost_usd) FROM agent_usage "
+                              "WHERE account=? AND ts>=?", (account, budget.local_midnight(now))).fetchone()
             running = c.execute(f"SELECT COUNT(*) FROM tasks WHERE state IN ('starting','working') AND "
                                 f"{budget.ACCOUNT_SQL}=?", (account,)).fetchone()[0]
             snap = budget.limit_snapshot(rules, now, account)
@@ -466,7 +468,8 @@ def accounts(now: float) -> list[dict]:
             out.append(acct | {"last_limit": {"at": last["ts"], "resets_at": last["resets_at"]} if last else None,
                                "limited_until": until, "limit_scope": scope, "limited_model": limited_model, "reset_at": reset, "since": since,
                                "tokens_since": {"input": fleet[0], "output": fleet[1], "cached": fleet[2]},
-                               "self_reported_tokens": mine, "running": running, "status": status})
+                               "self_reported_tokens": mine, "running": running, "status": status,
+                               "tokens_today": today[0] or 0, "cost_today_usd": today[1]})
     return out
 
 

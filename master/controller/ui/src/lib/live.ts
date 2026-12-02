@@ -94,6 +94,8 @@ export interface Account {
   self_reported_tokens: { input: number; output: number; cached: number };
   running: number;
   status: string;
+  tokens_today?: number;
+  cost_today_usd?: number | null;
 }
 
 // /api/tokens (master/controller/tokens.py): per task turns, peak context, cache tokens, bars against the caps.

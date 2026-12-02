@@ -14,7 +14,12 @@ export interface ModelRule {
   default_effort?: Record<string, string>;
   daily_tokens_soft?: number | null;
   daily_tokens_hard?: number | null;
+  /** Per-task cost cap in USD (opencode). */
+  max_cost_usd?: number | null;
 }
+
+/** OpenCode (DeepSeek) controls (master/controller/budget.py DEFAULT_RULES "opencode"). */
+export interface OpencodeRules { zero_retention_confirmed: boolean; public_repos: string[] }
 
 export interface BudgetRules {
   models: Record<string, ModelRule>;
@@ -38,6 +43,7 @@ export interface BudgetRules {
     paid_skip_when: { max_changed_lines?: number; paths_only?: string[] } | null;
     security_paths: string[];
   };
+  opencode?: OpencodeRules;
 }
 
 export interface RulesVersion { version: number; body: BudgetRules; author: string | null; created_at: number | null }
@@ -288,6 +294,7 @@ export interface ModelForm {
   max_concurrent: string;
   soft: string;
   hard: string;
+  cost: string;
   effort: Record<string, string>;
   orig: ModelRule;
 }
@@ -309,6 +316,8 @@ export interface RulesForm {
   skip_on: boolean;
   skip_max_lines: string;
   skip_paths: string;
+  zero_retention: boolean;
+  public_repos: string[];
   base: BudgetRules;
 }
 
@@ -320,7 +329,7 @@ export function rulesToForm(rules: BudgetRules): RulesForm {
   return {
     models: Object.entries(rules.models).map(([key, m]) => ({
       key, tier: m.tier, kinds: [...(m.kinds ?? ["*"])], max_concurrent: s(m.max_concurrent),
-      soft: s(m.daily_tokens_soft), hard: s(m.daily_tokens_hard), effort: { ...(m.default_effort ?? {}) }, orig: m,
+      soft: s(m.daily_tokens_soft), hard: s(m.daily_tokens_hard), cost: s(m.max_cost_usd), effort: { ...(m.default_effort ?? {}) }, orig: m,
     })),
     unlisted: rules.unlisted,
     max_kb: s(rules.prompt.max_kb),
@@ -337,6 +346,8 @@ export function rulesToForm(rules: BudgetRules): RulesForm {
     skip_on: skip != null,
     skip_max_lines: s(skip?.max_changed_lines ?? 40),
     skip_paths: (skip?.paths_only ?? ["docs/**", "tests/**"]).join("\n"),
+    zero_retention: rules.opencode?.zero_retention_confirmed ?? false,
+    public_repos: [...(rules.opencode?.public_repos ?? [])],
     base: rules,
   };
 }
@@ -353,7 +364,7 @@ export function formToRules(f: RulesForm): BudgetRules {
     const rule: ModelRule = { ...m.orig, tier: m.tier, kinds: [...m.kinds] };
     const mc = numberField(m.max_concurrent, "max_concurrent" in m.orig);
     if (mc == null) delete rule.max_concurrent; else rule.max_concurrent = mc;
-    for (const [field, value] of [["daily_tokens_soft", m.soft], ["daily_tokens_hard", m.hard]] as const) {
+    for (const [field, value] of [["daily_tokens_soft", m.soft], ["daily_tokens_hard", m.hard], ["max_cost_usd", m.cost]] as const) {
       const n = numberField(value, field in m.orig);
       if (n === undefined) delete rule[field]; else rule[field] = n;
     }
@@ -366,8 +377,12 @@ export function formToRules(f: RulesForm): BudgetRules {
     const at = line.indexOf(": ");
     if (at > 0) fallbacks[line.slice(0, at).trim()] = line.slice(at + 2).split(",").map((x) => x.trim()).filter(Boolean);
   }
+  const opencode = f.base.opencode || f.zero_retention || f.public_repos.length
+    ? { opencode: { ...f.base.opencode, zero_retention_confirmed: f.zero_retention, public_repos: [...f.public_repos] } }
+    : {};
   return {
     ...f.base,
+    ...opencode,
     models,
     unlisted: f.unlisted,
     prompt: { ...f.base.prompt, max_kb: Number(f.max_kb), hard_max_kb: Number(f.hard_max_kb),
@@ -430,4 +445,10 @@ export function previewSpawn(rows: BudgetUsageRow[], models: ModelStatus[], kind
     basis: tasks ? `average of ${tasks} earlier ${kind} task${tasks > 1 ? "s" : ""}` : `no earlier ${kind} tasks to estimate from`,
     tone: card.tone, state: card.label, blocked: bad?.state === "limited",
   };
+}
+
+/** A public_repos entry must be an absolute path (budget.validate_rules refuses anything else). */
+export function validRepoPath(path: string): boolean {
+  const p = path.trim();
+  return p.startsWith("/") && !p.split("/").includes("..");
 }

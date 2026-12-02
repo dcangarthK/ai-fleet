@@ -211,7 +211,9 @@ def allowed_kinds(agent: str, key: str, entry: dict) -> list[str]:
             and not budget.rule0_blocks(agent, key, k)]
 
 
-# The model the runner's own opencode.json pins (nodes/runner.py, fleet opencode config "model").
+# The model the runner's own opencode.json pins (nodes/runner.py, "model": "opencode/deepseek-v4.1-flash").
+# Not shared: the runner is a standalone file embedded in onboard.sh/ps1 and cannot import the controller. Keep the
+# two in step by hand (tests/test_runner_opencode.py and tests/test_budget_page_truth.py pin the same string).
 OPENCODE_MODEL = "deepseek-v4.1-flash"
 
 
@@ -234,16 +236,22 @@ def slot_enabled(rules: dict, agent: str, key: str, node_id: str, fallback_model
                for t in fallback_models)
 
 
-def today_costs(rules: dict, now: float) -> dict[str, float]:
-    """Cost (USD) per rules key since local midnight, from agent_usage (only runs that report cost)."""
-    out: dict[str, float] = {}
+def today_usage(rules: dict, now: float) -> dict[tuple[str, str], tuple[int, float | None]]:
+    """(tokens, cost USD or None) per (node, rules key) since local midnight, from agent_usage joined to the task's
+    node. Cost counts only runs that report one. Usage whose task is gone has no node and is not listed."""
+    out: dict[tuple[str, str], list] = {}
     with db() as c:
-        for r in c.execute("SELECT agent, model, cost_usd FROM agent_usage WHERE ts>=? AND cost_usd IS NOT NULL",
+        for r in c.execute("SELECT u.agent, u.model, t.node_id AS node, COALESCE(u.input,0)+COALESCE(u.output,0) AS tok, "
+                           "u.cost_usd FROM agent_usage u JOIN tasks t ON t.id=u.task_id WHERE u.ts>=?",
                            (budget.local_midnight(now),)):
             key = budget.match_key(rules, r["agent"], r["model"])
-            if key:
-                out[key] = round(out.get(key, 0.0) + float(r["cost_usd"]), 6)
-    return out
+            if not key or not r["node"]:
+                continue
+            slot = out.setdefault((r["node"], key), [0, None])
+            slot[0] += r["tok"]
+            if r["cost_usd"] is not None:
+                slot[1] = round((slot[1] or 0.0) + float(r["cost_usd"]), 6)
+    return {k: (v[0], v[1]) for k, v in out.items()}
 
 
 def resources(nodes: list[dict] | None = None, now: float | None = None, view: bool = False) -> list[dict]:
@@ -256,8 +264,8 @@ def resources(nodes: list[dict] | None = None, now: float | None = None, view: b
     flags = tasks.signed_out()
     snaps: dict = {}
     tokens = {key: budget.today_tokens(rules, key, now) for key in rules["models"]
-              if key.split(":", 1)[0] in budget.PAID_AGENTS}
-    costs = today_costs(rules, now)
+              if key.split(":", 1)[0] in budget.PAID_AGENTS}  # global per key: only the "in use" evidence below
+    usage = today_usage(rules, now)  # per (node, key): what each row shows
     known = known_models(rules)
     defaults: dict = {}
     frozen = budget.held_accounts()  # the owner's hold (req 9): a held account takes no new placement anywhere
@@ -305,8 +313,8 @@ def resources(nodes: list[dict] | None = None, now: float | None = None, view: b
                                  # flagged after a sign-in failure: the owner clears it once signed in again
                                  "signed_out": bool(slot["signed_out"]),
                                  "running": running, "max": maximum, "until": until,
-                                 "kinds": list(entry.get("kinds") or ["*"]), "today_tokens": tokens.get(key, 0),
-                                 "today_cost_usd": costs.get(key),
+                                 "kinds": list(entry.get("kinds") or ["*"]), "today_tokens": usage.get((node["id"], key), (0, None))[0],
+                                 "today_cost_usd": usage.get((node["id"], key), (0, None))[1],
                                  "account": account, "tier": entry.get("tier"),
                                  "allowed_kinds": allowed_kinds(agent, key, entry), "idle": state == "free",
                                  "concrete_model": model})

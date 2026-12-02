@@ -201,6 +201,10 @@ def valid_key(key) -> bool:
     return not sep or (bool(model) and len(model) <= 128 and not (set(model) & GLOB_BAD) and " " not in model)
 
 
+def _abs_repo(path) -> bool:
+    return isinstance(path, str) and os.path.isabs(path) and ".." not in path.replace("\\", "/").split("/")
+
+
 def validate_rules(body) -> dict:
     """Check every field of a rules body; raise ValueError naming the first problem. Returns the body."""
     if not isinstance(body, dict):
@@ -243,6 +247,8 @@ def validate_rules(body) -> dict:
     if not isinstance(zero.get("public_repos"), list) or not all(isinstance(r, str) and 0 < len(r) <= 300
                                                                   for r in zero["public_repos"]):
         raise ValueError("opencode.public_repos must be a list of repo paths")
+    if not all(_abs_repo(r) for r in zero["public_repos"]):
+        raise ValueError("opencode.public_repos entries must be absolute paths without '..'")
     if body["unlisted"] not in ("allow", "refuse"):
         raise ValueError("unlisted must be allow or refuse")
     prompt = body["prompt"]
@@ -760,7 +766,8 @@ def rules_row() -> dict:
         row = c.execute("SELECT * FROM budget_rules ORDER BY version DESC LIMIT 1").fetchone()
     if not row:
         return {"version": 0, "body": copy.deepcopy(DEFAULT_RULES), "author": None, "created_at": None}
-    return dict(row) | {"body": json.loads(row["body"])}
+    # Defaults fill a key an older version lacks (e.g. opencode), so the page can save what it was shown.
+    return dict(row) | {"body": with_defaults(json.loads(row["body"]))}
 
 
 def with_defaults(body) -> dict:
@@ -1201,7 +1208,7 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
         if kind not in OPENCODE_KINDS:
             raise Refusal(400, f"opencode is reserved for build/fix only; {kind} tasks never run on it")
         retention = rules.get("opencode") or {}
-        public = {os.path.realpath(r) for r in retention.get("public_repos") or []}
+        public = {os.path.realpath(r) for r in retention.get("public_repos") or [] if _abs_repo(r)}
         if not retention.get("zero_retention_confirmed") and not (repo and os.path.realpath(repo) in public):
             raise Refusal(400, "opencode is refused on private repos until zero retention is confirmed "
                                "(opencode.zero_retention_confirmed on the Budget page, or list the repo in "
@@ -1399,8 +1406,9 @@ def start_block(task: dict, now: float | None = None) -> str | None:
     return start_wait(task, now)[1]
 
 
-def status(now: float | None = None) -> dict:
-    """Per paid model: OK, limited or at its soft budget; running/max; today's tokens. Fleet tasks only."""
+def status(now: float | None = None, only_keys: set | None = None) -> dict:
+    """Per paid model: OK, limited or at its soft budget; running/max; today's tokens. Fleet tasks only.
+    `only_keys` limits the list to those rules keys (the Budget page view); enforcement never uses it."""
     now = time.time() if now is None else now
     rules, error = resolve_rules()
     state = limit_snapshot(rules, now)
@@ -1410,7 +1418,7 @@ def status(now: float | None = None) -> dict:
     out = []
     for key, entry in rules["models"].items():
         agent = key.split(":", 1)[0]
-        if agent not in PAID_AGENTS:
+        if agent not in PAID_AGENTS or (only_keys is not None and key not in only_keys):
             continue
         until, scope = limit_for(rules, state, agent, None, key)
         if not until and (state.get("hard") or {}).get(key):

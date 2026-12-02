@@ -447,7 +447,8 @@ export function previewSpawn(rows: BudgetUsageRow[], models: ModelStatus[], kind
   };
 }
 
-/** A public_repos entry must be an absolute path (budget.validate_rules refuses anything else). */
+/** A public_repos entry must be an absolute path with no '..' part; mirrors budget._abs_repo, which validate_rules
+ *  applies (the server answers 400 otherwise). */
 export function validRepoPath(path: string): boolean {
   const p = path.trim();
   return p.startsWith("/") && !p.split("/").includes("..");

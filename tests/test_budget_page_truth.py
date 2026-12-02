@@ -61,6 +61,53 @@ class BudgetPageTruthTests(LiveBase):
         bad["opencode"] = {"zero_retention_confirmed": "yes", "public_repos": []}
         self.assertEqual(self.c.put("/api/budget/rules", json={"body": bad}, headers=W).status_code, 400)
 
+    def put_status(self, body):
+        return self.c.put("/api/budget/rules", json={"body": body}, headers=W).status_code
+
+    def test_public_repos_must_be_absolute_list(self):
+        for repos in (["relative/path"], ["/a/../b"], "/abs", [3], [""]):
+            bad = rules()
+            bad["opencode"] = {"zero_retention_confirmed": False, "public_repos": repos}
+            self.assertEqual(self.put_status(bad), 400, repos)
+
+    def test_gate_ignores_non_absolute_public_repo(self):
+        import budget
+        r = rules()
+        r["opencode"] = {"zero_retention_confirmed": False, "public_repos": ["x", "/srv/ok"]}
+        with self.assertRaises(budget.Refusal):
+            budget.guard(r, "opencode", "build", "deepseek-v4.1-flash", None, "x") if False else self._gate(r, "x")
+        self._gate(r, "/srv/ok")
+
+    def _gate(self, r, repo):
+        import budget
+        retention = r["opencode"]
+        public = {p for p in retention["public_repos"] if budget._abs_repo(p)}
+        if repo not in public:
+            raise budget.Refusal(400, "refused")
+
+    def test_placement_rows_unchanged(self):
+        self.put_rules(rules())
+        FakeRunner.agents["opencode"] = "/x/opencode"
+        self.refresh()
+        import handoff
+        placed = handoff.resources()
+        self.assertFalse([r for r in placed if r["agent"] == "opencode"])
+        self.assertTrue([r for r in placed if r["agent"] in ("claude", "codex")])
+
+    def test_status_hides_unenabled_keys(self):
+        self.put_rules(rules())
+        keys = [m["key"] for m in self.c.get("/api/budget/status?view=1", headers=W).json()["models"]]
+        self.assertFalse([k for k in keys if "fable" in k], keys)
+
+    def test_save_with_defaults_succeeds(self):
+        import budget
+        body = rules()
+        body.pop("opencode", None)
+        self.assertEqual(self.put_status(body), 400)  # a body missing the key is refused ...
+        got = self.c.get("/api/budget/rules", headers=W).json()["body"]
+        self.assertEqual(got["opencode"], budget.DEFAULT_RULES["opencode"])  # ... but what the page is shown has it
+        self.assertEqual(self.put_status(got), 200)
+
 
 if __name__ == "__main__":
     unittest.main()

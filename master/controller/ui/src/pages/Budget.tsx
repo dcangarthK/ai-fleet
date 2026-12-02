@@ -29,7 +29,7 @@ function summary(status: BudgetStatus | undefined): string {
 }
 
 export function BudgetPage() {
-  const status = useQuery({ queryKey: ["budget", "status"], queryFn: () => get<BudgetStatus>("/api/budget/status") });
+  const status = useQuery({ queryKey: ["budget", "status", "view"], queryFn: () => get<BudgetStatus>("/api/budget/status?view=1") });
   const [tab, setTab] = useState("rules");
   // Reset countdowns re-render once a minute (plain text, no animation); the minute tick is the only source.
   const [minute, setMinute] = useState(() => minuteTick(Date.now()));

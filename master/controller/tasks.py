@@ -41,9 +41,24 @@ from lineage import (  # noqa: F401  (re-exported: the lineage helpers are part 
 from lineage import _json as lineage_json
 from store import db, task_root
 
+import task_view as task_view_module
 import task_git
 
 # Re-exports: every name that moved out is still reachable as tasks.<name> (docs/SPEC-tasks-split.md S2).
+from task_view import (  # noqa: F401
+    task_view,
+    DisplayContext,
+    live_display,
+    map_reason,
+    derive_reason,
+    approvable_tools,
+    denied_tool_names,
+    root_in,
+    moved_to,
+    WORK_COLUMNS,
+    outcome_display,
+    attempt_entries,
+)
 from task_git import (  # noqa: F401
     AUTOSAVE_SUBJECT,
     CACHE_DIRS,
@@ -55,6 +70,18 @@ from task_git import (  # noqa: F401
 )
 
 __all__ = [
+    "task_view",
+    "DisplayContext",
+    "live_display",
+    "map_reason",
+    "derive_reason",
+    "approvable_tools",
+    "denied_tool_names",
+    "root_in",
+    "moved_to",
+    "WORK_COLUMNS",
+    "outcome_display",
+    "attempt_entries",
     "AUTOSAVE_SUBJECT",
     "CACHE_DIRS",
     "_is_noise_path",
@@ -573,183 +600,13 @@ def get_task(task_id: str) -> dict:
         row = c.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
     if not row:
         raise HTTPException(404, f"unknown task {task_id}")
-    return task_view(row)
-
-
-def task_view(row, ctx: "DisplayContext | None" = None) -> dict:
-    t = dict(row)
-    t["denials"] = json.loads(t["denials"] or "[]")
-    t["approved_tools"] = json.loads(t.get("approved_tools") or "[]")
-    t["gate_result"] = json.loads(t["gate_result"]) if t["gate_result"] else None
-    t["policy"] = json.loads(t.get("policy") or "{}")
-    t["skills"] = json.loads(t.get("skills") or "[]")
-    # A malformed stored value reads as "set, but unreadable": truthy, so the task still counts as settled.
-    for field in ("resolution", "outcome"):
-        value = lineage_json(t[field]) if t.get(field) else None
-        t[field] = value if value is not None or not t.get(field) else {"kind": "unknown", "raw": t[field]}
-    t["hidden"] = bool(t.get("hidden"))
-    for field, fallback in (("usage", None), ("prompt_omitted", []), ("launch_extra", {}), ("limits_applied", None),
-                            ("independence", None), ("placement", None), ("chain", None), ("stall", None)):
-        try:
-            t[field] = json.loads(t[field]) if t.get(field) else fallback
-        except (TypeError, ValueError):
-            t[field] = fallback
-    # The typed brief stored at spawn (placement.brief), or null; cost provenance of the latest run, else the
-    # usage blob's own, else null.
-    brief = (t["placement"] or {}).get("brief") if isinstance(t["placement"], dict) else None
-    t["brief"] = brief if isinstance(brief, dict) else None
-    if ctx is not None and t["id"] in ctx.cost_loaded:
-        latest_source = ctx.cost_sources.get(t["id"])
-    else:
-        with db() as c:
-            latest = c.execute("SELECT cost_source FROM agent_usage WHERE task_id=? ORDER BY run DESC, id DESC LIMIT 1",
-                               (t["id"],)).fetchone()
-        latest_source = latest["cost_source"] if latest else None
-    t["cost_source"] = latest_source or (
-        t["usage"].get("cost_source") if isinstance(t["usage"], dict) else None) or None
-    derive_reason(t)
-    t["display"] = live_display(t, ctx=ctx)
-    return t
-
-
-class DisplayContext:
-    """What live_display needs from the database, loaded once per request and shared by every row: the work-item
-    tree (two queries: tasks and limit runs), then limit snapshots per account on demand. The count of queries does
-    not depend on how many rows are shown (docs/SPEC-dashboard-truth.md 5, batch performance)."""
-
-    def __init__(self, now: float | None = None):
-        self.now = time.time() if now is None else now
-        with db() as c:
-            rows = c.execute("SELECT id,parent_id,link,state,resolution,outcome,hidden,created_at,rowid AS rid FROM tasks").fetchall()
-            self.limit_tasks = {r[0] for r in c.execute("SELECT DISTINCT task_id FROM agent_usage WHERE outcome='limit'")}
-        # Latest run's cost_source, only for the tasks a list returns (load_cost_sources); others query singly.
-        self.cost_sources: dict[str, str | None] = {}
-        self.cost_loaded: set[str] = set()
-        self.items = {r["id"]: dict(r) for r in rows}
-        self.retry_child: dict[str, str] = {}
-        for r in sorted(rows, key=lambda r: (r["created_at"] or 0, r["rid"])):
-            if r["link"] == "retry" and r["parent_id"]:
-                self.retry_child[r["parent_id"]] = r["id"]  # the newest retry child wins
-        parents = {r["id"]: r["parent_id"] for r in rows}
-        self.roots = {i: root_in(parents, i) for i in parents}
-        self._by_root: dict[str, dict[str, dict]] = {}
-        for i, item in self.items.items():
-            self._by_root.setdefault(self.roots[i], {})[i] = item
-        self._rules: dict | None = None
-        self._snapshots: dict[str, dict] = {}
-
-    def load_cost_sources(self, ids: list[str]) -> None:
-        """Latest run's cost_source for `ids` (chunked IN query; rows are in run order, the last one wins)."""
-        with db() as c:
-            for i in range(0, len(ids), 500):
-                chunk = ids[i:i + 500]
-                marks = ",".join("?" * len(chunk))
-                for r in c.execute(f"SELECT task_id, cost_source FROM agent_usage WHERE task_id IN ({marks}) "
-                                   "ORDER BY run, id", chunk):
-                    self.cost_sources[r[0]] = r[1]
-        self.cost_loaded.update(ids)
-
-    def hidden(self, task_id: str) -> bool:
-        """The task, or the root of its work item, is hidden."""
-        root = self.items.get(self.roots.get(task_id, task_id))
-        return bool((self.items.get(task_id) or {}).get("hidden") or (root and root.get("hidden")))
-
-    def root_outcome(self, task_id: str) -> dict | None:
-        root = self.items.get(self.roots.get(task_id, task_id))
-        value = lineage_json(root["outcome"]) if root else None
-        return value if isinstance(value, dict) else None
-
-    def superseded_by(self, t: dict) -> str | None:
-        """Row 5: the first later successful attempt in the same work item that follows on from `t`."""
-        group = self._by_root.get(self.roots.get(t["id"], t["id"]), {})
-        me = group.get(t["id"])
-        if not me:
-            return None
-        for item in sorted(group.values(), key=lambda r: (r["created_at"] or 0, r["rid"])):
-            if item["state"] in ("review", "done") and (item["created_at"] or 0, item["rid"]) > (me["created_at"] or 0, me["rid"]) \
-                    and t["id"] in resolution_targets(item, group):
-                return item["id"]
-        return None
-
-    def limit_until(self, t: dict) -> float | None:
-        if self._rules is None:
-            self._rules = budget.current_rules()
-        account = budget.task_account(t)
-        if account not in self._snapshots:
-            self._snapshots[account] = budget.limit_snapshot(self._rules, self.now, account)
-        ident = t.get("budget_identity") or budget.identity(t["agent"], t.get("model"))
-        return budget.limited_for(self._snapshots[account], t["agent"], ident, self._rules)[0]
-
-
-def live_display(t: dict, now: float | None = None, ctx: DisplayContext | None = None) -> dict:
-    """The one place a task's label and tone are derived (docs/SPEC-dashboard-truth.md 2.1). display_status holds the
-    rows that need only the task; this adds what only the database knows: a merged work item (row 1), a later
-    successful attempt (row 5), a retry child (row 6) and the account's current limit state (rows 9-10).
-    Pass one `ctx` for a batch of rows."""
-    now = time.time() if now is None else now
-    shown = display_status(t, now=now)
-    state = t.get("state")
-    ctx = ctx or DisplayContext(now)
-    # Row 1 wins for every state: a finished attempt of a merged work item reads Merged too. A running attempt
-    # is still running.
-    if state not in RUNNING:
-        merged = ctx.root_outcome(t["id"])
-        if merged and merged.get("kind") == "merged":
-            return outcome_display(merged)
-    if state not in ("failed", "interrupted", "blocked"):
-        return shown  # running, review, done, awaiting_approval, cancelled: no failure to rescue
-    if t.get("resolution"):
-        return shown
-    later = ctx.superseded_by(t)
-    if later:
-        return {"tone": "muted", "label": f"Superseded by {later}"}
-    child = ctx.retry_child.get(t["id"])
-    if child:
-        return {"tone": "resolved", "label": f"Retried as {child}"}
-    own_limit = (t.get("failure_reason") == "limit" and t.get("agent") in budget.PAID_AGENTS and t["id"] in ctx.limit_tasks)
-    if not own_limit or (t.get("resets_at") is not None and t["resets_at"] <= now):
-        return shown  # no provider limit on record for this run, or its reset has passed: as before
-    until = ctx.limit_until(t)
-    if until:
-        return {"tone": "paused", "label": f"Paused: limit, resets {clock(until)}"}
-    return {"tone": "attention", "label": "Limit cleared: resume or hand off"}
-
-
-def map_reason(task: dict, reason: str | None) -> str | None:
-    """A map run that changed the worktree fails as `wrote_files` (docs/SPEC-opencode-map.md M5). lineage.py has no
-    such reason, so it is recognised here from the runner's error text."""
-    if task.get("kind") == "map" and str(task.get("error") or "").startswith("opencode_wrote_files"):
-        return "wrote_files"
-    return reason
-
-
-def derive_reason(t: dict) -> dict:
-    """Read-path only: a failed task stored before lineage has no failure_reason; work it out from its text.
-    The database is not rewritten."""
-    if t.get("state") in FAILURE_STATES and not t.get("failure_reason"):
-        t["failure_reason"] = map_reason(t, failure_reason(t))
-        if t["failure_reason"] == "limit" and t.get("resets_at") is None:
-            ended = t.get("ended_at") or t.get("updated_at")
-            if ended:
-                t["resets_at"] = parse_reset(f"{tail(t.get('result'))}\n{tail(t.get('error'))}", ended)
-    return t
+    return task_view_module.task_view(row)
 
 
 def with_root(task: dict) -> dict:
     with db() as c:
         task["root_id"] = task_root(c, task["id"])
     return task
-
-
-def approvable_tools(task: dict, tools) -> list[str]:
-    """Return a stable tool list without anything the task's policy permanently denies."""
-    denied = set((((task.get("policy") or {}).get("tools") or {}).get("claude_deny") or []))
-    return sorted({tool for tool in tools if isinstance(tool, str) and tool and tool not in denied})
-
-
-def denied_tool_names(task: dict) -> list[str]:
-    return approvable_tools(task, (denial.get("tool_name") or denial.get("tool")
-                                   for denial in task["denials"]))
 
 
 def node_of(task: dict) -> dict:
@@ -781,7 +638,7 @@ def transition(task: dict, expected: set[str], state: str, *, where_node: str | 
             fields.update(close_run(task, now))
     if state in FAILURE_STATES:
         merged = {**task, **fields}
-        reason = map_reason(merged, failure_reason(merged, None, state))
+        reason = task_view_module.map_reason(merged, failure_reason(merged, None, state))
         fields["failure_reason"] = reason
         if task.get("agent") == "opencode" and reason in ("auth", "credit") and task["state"] != state:
             emit(task["id"], "task.escalated", {"title": task["title"], "node": task.get("node_id"),
@@ -1372,7 +1229,7 @@ async def auto_approve_denials(task: dict) -> None:
     auto = (task.get("policy") or {}).get("auto_approve") or {}
     if not (auto.get("denied_tools") and task["agent"] in (auto.get("agents") or [])):
         return
-    tools = denied_tool_names(task)
+    tools = task_view_module.denied_tool_names(task)
     if not tools:
         return
     if (task.get("auto_approvals") or 0) >= AUTO_APPROVE_ROUNDS:
@@ -1391,7 +1248,7 @@ async def auto_approve_denials(task: dict) -> None:
             # A usage limit: hold the task queued until the reset (as requeue_limit_wait does) instead of leaving
             # it blocked, and keep the pre-approved tools so the resume gets them.
             current = get_task(task["id"])
-            kept = approvable_tools(current, [*(current.get("approved_tools") or []), *tools])
+            kept = task_view_module.approvable_tools(current, [*(current.get("approved_tools") or []), *tools])
             if transition(current, {current["state"]}, "queued", not_before=verdict["until"], budget_wait="limit",
                           ended_at=None, approved_tools=json.dumps(kept), error=str(exc.detail)):
                 emit(task["id"], "task.auto_approve_held", {"title": task["title"], "tools": tools,
@@ -1535,23 +1392,15 @@ def list_tasks(state: str | None = None, parent_id: str | None = None, limit: in
     if parent_id:
         q += " AND parent_id=?"
         args.append(parent_id)
-    ctx = DisplayContext()  # one load for every row's display
+    ctx = task_view_module.DisplayContext()  # one load for every row's display
     with db() as c:
         rows = c.execute(q + " ORDER BY created_at DESC LIMIT ?", (*args, limit)).fetchall()
         ctx.load_cost_sources([r["id"] for r in rows])
-        views = [task_view(r, ctx) for r in rows]
+        views = [task_view_module.task_view(r, ctx) for r in rows]
         parents = {r["id"]: r["parent_id"] for r in c.execute("SELECT id,parent_id FROM tasks")}
     for view in views:
-        view["root_id"] = root_in(parents, view["id"])
+        view["root_id"] = task_view_module.root_in(parents, view["id"])
     return views
-
-
-def root_in(parents: dict, task_id: str) -> str:
-    seen = {task_id}
-    while parents.get(task_id) in parents and parents[task_id] not in seen:
-        task_id = parents[task_id]
-        seen.add(task_id)
-    return task_id
 
 
 def gate_failures(parent_id: str | None) -> int:
@@ -1578,7 +1427,7 @@ def launch_tools(agent: str, policy: dict, mode: str | None = None) -> list[str]
     auto = policy.get("auto_approve") or {}
     if agent not in (auto.get("agents") or []) or auto.get("denied_tools") is not True:
         return []
-    return approvable_tools({"policy": policy}, auto.get("tools") or [])
+    return task_view_module.approvable_tools({"policy": policy}, auto.get("tools") or [])
 
 
 @router.post("/api/tasks")
@@ -2229,23 +2078,8 @@ async def task_diff(task_id: str) -> dict:
     return await runner_call(node_of(task), "GET", f"/jobs/{task_id}/diff")
 
 
-def moved_to(task: dict) -> str | None:
-    """Why the task's work can't continue here: it was handed off (or is being handed off) to another attempt."""
-    resolution = task.get("resolution") or {}
-    if isinstance(resolution, str):
-        try:
-            resolution = json.loads(resolution)
-        except ValueError:
-            resolution = {}
-    if resolution.get("kind") == "handed_off":
-        return f"work moved to {resolution.get('task_id') or 'another task'}"
-    if resolution.get("kind") == "handing_off":
-        return "work moved to a handoff in progress"
-    return None
-
-
 def refuse_if_moved(task: dict) -> None:
-    moved = moved_to(task)
+    moved = task_view_module.moved_to(task)
     if moved:
         raise HTTPException(409, moved)
 
@@ -2338,7 +2172,7 @@ async def resume(task: dict, text: str, allowed_tools: list[str], *, reset_auto_
 
 async def _send_resume(task: dict, text: str, allowed_tools: list[str], *, reset_auto_approvals: bool,
                        effort: str | None, auto_approved: bool = False) -> None:
-    tools = approvable_tools(task, [*(task.get("approved_tools") or []), *allowed_tools])
+    tools = task_view_module.approvable_tools(task, [*(task.get("approved_tools") or []), *allowed_tools])
     if tools != task.get("approved_tools"):
         update(task["id"], approved_tools=json.dumps(tools))
     node = node_of(task)
@@ -2384,7 +2218,7 @@ async def approve(task_id: str) -> dict:
                 emit(task_id, "task.approved", {"title": task["title"]})
                 await try_start(get_task(task_id))
         elif task["state"] == "blocked":
-            tools = denied_tool_names(task)
+            tools = task_view_module.denied_tool_names(task)
             # Approving tools never bypasses admission: a limited or busy account, or the node's policy, gives 409.
             await resume(task, "The user approved the tools you were denied: " + ", ".join(tools)
                          + ". Continue the task.", tools, reset_auto_approvals=True)
@@ -2511,63 +2345,6 @@ async def set_outcome(task_id: str, body: OutcomeIn, request: Request) -> dict:
     return with_root(get_task(task_id))
 
 
-WORK_COLUMNS = ("id,parent_id,link,title,agent,model,state,failure_reason,resets_at,resolution,outcome,hidden,"
-                "created_at,updated_at,started_at,ended_at,runs,gate,gate_result,exit_code,error,kind,account_label,"
-                "launch_extra,node_id,account,budget_identity,"
-                # The end of the output is where a usage-limit message sits (same slice derive_reason uses).
-                "CASE WHEN failure_reason IS NULL AND state IN ('failed','blocked','interrupted','cancelled') "
-                "THEN substr(result,-4000) END AS result")
-
-
-def outcome_display(value: dict) -> dict:
-    kind = value.get("kind")
-    if kind == "merged":
-        commit = f" · {value['commit'][:7]}" if value.get("commit") else ""
-        return {"tone": "ok", "label": f"Merged{commit}"}
-    if kind == "done":
-        return {"tone": "ok", "label": "Done"}
-    return {"tone": "muted", "label": "Abandoned"}
-
-
-def attempt_entries(row: dict, resumed: list[dict], ctx: "DisplayContext | None" = None) -> list[dict]:
-    """One entry per run of a task: earlier runs come from task.resumed events, the last from the row."""
-    try:
-        extra = json.loads(row.get("launch_extra") or "{}") or {}
-    except (TypeError, ValueError):
-        extra = {}
-    handed_off = ((row.get("resolution") or {}) if isinstance(row.get("resolution"), dict) else {}).get("kind") == "handed_off"
-
-    def entry(**kw) -> dict:
-        return {"id": row["id"], "title": row["title"], "agent": row["agent"], "model": row["model"],
-                "link": row["link"], "created_at": row["created_at"], "kind": row.get("kind"),
-                "account_label": row.get("account_label"),
-                # a limit handoff: this attempt continues another's checkpoint / this attempt's work moved on
-                "handoff": bool(extra.get("source_job")), "handed_off": handed_off} | kw
-
-    at = row["created_at"]
-    out, started = [], row["started_at"] or at
-    for number, event in enumerate(resumed, start=1):
-        data = event["data"]
-        # An earlier run is judged by what happened after it, not by how it stopped: it was resumed.
-        merged = ctx.root_outcome(row["id"]) if ctx else None
-        if merged and merged.get("kind") == "merged":
-            shown = outcome_display(merged)
-        elif data.get("auto_approved"):
-            shown = {"tone": "muted", "label": "Auto-approved and resumed"}
-        elif data.get("from") in ("blocked", "awaiting_approval"):
-            shown = {"tone": "muted", "label": "Approved and resumed"}
-        else:
-            shown = {"tone": "muted", "label": "Resumed"}
-        out.append(entry(state=data.get("from"), display=shown,
-                         failure_reason=data.get("failure_reason"), started_at=started, ended_at=data.get("ended_at"),
-                         run=number, at=at))
-        at = started = event["ts"]
-    out.append(entry(state=row["state"], display=live_display(row, ctx=ctx), failure_reason=row["failure_reason"],
-                     started_at=started if resumed else row["started_at"], ended_at=row["ended_at"],
-                     run=len(resumed) + 1, at=at))
-    return out
-
-
 @router.get("/api/work")
 def work_items(limit: int = 50, include_hidden: int = 0) -> list[dict]:
     """One entry per root task (a piece of work), newest activity first, with every attempt in order."""
@@ -2588,20 +2365,20 @@ def work_items(limit: int = 50, include_hidden: int = 0) -> list[dict]:
         scoped = (f"WITH RECURSIVE tree(id, root) AS (SELECT id, id FROM tasks WHERE id IN ({marks}) "
                   "UNION ALL SELECT t.id, tree.root FROM tasks t JOIN tree ON t.parent_id = tree.id)")
         rows = [dict(r) for r in c.execute(
-            f"{scoped} SELECT {WORK_COLUMNS} FROM tasks WHERE id IN (SELECT id FROM tree) ORDER BY created_at, rowid",
+            f"{scoped} SELECT {task_view_module.WORK_COLUMNS} FROM tasks WHERE id IN (SELECT id FROM tree) ORDER BY created_at, rowid",
             roots)]
         resumed: dict[str, list[dict]] = defaultdict(list)
         for r in c.execute(f"{scoped} SELECT task_id, ts, data FROM events WHERE type='task.resumed' "
                            "AND task_id IN (SELECT id FROM tree) ORDER BY id", roots):
             resumed[r["task_id"]].append({"ts": r["ts"], "data": json.loads(r["data"] or "{}")})
-    ctx = DisplayContext()
+    ctx = task_view_module.DisplayContext()
     by_id = {r["id"]: r for r in rows}
     parents = {r["id"]: r["parent_id"] for r in rows}
     groups: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         r["resolution"] = json.loads(r["resolution"]) if r["resolution"] else None
-        derive_reason(r)
-        groups[root_in(parents, r["id"])].append(r)
+        task_view_module.derive_reason(r)
+        groups[task_view_module.root_in(parents, r["id"])].append(r)
     items = []
     for root_id, members in groups.items():
         root = by_id[root_id]
@@ -2611,12 +2388,12 @@ def work_items(limit: int = 50, include_hidden: int = 0) -> list[dict]:
         for index, member in enumerate(members):
             if member["hidden"] and not include_hidden:
                 continue
-            for part in attempt_entries(member, resumed.get(member["id"], []), ctx):
+            for part in task_view_module.attempt_entries(member, resumed.get(member["id"], []), ctx):
                 attempts.append((part["at"], index, part["run"], part))
         attempts.sort(key=lambda item: item[:3])
         shown = [{k: v for k, v in part.items() if k not in ("at", "created_at")} for *_, part in attempts]
         outcome_value = json.loads(root["outcome"]) if root["outcome"] else None
-        display = outcome_display(outcome_value) if outcome_value else (shown[-1]["display"] if shown else display_status(root))
+        display = task_view_module.outcome_display(outcome_value) if outcome_value else (shown[-1]["display"] if shown else display_status(root))
         activity = max([m["updated_at"] or 0 for m in members] + [(outcome_value or {}).get("at") or 0])
         items.append({"root_id": root_id, "title": root["title"], "outcome": outcome_value, "display": display,
                       "updated_at": activity, "attempts": shown})
@@ -2731,7 +2508,7 @@ def usage(days: int = 1) -> dict:
             if not merged_roots[root]:
                 unsettled.append(row)
     for row in unsettled:
-        if task_view(row)["display"]["tone"] not in ("resolved", "muted"):
+        if task_view_module.task_view(row)["display"]["tone"] not in ("resolved", "muted"):
             by_key[(row["node_id"], row["agent"])]["failed"] += 1
     return {"window_days": days, "since": since, "until": now, "rows": rows}
 

@@ -12,6 +12,7 @@ import budget
 import handoff
 import leader
 import tasks
+import task_view
 from store import db
 
 
@@ -96,7 +97,7 @@ class SupervisedTests(HandoffBase):
         t = self.build(mode="supervised", gate=None)
         task = tasks.get_task(t["id"])
         task["policy"] = dict(task["policy"] or {}, **self.POLICY)
-        with patch.object(tasks, "denied_tool_names", return_value=["Edit"]):
+        with patch.object(task_view, "denied_tool_names", return_value=["Edit"]):
             self.c.portal.call(tasks.auto_approve_denials, task)
         self.assertFalse(self.posts(t["id"], "message"))
 

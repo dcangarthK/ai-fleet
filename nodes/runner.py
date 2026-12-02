@@ -822,9 +822,9 @@ OPENCODE_POLICY = json.loads(r'''
 }
 ''')
 OPENCODE_MAX_COST_USD = 1.0
-# docs/SPEC-opencode-map.md M4: a map is read-only. `plan` is OpenCode's read-only agent; its name is UNVERIFIED
-# against `opencode run --help` (docs/OPENCODE.md), so the permission block below is the enforcement and the
-# post-run `git status` check (M5) is the backstop.
+# docs/SPEC-opencode-map.md M4: a map is read-only. `plan` is OpenCode's read-only agent (verified with
+# `opencode run --help` and `opencode debug agents`, v2.4.3, docs/OPENCODE.md); the permission block below adds to it
+# and the post-run `git status` check (M5) is the backstop.
 OPENCODE_MAP_AGENT = "plan"
 OPENCODE_MAP_MAX_FILES = 2000
 OPENCODE_MAP_SHELL = ("ls*", "git ls-files*", "git log*", "rg*", "grep*")

@@ -28,11 +28,11 @@ Enforcement: the runner launches `opencode run ... --agent plan` (no `--auto`) w
 same `.env*`/`*credentials*`/`*.pem`/`*.key` read denials. After the run it compares `git status --porcelain` with the
 launch state; any new change fails the task as `wrote_files`.
 
-**Read-only agent flag: UNVERIFIED.** `~/.opencode/bin/opencode run --help` could not be run in the build session
-(the command needed approval and was refused), so `--agent plan` is taken from OpenCode's documented agent option, not
-from the installed v2.4.3 help. Before the first live map, run `opencode run --help` on a node and confirm `--agent`
-exists and `plan` is read-only. If not, change `OPENCODE_MAP_AGENT` in `nodes/runner.py`, run `python3 nodes/build.py`.
-The permission block and the `wrote_files` check hold either way.
+**Read-only agent flag: verified 2026-12-02** against OpenCode v2.4.3 on the build node. `opencode run --help` lists
+`--agent string  Agent to use` and `--auto  Auto-approve permissions that are not explicitly denied`. `opencode debug
+agents` lists `plan` (primary, "Read-only agent for exploring the codebase and planning work before implementation")
+with `edit * deny`; its only edit allow is `~/.opencode/plan/*`, outside the worktree. Choice: `--agent plan`, no
+`--auto`, plus the fleet permission block. The `wrote_files` check is the backstop.
 
 ## Setup (per node)
 1. Install OpenCode. The installer puts the binary at `~/.opencode/bin/opencode`; the runner looks there as well as on PATH.

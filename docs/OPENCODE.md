@@ -24,9 +24,12 @@ result is stored as the task `result` and as `map.md` in the job dir (the trimme
 A stored budget rule that predates this change keeps `kinds: ["build","fix"]`: add `map` on the Budget page.
 
 Enforcement: the runner launches `opencode run ... --agent plan` (no `--auto`) with `OPENCODE_MAP_POLICY`
-(`nodes/runner.py`): edit denied, webfetch denied, shell only `ls`, `git ls-files`, `git log`, `rg`, `grep`, and the
-same `.env*`/`*credentials*`/`*.pem`/`*.key` read denials. After the run it compares `git status --porcelain` with the
-launch state; any new change fails the task as `wrote_files`.
+(`nodes/runner.py`): edit, shell and browser denied outright (a prefix allow like `rg*` would also match
+`rg x; git push`), webfetch denied, the same `.env*`/`*credentials*`/`*.pem`/`*.key` read denials. OpenCode's own
+read, glob and grep tools stay. A map refuses to launch on a dirty worktree (`opencode_dirty_worktree`, exit 126). At
+launch the runner snapshots HEAD and `git status --porcelain --ignored --untracked-files=all`; after the run, a
+changed snapshot, a moved HEAD, or a failing `git diff --quiet` / `git diff --cached --quiet` fails the task as
+`wrote_files`.
 
 **Read-only agent flag: verified 2026-12-02** against OpenCode v2.4.3 on the build node. `opencode run --help` lists
 `--agent string  Agent to use` and `--auto  Auto-approve permissions that are not explicitly denied`. `opencode debug

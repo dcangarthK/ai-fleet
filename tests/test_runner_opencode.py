@@ -37,6 +37,12 @@ elif mode == "costly":
 elif mode == "writes":
     open("new.txt", "w").write("x")
     sys.stdout.write(open({fixture!r}).read())
+elif mode == "writes_ignored":
+    open("ignored.log", "w").write("x")
+    sys.stdout.write(open({fixture!r}).read())
+elif mode == "edits":
+    open("a.py", "a").write("y = 2\\n")
+    sys.stdout.write(open({fixture!r}).read())
 elif mode == "nousage":
     print(json.dumps({{"type": "text", "sessionID": "ses_x", "part": {{"type": "text", "text": "hi"}}}}))
 elif mode == "credit":
@@ -398,6 +404,7 @@ class MapKind(OpenCodeBase):
         git = ["git", "-C", str(self.code)]
         subprocess.run([*git, "init", "-q"], check=True)
         (self.code / "a.py").write_text("x = 1\n")
+        (self.code / ".gitignore").write_text("*.log\n")
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], check=True)
 
@@ -420,7 +427,7 @@ class MapKind(OpenCodeBase):
         self.assertNotIn("--auto", cmd)
         self.assertIn("--format", cmd)
 
-    def test_t1_permissions_deny_edit_and_narrow_shell(self):
+    def test_t1_permissions_deny_edit_and_shell(self):
         os.environ["FAKE_MODE"] = "ok"
         self.run_map()
         seen = json.loads(self.launches()[0].read_text())
@@ -432,9 +439,8 @@ class MapKind(OpenCodeBase):
         self.assertNotIn(("edit", "*", "allow"), perms)
         self.assertNotIn(("shell", "git commit*", "allow"), perms)
         self.assertIn(("webfetch", "*", "deny"), perms)
-        shell_allows = [r for a, r, e in perms if a == "shell" and e == "allow"]
-        self.assertEqual(shell_allows, list(runner.OPENCODE_MAP_SHELL))
-        self.assertLess(perms.index(("shell", "*", "deny")), perms.index(("shell", "ls*", "allow")))
+        self.assertIn(("shell", "*", "deny"), perms)
+        self.assertEqual([r for a, r, e in perms if a == "shell" and e == "allow"], [])
         for pattern in (".env*", "*credentials*", "*.pem", "*.key"):  # edit is denied wholesale; reads stay denied
             self.assertIn(("read", pattern, "deny"), perms)
         # the build policy is untouched
@@ -447,12 +453,25 @@ class MapKind(OpenCodeBase):
         self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
         self.assertIn("new.txt", job["error"])
 
-    def test_clean_map_passes_even_with_prior_dirt(self):
+    def test_map_on_a_dirty_worktree_is_refused_before_launch(self):
         (self.code / "dirty.txt").write_text("already here")
         os.environ["FAKE_MODE"] = "ok"
         job = self.run_map()
-        self.assertEqual(job["exit_code"], 0)
-        self.assertIsNone(job["error"])
+        self.assertEqual(job["exit_code"], 126)
+        self.assertTrue(job["error"].startswith("opencode_dirty_worktree:"), job["error"])
+        self.assertEqual(self.launches(), [])
+
+    def test_a_map_that_writes_an_ignored_file_fails_with_wrote_files(self):
+        os.environ["FAKE_MODE"] = "writes_ignored"
+        job = self.run_map()
+        self.assertNotEqual(job["exit_code"], 0)
+        self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
+
+    def test_a_map_that_edits_a_tracked_file_fails_with_wrote_files(self):
+        os.environ["FAKE_MODE"] = "edits"
+        job = self.run_map()
+        self.assertNotEqual(job["exit_code"], 0)
+        self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
 
     def test_t3_result_is_saved_as_map_md_and_cost_recorded(self):
         os.environ["FAKE_MODE"] = "ok"

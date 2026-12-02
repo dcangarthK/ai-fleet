@@ -424,6 +424,13 @@ def error_line(value, limit=500):
     return text[:limit]
 
 
+def redact_text(text):
+    """`text` with anything key-like replaced by [redacted]; whitespace and line breaks are kept (unlike error_line)."""
+    for pattern in SECRET_PATTERNS:
+        text = pattern.sub(lambda m: (m.group(1) + m.group(2) + "[redacted]") if m.lastindex == 2 else "[redacted]", text)
+    return text
+
+
 def trim(value, limit=20000):
     value = value if isinstance(value, str) else str(value or "")
     return value[-limit:]
@@ -620,6 +627,178 @@ CODEX_BUNDLED = (
 
 
 OPENCODE_MINUTES = 20
+OPENCODE_KINDS = ("build", "fix")
+# The fleet's own OpenCode policy, shipped with the runner (onboard.sh/.ps1 embed this file), so it applies whatever
+# the target repo's opencode.json says. v2.4.3 names (checked with `opencode debug config` 2026-12-02): `update`,
+# `policies` (provider.use), `permissions`, `agents.title.model`; the legacy `autoupdate`, `enabled_providers`,
+# `permission`, `small_model` are only migrated. tests/test_runner_opencode.py keeps /opencode.json identical to this.
+OPENCODE_POLICY = json.loads(r'''
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/deepseek-v4.1-flash",
+  "update": "disable",
+  "share": "disabled",
+  "permissions": [
+    {
+      "action": "webfetch",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": ".env*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/.env*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*credentials*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.pem",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.key",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": ".env*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/.env*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*credentials*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*.pem",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*.key",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git status*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git diff*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git log*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git add*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git commit*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "ls*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "python3 -m unittest*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "python3 -m pytest*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "uv run*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git push*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git remote*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git config*",
+      "effect": "deny"
+    }
+  ],
+  "policies": [
+    {
+      "action": "provider.use",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "provider.use",
+      "resource": "opencode",
+      "effect": "allow"
+    }
+  ],
+  "agents": {
+    "title": {
+      "model": "opencode/deepseek-v4.1-flash"
+    }
+  }
+}
+''')
 OPENCODE_MAX_COST_USD = 1.0
 OPENCODE_ENV_DROP = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN")
 OPENCODE_FAILURES = (
@@ -1768,8 +1947,13 @@ class JobManager:
         env = dict(base)
         if agent == "opencode":  # it reads its own auth store; no key travels in the environment (A7)
             for name in list(env):
-                if re.search(r"(_API_KEY|_TOKEN|_SECRET)$", name, re.IGNORECASE) or name in OPENCODE_ENV_DROP:
+                if (re.search(r"(_API_KEY|_TOKEN|_SECRET)$", name, re.IGNORECASE) or name in OPENCODE_ENV_DROP
+                        or name.upper().startswith("OPENCODE_CONFIG")):
                     env.pop(name, None)
+            # Inline config is read after the project's opencode.json (source order in `opencode debug config`;
+            # last match wins is UNVERIFIED but is how its own `* deny` then specific `allow` rules read), so the
+            # fleet policy decides, not the target repo.
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(OPENCODE_POLICY)
             return env
         entry = self.profile_entry(agent, profile) if profile and profile != "fleet" else None
         if entry and entry["dir"]:
@@ -2096,6 +2280,11 @@ class JobManager:
                     usage["model"] = transcript["model"]
             elif usage["cost_usd"] is not None:
                 usage["cost_source"] = "result"
+        if job.get("agent") == "opencode" and usage["cost_usd"] is not None:
+            # The cap is per task, not per launch: report the task's running total (what the controller's delta
+            # bookkeeping expects of a session total) and keep it for the next resume's check.
+            usage["cost_usd"] += job.get("cost_prior") or 0.0
+            job["cost_total"] = usage["cost_usd"]
         return usage, turns
 
     @staticmethod
@@ -2335,6 +2524,11 @@ class JobManager:
             # Parse first: the state must change once, so a poll never sees `exited` for a run that is `capped`.
             if job.get("agent") == "opencode":
                 job["exit_code"] = exit_code  # its failure reason is read from the stream and needs the exit code
+                if self._opencode_over_cap(job):
+                    # A fast run can end between two cost checks: settle it as cost_cap all the same (A16).
+                    job["cost_cap_hit"] = True
+                    exit_code = exit_code or 125
+                    job["exit_code"] = exit_code
             self._parse_events_safe(job)
             job["exit_code"] = exit_code
             job["ended_at"] = now()
@@ -2707,14 +2901,10 @@ class JobManager:
                     return
                 if job.get("agent") == "opencode" and job.get("max_cost_usd") and time.time() >= next_cost_check:
                     next_cost_check = time.time() + 1
-                    try:
-                        spent = self._opencode_cost(job)
-                        if spent is not None and spent > job["max_cost_usd"]:
-                            self._cost_cap_stop(job)
-                            if job.get("state") != "running":
-                                return
-                    except Exception as exc:
-                        self.audit("monitor_error", "%s: cost: %s" % (job.get("id"), error_line(exc)))
+                    if self._opencode_over_cap(job):
+                        self._cost_cap_stop(job)
+                        if job.get("state") != "running":
+                            return
                 time.sleep(0.2)
             if process is not None:
                 try:
@@ -2845,6 +3035,16 @@ class JobManager:
         offset = job.get("events_offset") or 0
         usage, _ = self._usage(job, data[offset:].decode("utf-8", errors="replace").split("\n"))
         return usage["cost_usd"]
+
+    def _opencode_over_cap(self, job):
+        if job.get("agent") != "opencode" or not job.get("max_cost_usd"):
+            return False
+        try:
+            spent = self._opencode_cost(job)
+        except Exception as exc:
+            self.audit("monitor_error", "%s: cost: %s" % (job.get("id"), error_line(exc)))
+            return False
+        return spent is not None and spent > job["max_cost_usd"]
 
     def _cost_cap_stop(self, job):
         """Kill the run once its reported cost passes max_cost_usd (A16); it settles as failure_reason cost_cap."""
@@ -3021,6 +3221,8 @@ class JobManager:
                 raise HttpError(400, "opencode is build/fix only: use auto-edit or full mode")
             if isinstance(body.get("model"), str) and body["model"].lower().endswith("-free"):
                 raise HttpError(400, "free opencode models are refused")
+            if body.get("kind") not in OPENCODE_KINDS:
+                raise HttpError(400, "opencode is build/fix only: kind must be build or fix")
             cap = body.get("max_cost_usd")
             if cap is not None and (isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0):
                 raise HttpError(400, "max_cost_usd must be a positive number")
@@ -3427,16 +3629,24 @@ class JobManager:
         job_dir = self._job_dir(job)
         exit_path = job_dir / job["exit_file"]
         prompt_path = job_dir / ("prompt.%d.txt" % job["runs"])
+        if job["agent"] == "opencode":
+            if job.get("kind") not in OPENCODE_KINDS:
+                raise RuntimeError("opencode is build/fix only")
+            delivered = redact_text(delivered)  # the brief leaves the machine: strip anything key-like first
         fd = os.open(prompt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(delivered)
-        prompt_in = open(prompt_path, "rb")
+        # OpenCode gets the brief only as `-f <file>`; nothing is piped on stdin.
+        prompt_in = subprocess.DEVNULL if job["agent"] == "opencode" else open(prompt_path, "rb")
         events_path = job_dir / "events.jsonl"
         try:
             job["events_offset"] = events_path.stat().st_size  # usage counts this run only
         except OSError:
             job["events_offset"] = 0
         job.update({"usage": None, "num_turns": None, "error": None, "limits_applied": self.limits_applied(job)})
+        if job["agent"] == "opencode":
+            job["cost_prior"] = job.get("cost_total") or 0.0  # spend of earlier runs of this task
+            job["cost_cap_hit"] = False
         raw = open(events_path, "ab", buffering=0)
         env = self.agent_env(job["agent"], os.environ.copy(), job.get("profile_id"))
         env["PATH"] = agent_search_path()
@@ -3469,7 +3679,8 @@ class JobManager:
                 )
         finally:
             raw.close()
-            prompt_in.close()
+            if prompt_in is not subprocess.DEVNULL:
+                prompt_in.close()
         job["pid"] = process.pid
         job["pgid"] = process.pid  # a session leader (start_new_session): its group id is its pid
         job["pid_start"] = proc_start(process.pid) or None  # identity for _group_ok (pid reuse)
@@ -3494,6 +3705,10 @@ class JobManager:
             self._refuse_if_group_alive(job)
             if not job.get("session_id") or job["agent"] == "ollama":
                 raise HttpError(409, "job has no resumable session")
+            if (job["agent"] == "opencode" and job.get("max_cost_usd")
+                    and (job.get("cost_total") or 0) >= job["max_cost_usd"]):
+                raise HttpError(409, "opencode_cost_cap: this task has already cost $%s of its $%s cap"
+                                % (round(job.get("cost_total") or 0, 4), job["max_cost_usd"]))
             mode = body.get("mode") or job["mode"]
             if mode not in MODE_RANK:
                 raise HttpError(400, "invalid mode")

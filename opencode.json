@@ -1,44 +1,165 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "opencode/deepseek-v4.1-flash",
-  "small_model": "opencode/deepseek-v4.1-flash",
-  "enabled_providers": ["opencode"],
+  "update": "disable",
   "share": "disabled",
-  "autoupdate": false,
-  "permission": {
-    "webfetch": "deny",
-    "read": {
-      "*": "allow",
-      "*.env": "deny",
-      ".env*": "deny",
-      "**/.env*": "deny",
-      "*credentials*": "deny",
-      "*.pem": "deny",
-      "*.key": "deny"
+  "permissions": [
+    {
+      "action": "webfetch",
+      "resource": "*",
+      "effect": "deny"
     },
-    "edit": {
-      "*": "allow",
-      "*.env": "deny",
-      ".env*": "deny",
-      "**/.env*": "deny",
-      "*credentials*": "deny",
-      "*.pem": "deny",
-      "*.key": "deny"
+    {
+      "action": "read",
+      "resource": "*",
+      "effect": "allow"
     },
-    "bash": {
-      "*": "deny",
-      "git status*": "allow",
-      "git diff*": "allow",
-      "git log*": "allow",
-      "git add*": "allow",
-      "git commit*": "allow",
-      "ls*": "allow",
-      "python3 -m unittest*": "allow",
-      "python3 -m pytest*": "allow",
-      "uv run*": "allow",
-      "git push*": "deny",
-      "git remote*": "deny",
-      "git config*": "deny"
+    {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": ".env*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/.env*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*credentials*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.pem",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.key",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": ".env*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/.env*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*credentials*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*.pem",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*.key",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git status*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git diff*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git log*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git add*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git commit*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "ls*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "python3 -m unittest*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "python3 -m pytest*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "uv run*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git push*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git remote*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git config*",
+      "effect": "deny"
+    }
+  ],
+  "policies": [
+    {
+      "action": "provider.use",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "provider.use",
+      "resource": "opencode",
+      "effect": "allow"
+    }
+  ],
+  "agents": {
+    "title": {
+      "model": "opencode/deepseek-v4.1-flash"
     }
   }
 }

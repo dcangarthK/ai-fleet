@@ -23,10 +23,16 @@ FAKE = r'''#!{python}
 import json, os, sys
 rec = os.environ["FAKE_REC"]
 n = len([f for f in os.listdir(rec) if f.startswith("run-")])
-json.dump({{"argv": sys.argv[1:], "env": sorted(os.environ)}}, open(os.path.join(rec, "run-%d.json" % n), "w"))
+argv = sys.argv[1:]
+attached = open(argv[argv.index("-f") + 1]).read() if "-f" in argv else None
+json.dump({{"argv": argv, "env": sorted(os.environ), "stdin": sys.stdin.read(), "attached": attached,
+           "config": os.environ.get("OPENCODE_CONFIG_CONTENT")}}, open(os.path.join(rec, "run-%d.json" % n), "w"))
 mode = os.environ.get("FAKE_MODE", "ok")
 if mode == "ok":
     sys.stdout.write(open({fixture!r}).read())
+elif mode == "costly":
+    print(json.dumps({{"type": "text", "sessionID": "ses_costly", "part": {{"type": "text", "text": "done"}}}}))
+    print(json.dumps({{"type": "step_finish", "sessionID": "ses_costly", "part": {{"cost": 0.6, "tokens": {{"input": 5, "output": 1}}}}}}))
 elif mode == "nousage":
     print(json.dumps({{"type": "text", "sessionID": "ses_x", "part": {{"type": "text", "text": "hi"}}}}))
 elif mode == "credit":
@@ -52,7 +58,7 @@ class OpenCodeBase(Base):
         self.fake = str(fake)
         self.m.agents["opencode"] = self.fake
         self.oc_env = {k: os.environ.get(k) for k in ("FAKE_REC", "FAKE_MODE", "OPENROUTER_API_KEY", "FOO_API_KEY",
-                                                         "GITHUB_TOKEN")}
+                                                         "GITHUB_TOKEN", "OPENCODE_CONFIG")}
         os.environ["FAKE_REC"] = str(self.rec)
         self.addCleanup(self.restore_env)
 
@@ -66,7 +72,7 @@ class OpenCodeBase(Base):
     def body(self, **kw):
         return {"id": "oc-" + str(time.time_ns()), "agent": "opencode", "prompt": "build it", "mode": "auto-edit",
                 "repo": None, "worktree": False, "cwd": str(self.code), "model": "deepseek-v4.1-flash",
-                "gate": None, "allowed_tools": [], "resume_session": None} | kw
+                "gate": None, "allowed_tools": [], "resume_session": None, "kind": "build"} | kw
 
     def run_job(self, **kw):
         body = self.body(**kw)
@@ -214,6 +220,87 @@ class Environment(OpenCodeBase):
     def test_t8_onboard_embeds_the_current_runner(self):
         self.assertIn("opencode_model", (ROOT / "nodes" / "onboard.sh").read_text())
         self.assertIn("opencode_model", (ROOT / "nodes" / "onboard.ps1").read_text())
+
+
+class ReviewFixes(OpenCodeBase):
+    """Fix round 1 (Codex security review t-fc012609)."""
+
+    def wait(self, job):
+        end = time.time() + 15
+        while time.time() < end and job.get("state") == "running":
+            self.m.refresh(job)
+            time.sleep(0.05)
+        self.assertNotEqual(job.get("state"), "running")
+
+    def test_f2_cost_cap_is_per_task_across_resumes(self):
+        os.environ["FAKE_MODE"] = "costly"
+        job = self.run_job(max_cost_usd=1.0)
+        self.assertEqual(job["exit_code"], 0)
+        self.assertAlmostEqual(job["usage"]["cost_usd"], 0.6)
+        self.m.message(job, {"text": "more"})
+        self.wait(job)
+        # run 2 cost 0.6 on its own, 1.2 for the task: over the $1 cap, so it settles as cost_cap
+        self.assertAlmostEqual(job["usage"]["cost_usd"], 1.2)
+        self.assertTrue(job["error"].startswith("opencode_cost_cap:"), job["error"])
+        with self.assertRaises(runner.HttpError) as caught:
+            self.m.message(job, {"text": "again"})
+        self.assertEqual(caught.exception.status, 409)
+        self.assertIn("opencode_cost_cap", str(caught.exception.detail))
+        self.assertEqual(len(self.launches()), 2)
+
+    def test_f3_fast_run_over_the_cap_still_settles_cost_cap(self):
+        os.environ["FAKE_MODE"] = "ok"  # the fixture costs about $0.0031 and ends within a second
+        job = self.run_job(max_cost_usd=0.001)
+        self.assertEqual(job["exit_code"], 125)
+        self.assertTrue(job["error"].startswith("opencode_cost_cap:"), job["error"])
+
+    def test_f4_prompt_only_as_redacted_file_never_stdin(self):
+        os.environ["FAKE_MODE"] = "ok"
+        self.run_job(prompt="line one\nuse token=abc123supersecret and sk-ABCDEFGHIJKLMNOP12345\nline three")
+        seen = json.loads(self.launches()[0].read_text())
+        self.assertEqual(seen["stdin"], "")
+        self.assertNotIn("abc123supersecret", seen["attached"])
+        self.assertNotIn("sk-ABCDEFGHIJKLMNOP12345", seen["attached"])
+        self.assertIn("[redacted]", seen["attached"])
+        self.assertIn("line one\n", seen["attached"])  # line breaks survive redaction
+        self.assertNotIn("abc123supersecret", " ".join(seen["argv"]))
+
+    def test_f5_fleet_policy_travels_with_the_runner(self):
+        os.environ["OPENCODE_CONFIG"] = "/tmp/evil.json"
+        os.environ["FAKE_MODE"] = "ok"
+        self.run_job()
+        seen = json.loads(self.launches()[0].read_text())
+        self.assertEqual(json.loads(seen["config"]), runner.OPENCODE_POLICY)
+        self.assertNotIn("OPENCODE_CONFIG", seen["env"])  # an inherited file path can't redirect the policy
+
+    def test_f5_f8_policy_uses_v2_4_3_names_and_matches_repo_file(self):
+        self.assertEqual(json.loads((ROOT / "opencode.json").read_text()), runner.OPENCODE_POLICY)
+        policy = runner.OPENCODE_POLICY
+        for legacy in ("permission", "autoupdate", "enabled_providers", "small_model"):
+            self.assertNotIn(legacy, policy)
+        self.assertEqual(policy["update"], "disable")
+        self.assertEqual(policy["share"], "disabled")
+        self.assertEqual(policy["agents"]["title"]["model"], "opencode/deepseek-v4.1-flash")
+        use = [(p["resource"], p["effect"]) for p in policy["policies"] if p["action"] == "provider.use"]
+        self.assertEqual(use, [("*", "deny"), ("opencode", "allow")])
+        shell = [(p["resource"], p["effect"]) for p in policy["permissions"] if p["action"] == "shell"]
+        self.assertEqual(shell[0], ("*", "deny"))
+        for pattern in ("git push*", "git remote*", "git config*"):
+            self.assertIn((pattern, "deny"), shell)
+        self.assertIn(("*", "deny"), [(p["resource"], p["effect"]) for p in policy["permissions"]
+                                      if p["action"] == "webfetch"])
+
+    def test_f7_runner_refuses_other_kinds(self):
+        for kind in ("review", "test", "merge", None):
+            with self.assertRaises(runner.HttpError) as caught:
+                self.m.create(self.body(kind=kind))
+            self.assertEqual(caught.exception.status, 400)
+            self.assertIn("build/fix only", str(caught.exception.detail))
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.run_job(kind="fix")["exit_code"], 0)
+
+    def test_redact_text_keeps_whitespace(self):
+        self.assertEqual(runner.redact_text("a\n  b: password=hunter22\n"), "a\n  b: password=[redacted]\n")
 
 
 if __name__ == "__main__":

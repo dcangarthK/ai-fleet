@@ -22,6 +22,7 @@ REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}
 EFFORTS = ("low", "medium", "high")
 TIERS = ("cheap", "standard", "premium", "scarce")
 PAID_AGENTS = {"claude", "codex", "opencode"}
+OPENCODE_KINDS = ("build", "fix")  # hard rule: no budget_override lifts it
 KEY_AGENTS = {"claude", "codex", "opencode", "ollama"}
 # Never a fallback source or target, and never a limit-handoff slot (docs/SPEC-opencode-builder.md A11).
 FALLBACK_AGENTS = {"claude", "codex"}
@@ -1188,12 +1189,17 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
                     first_limit = (until, why, account, False)
                 continue
             maximum = of_entry.get("max_concurrent")
-            if maximum is None or of_key is None or running_count(of_key, account=account) < maximum:
+            # opencode has one Zen login for the whole fleet: its limit is global, not per account.
+            counted = None if of_agent == "opencode" else account
+            if maximum is None or of_key is None or running_count(of_key, account=counted) < maximum:
                 return (account, None, None), (first_watch if first_watch[0] is not None else first_limit)
             chosen = chosen or (account, "slot", f"waiting for a {label(of_key)} slot")
         return chosen, (first_watch if first_watch[0] is not None else first_limit)
     paid = agent in PAID_AGENTS
-    if agent == "opencode" and not override:
+    if agent == "opencode":
+        # Hard refusals: budget_override (the owner's kind-check bypass) never lifts these (Codex review t-fc012609).
+        if kind not in OPENCODE_KINDS:
+            raise Refusal(400, f"opencode is reserved for build/fix only; {kind} tasks never run on it")
         retention = rules.get("opencode") or {}
         public = {os.path.realpath(r) for r in retention.get("public_repos") or []}
         if not retention.get("zero_retention_confirmed") and not (repo and os.path.realpath(repo) in public):

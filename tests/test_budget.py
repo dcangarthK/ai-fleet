@@ -1487,20 +1487,70 @@ class OpenCodeBudgetTests(unittest.TestCase):
         self.assertIn("credit", lineage.REASONS)
 
     def test_t13_opencode_json(self):
+        # v2.4.3 names (checked with `opencode debug config`): the legacy permission/autoupdate/enabled_providers/
+        # small_model keys are only migrated, so the shipped file uses update/policies/permissions/agents.
         config = json.loads((ROOT / "opencode.json").read_text())
         self.assertEqual(config["model"], "opencode/deepseek-v4.1-flash")
-        self.assertEqual(config["small_model"], "opencode/deepseek-v4.1-flash")
-        self.assertEqual(config["enabled_providers"], ["opencode"])
-        self.assertEqual((config["share"], config["autoupdate"]), ("disabled", False))
+        self.assertEqual(config["agents"]["title"]["model"], "opencode/deepseek-v4.1-flash")
+        for legacy in ("small_model", "enabled_providers", "autoupdate", "permission"):
+            self.assertNotIn(legacy, config)
+        use = [(p["resource"], p["effect"]) for p in config["policies"] if p["action"] == "provider.use"]
+        self.assertEqual(use, [("*", "deny"), ("opencode", "allow")])
+        self.assertEqual((config["share"], config["update"]), ("disabled", "disable"))
         self.assertNotIn("openrouter", json.dumps(config).lower())
         self.assertNotIn("mcp", config)
-        self.assertEqual(config["permission"]["webfetch"], "deny")
+        rules_ = [(p["action"], p["resource"], p["effect"]) for p in config["permissions"]]
+        self.assertIn(("webfetch", "*", "deny"), rules_)
+        self.assertIn(("shell", "*", "deny"), rules_)
         for pattern in ("git push*", "git remote*", "git config*"):
-            self.assertEqual(config["permission"]["bash"][pattern], "deny")
-        self.assertEqual(config["permission"]["bash"]["*"], "deny")
+            self.assertIn(("shell", pattern, "deny"), rules_)
         for tool in ("read", "edit"):
             for pattern in (".env*", "*credentials*", "*.pem", "*.key"):
-                self.assertEqual(config["permission"][tool][pattern], "deny")
+                self.assertIn((tool, pattern, "deny"), rules_)
+
+    def test_f1_budget_override_never_lifts_the_opencode_gates(self):
+        self.put_rules(rules())  # zero retention not confirmed
+        r = self.post(repo=str(ROOT), budget_override="owner says so")
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("zero retention", str(r.json()))
+        self.put_rules(rules(opencode__zero_retention_confirmed=True))
+        for kind in ("review", "test", "merge", "final_review"):
+            r = self.post(kind=kind, budget_override="owner says so")
+            self.assertEqual(r.status_code, 400, kind)
+            self.assertIn("build/fix only", str(r.json()), kind)
+        self.assertEqual(self.post(budget_override="owner says so").status_code, 200)  # build still fine
+
+    def test_f6_one_opencode_task_at_a_time_across_all_accounts(self):
+        self.assertEqual(self.post().status_code, 200)
+        decision = budget.admit(agent="opencode", model="deepseek-v4.1-flash", kind="build", effort=None,
+                                override=False, accounts_for=lambda agent: ["opencode@a/one", "opencode@b/two"])
+        self.assertEqual(decision["wait"], "slot")  # a second account doesn't open a second slot
+
+    def test_f7_waiver_cannot_let_opencode_review_its_own_build(self):
+        build = self.post().json()
+        self.settle_all()
+        from types import SimpleNamespace
+        t = SimpleNamespace(parent_id=build["id"], independence="waived", independence_reason="same model is fine")
+        with self.assertRaises(tasks.HTTPException) as caught:
+            tasks.check_independence(t, "review", "opencode", "deepseek-v4.1-flash", {"id": "master"}, False)
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn("waiver or not", str(caught.exception.detail))
+        # a different reviewer can still be waived
+        self.assertTrue(tasks.check_independence(t, "review", "claude", "claude-sonnet-5-5", {"id": "master"}, False)["waived"])
+
+    def test_f2_resume_refused_once_the_task_has_cost_its_cap(self):
+        task = tasks.get_task(self.post().json()["id"])
+        with db() as c:
+            c.execute("INSERT INTO agent_usage (ts, task_id, run, agent, cost_usd, outcome) VALUES (?,?,?,?,?,?)",
+                      (time.time(), task["id"], 1, "opencode", 0.4, "ok"))
+        tasks.refuse_if_cost_capped(task)  # $0.40 of $1: fine
+        with db() as c:
+            c.execute("INSERT INTO agent_usage (ts, task_id, run, agent, cost_usd, outcome) VALUES (?,?,?,?,?,?)",
+                      (time.time(), task["id"], 2, "opencode", 0.6, "ok"))
+        with self.assertRaises(tasks.HTTPException) as caught:
+            tasks.refuse_if_cost_capped(task)
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertIn("opencode_cost_cap", str(caught.exception.detail))
 
 
 class StaticChecks(unittest.TestCase):

@@ -1581,6 +1581,11 @@ def check_independence(t: "TaskIn", kind: str, agent: str, model: str | None, no
     model can't be resolved."""
     if pipeline or kind not in INDEPENDENT_KINDS or not t.parent_id:
         return None
+    if agent == "opencode":  # never waivable: DeepSeek doesn't review or test its own builds
+        import handoff
+        if any(a == "opencode" for a, _ in handoff.build_attempts(t.parent_id)):
+            raise HTTPException(400, "independence: opencode built this work, so opencode can't review or test it, "
+                                     "waiver or not; use Claude (or Codex for security-sensitive work)")
     if t.independence == "waived":
         import redaction  # local import: keeps this module's imports as they were
         reason = " ".join(redaction.redact(t.independence_reason or "", strict=True).split())
@@ -2206,12 +2211,30 @@ class NotAdmitted(HTTPException):
         self.verdict = verdict
 
 
+def refuse_if_cost_capped(task: dict) -> None:
+    """opencode's max_cost_usd is per task, not per launch (docs/SPEC-opencode-builder.md A16): a resume is refused
+    once the cost recorded over all its runs has reached the cap."""
+    if task.get("agent") != "opencode":
+        return
+    extra = task.get("launch_extra") or {}
+    cap = extra.get("max_cost_usd") if isinstance(extra, dict) else None
+    if not cap:
+        return
+    with db() as c:
+        spent = c.execute("SELECT COALESCE(SUM(cost_usd), 0) AS s FROM agent_usage WHERE task_id=?",
+                          (task["id"],)).fetchone()["s"]
+    if spent >= cap:
+        raise HTTPException(409, f"opencode_cost_cap: this task has already cost ${spent:.4f} of its ${cap} cap; "
+                                 "start a new task instead")
+
+
 async def resume(task: dict, text: str, allowed_tools: list[str], *, reset_auto_approvals: bool = False,
                  effort: str | None = None, auto_approved: bool = False) -> None:
     """Caller holds the task lock. `effort` (pipelines' fix rounds) is sent only to runners that understand it.
     Every continuation passes admission here, before the runner hears of it, and holds its slot on the account
     until the task is working (raises NotAdmitted otherwise)."""
     refuse_if_moved(task)  # two writers never share one branch: the handoff attempt owns this work now
+    refuse_if_cost_capped(task)
     verdict = continuation(task, effort=effort)
     if verdict["outcome"] != "admit":
         raise NotAdmitted(verdict)

@@ -865,8 +865,11 @@ def budget_profiles() -> list[dict]:
 
 
 @app.get("/api/budget/status")
-def budget_status() -> dict:
-    return budget.status() | {"profiles": budget_profiles()}
+def budget_status(view: bool = False) -> dict:
+    # ?view=1 (the Budget page): hide rule keys no node or fallback enables (same logic as /api/resources).
+    # Enforcement and every other caller see all keys.
+    enabled = {r["model"] for r in handoff.resources(view=True)} if view else None
+    return budget.status(only_keys=enabled) | {"profiles": budget_profiles()}
 
 
 def _day(ts: float) -> str:

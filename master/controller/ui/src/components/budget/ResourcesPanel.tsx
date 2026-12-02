@@ -23,7 +23,7 @@ export function ResourcesPanel() {
     { key: "node", header: "Node", truncate: true, cell: (s) => s.node_name ?? s.node },
     { key: "agent", header: "Agent", cell: (s) => s.agent },
     { key: "account", header: "Account", cell: (s) => s.label ?? <span className="quiet">{s.profile}</span> },
-    { key: "model", header: "Model", truncate: true, cell: (s) => <span className="mono">{slotName(s)}</span> },
+    { key: "model", header: "Model", truncate: true, cell: (s) => <span className="mono">{s.concrete_model ?? slotName(s)}</span> },
     {
       key: "state", header: "State",
       cell: (s) => {
@@ -38,6 +38,7 @@ export function ResourcesPanel() {
     },
     { key: "kinds", header: "Kinds", hideStacked: true, cell: (s) => <span className="small">{s.kinds.join(", ")}</span> },
     { key: "tokens", header: "Tokens today", numeric: true, cell: (s) => formatTokens(s.today_tokens) },
+    { key: "cost", header: "Cost today", numeric: true, cell: (s) => s.today_cost_usd == null ? "—" : `$${s.today_cost_usd.toFixed(2)}` },
   ];
 
   return (

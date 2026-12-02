@@ -17,6 +17,10 @@ export interface ResourceSlot {
   until: number | null;
   kinds: string[];
   today_tokens: number;
+  /** USD spent today under this rules key (null when no run reported cost). */
+  today_cost_usd?: number | null;
+  /** The concrete model the slot would run, when known. */
+  concrete_model?: string | null;
   /** Flagged "not signed in" after a sign-in failure, until the owner clears it (absent on older controllers). */
   signed_out?: boolean;
 }

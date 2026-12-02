@@ -4,7 +4,7 @@ import { get, post, put } from "../../lib/api";
 import { useCan, useRun } from "../../lib/data";
 import { ago } from "../../lib/format";
 import {
-  EFFORTS, KINDS, TIERS, formToRules, modelLabel, ruleSummary, rulesDiff, rulesFormClass, rulesToForm,
+  EFFORTS, KINDS, TIERS, formToRules, validRepoPath, modelLabel, ruleSummary, rulesDiff, rulesFormClass, rulesToForm,
   type RulesForm, type RulesVersion,
 } from "../../lib/budget";
 import { ErrorBanner } from "../bits";
@@ -33,6 +33,7 @@ export function RulesEditor() {
   const history = useQuery({ queryKey: ["budget", "rules", "history"], queryFn: () => get<RulesVersion[]>("/api/budget/rules/history") });
   const [form, setForm] = useState<RulesForm | null>(null);
   const [compare, setCompare] = useState<string>("");
+  const [repo, setRepo] = useState("");
   useEffect(() => {
     if (current.data) setForm(rulesToForm(current.data.body));
   }, [current.data]);
@@ -113,6 +114,9 @@ export function RulesEditor() {
                     <Field label="Max at a time">{(p) => <input {...p} inputMode="numeric" value={m.max_concurrent} onChange={(e) => setModel(i, { max_concurrent: e.target.value })} />}</Field>
                     <Field label="Daily soft tokens">{(p) => <input {...p} inputMode="numeric" value={m.soft} placeholder="none" onChange={(e) => setModel(i, { soft: e.target.value })} />}</Field>
                     <Field label="Daily hard tokens">{(p) => <input {...p} inputMode="numeric" value={m.hard} placeholder="none" onChange={(e) => setModel(i, { hard: e.target.value })} />}</Field>
+                    {(m.key.startsWith("opencode:") || "max_cost_usd" in m.orig) && (
+                      <Field label="Max cost per task (USD)">{(p) => <input {...p} inputMode="decimal" value={m.cost} placeholder="none" onChange={(e) => setModel(i, { cost: e.target.value })} />}</Field>
+                    )}
                   </div>
                   <div className="chips" role="group" aria-label={`Allowed kinds for ${m.key}`}>
                     {["*", ...KINDS].map((k) => {
@@ -141,6 +145,30 @@ export function RulesEditor() {
                 </div>
               </Card>
             ))}
+
+            <Card title="OpenCode (DeepSeek)" actions={<span className="small quiet">limits: the opencode:* card above</span>}>
+              <div className="stack">
+                <label className="check row small">
+                  <input type="checkbox" checked={form.zero_retention} onChange={(e) => set({ zero_retention: e.target.checked })} />
+                  Zero retention confirmed (allows private repos; until then only the public repos below)
+                </label>
+                <div className="stack" role="group" aria-label="OpenCode public repos">
+                  <span className="small">Public repos (absolute paths)</span>
+                  {form.public_repos.length === 0 && <span className="small quiet">None.</span>}
+                  {form.public_repos.map((r) => (
+                    <div key={r} className="row" style={{ gap: 8 }}>
+                      <span className="mono small wrap-any">{r}</span>
+                      <Button size="sm" aria-label={`Remove ${r}`} onClick={() => set({ public_repos: form.public_repos.filter((x) => x !== r) })}>Remove</Button>
+                    </div>
+                  ))}
+                  <div className="row" style={{ gap: 8 }}>
+                    <Field label="Add repo path">{(p) => <input {...p} className="mono" value={repo} placeholder="/abs/path/to/repo" onChange={(e) => setRepo(e.target.value)} />}</Field>
+                    <Button size="sm" disabled={!validRepoPath(repo) || form.public_repos.includes(repo.trim())}
+                            onClick={() => { set({ public_repos: [...form.public_repos, repo.trim()] }); setRepo(""); }}>Add</Button>
+                  </div>
+                </div>
+              </div>
+            </Card>
 
             <Card title="Prompts">
               <div className="stack">

@@ -50,7 +50,7 @@ FINAL_OPERATION_STATES = {"ready", "removed", "failed", "blocked", "cancelled"}
 JOB_REQUEST_KEYS = {
     "id", "agent", "engine", "prompt", "mode", "repo", "worktree", "cwd", "model", "gate", "gate_args",
     "allowed_tools", "resume_session", "instructions", "policy", "policy_hash",
-    "effort", "tools", "max_turns",
+    "effort", "tools", "max_turns", "max_cost_usd",
     # account pools and limit handoff (docs/SPEC-limit-handoff.md 3.1, 4.3)
     "profile", "base_branch", "source_job",
     # Part H: the task kind picks the lean worker profile and the turn/context caps
@@ -605,7 +605,7 @@ def agent_search_path():
     home = Path.home()
     dirs = [
         home / ".local/bin", home / ".claude/local", home / ".npm-global/bin",
-        home / ".bun/bin", home / ".cargo/bin", home / ".volta/bin",
+        home / ".bun/bin", home / ".cargo/bin", home / ".volta/bin", home / ".opencode/bin",
         Path("/opt/homebrew/bin"), Path("/usr/local/bin"),
     ]
     dirs.extend(Path(item) for item in glob.glob(str(home / ".nvm/versions/node/*/bin")))
@@ -617,6 +617,31 @@ CODEX_BUNDLED = (
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
     "/Applications/Codex.app/Contents/Resources/codex",
 )
+
+
+OPENCODE_MINUTES = 20
+OPENCODE_MAX_COST_USD = 1.0
+OPENCODE_ENV_DROP = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN")
+OPENCODE_FAILURES = (
+    ("credit", re.compile(r"insufficient[ _-]*(?:credit|balance|funds)|\b402\b|payment required|out of credit|"
+                          r"no credit", re.IGNORECASE)),
+    ("auth", re.compile(r"unauthori[sz]ed|\b401\b|\b403\b|invalid[ _-]*(?:api[ _-]*)?key|not logged in|"
+                        r"authentication|auth(?:orization)? (?:failed|error)|opencode auth login", re.IGNORECASE)),
+)
+
+
+def opencode_model(model):
+    """`deepseek-v4.1-flash` is Zen's `opencode/deepseek-v4.1-flash`; an already-qualified `x/y` passes through."""
+    model = (model or "deepseek-v4.1-flash").strip()
+    return model if "/" in model else "opencode/" + model
+
+
+def opencode_failure(text):
+    """auth / credit / provider_error for a failed opencode run's text (credit is checked before auth)."""
+    for name, pattern in OPENCODE_FAILURES:
+        if pattern.search(text or ""):
+            return name
+    return "provider_error"
 
 
 def find_agents(ollama_url, ollama_up=None):
@@ -631,9 +656,14 @@ def find_agents(ollama_url, ollama_up=None):
         bundled = glob.glob(str(Path.home() / "Library/Application Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude"))
         bundled = [p for p in bundled if os.access(p, os.X_OK)]
         claude = max(bundled, key=os.path.getmtime) if bundled else None
+    opencode = shutil.which("opencode", path=search)
+    if not opencode:  # the installer's own location, not on the runner's PATH (docs/SPEC-opencode-builder.md)
+        own = Path.home() / ".opencode/bin/opencode"
+        opencode = str(own) if own.is_file() and os.access(own, os.X_OK) else None
     agents = {
         "claude": claude,
         "codex": codex,
+        "opencode": opencode,
         "ollama": None,
     }
     if ollama_up is not None:
@@ -1631,7 +1661,8 @@ class JobManager:
         cache = self.__dict__.setdefault("_help_cache", {})
         key = (path, stamp)
         if key not in cache:
-            argv = [path, "exec", "--help"] if agent == "codex" else [path, "--help"]
+            argv = ([path, "exec", "--help"] if agent == "codex"
+                    else [path, "run", "--help"] if agent == "opencode" else [path, "--help"])
             try:
                 done = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=15,
                                       stdin=subprocess.DEVNULL, env=dict(os.environ, PATH=agent_search_path()))
@@ -1735,6 +1766,11 @@ class JobManager:
 
     def _agent_env(self, agent, base, profile=None):
         env = dict(base)
+        if agent == "opencode":  # it reads its own auth store; no key travels in the environment (A7)
+            for name in list(env):
+                if re.search(r"(_API_KEY|_TOKEN|_SECRET)$", name, re.IGNORECASE) or name in OPENCODE_ENV_DROP:
+                    env.pop(name, None)
+            return env
         entry = self.profile_entry(agent, profile) if profile and profile != "fleet" else None
         if entry and entry["dir"]:
             # A named profile: its directory from this runner's own config (the request only carries the id).
@@ -2023,6 +2059,19 @@ class JobManager:
                             value = models[name].get("outputTokens") if isinstance(models[name], dict) else None
                             return value if isinstance(value, (int, float)) else 0
                         usage["model"] = max(models, key=output_tokens)
+            elif kind == "step_finish" and job.get("agent") == "opencode":
+                # Summed over every step; fields OpenCode doesn't report stay null (docs/SPEC-opencode-builder.md A5).
+                part = event.get("part") if isinstance(event.get("part"), dict) else {}
+                tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+                cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+                usage["input"] = self._add(usage["input"], tokens.get("input"))
+                usage["output"] = self._add(self._add(usage["output"], tokens.get("output")), tokens.get("reasoning"))
+                usage["cached"] = self._add(usage["cached"], cache.get("read"))
+                cost = part.get("cost")
+                if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                    usage["cost_usd"] = (usage["cost_usd"] or 0.0) + float(cost)
+                turns = (turns or 0) + 1
+                usage["model"] = job.get("model")
             elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
                 found = event["usage"]
                 given, cached = found.get("input_tokens"), found.get("cached_input_tokens")
@@ -2128,6 +2177,34 @@ class JobManager:
         return {key: totals[key] for key in ("input", "output", "cached")} | {"cost_usd": cost, "model": model}
 
     @staticmethod
+    def _opencode_error(job, lines):
+        """`opencode_<auth|credit|provider_error|cost_cap>: <tail>` for a failed run, else None. The reason is read
+        from stderr lines and `error` events of this run; a cost-cap stop sets it itself."""
+        if job.get("agent") != "opencode":
+            return None
+        if job.get("cost_cap_hit"):
+            return "opencode_cost_cap: run stopped, cost passed $%s" % job.get("max_cost_usd")
+        if job.get("exit_code") in (0, None):
+            return None
+        texts = []
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                if line.strip():
+                    texts.append(line.strip())
+                continue
+            if isinstance(event, dict) and event.get("type") == "error":
+                found = event.get("error", event.get("message"))
+                if isinstance(found, dict):
+                    found = found.get("message") or found.get("data") or json.dumps(found)
+                if isinstance(found, str) and found.strip():
+                    texts.append(found.strip())
+        tail = " | ".join(texts)[-600:]
+        detail = error_line(tail) if tail else "exit %s" % job.get("exit_code")
+        return "opencode_%s: %s" % (opencode_failure(tail), detail)
+
+    @staticmethod
     def _codex_error(job, lines):
         """The last error Codex reported in this run: an `error:` line on its stderr (events.jsonl holds both
         streams) or the message of an `error` or `turn.failed` event. Only for a failed run; redacted and trimmed.
@@ -2180,9 +2257,11 @@ class JobManager:
                 session_id = event["session_id"]
             if event.get("type") == "thread.started" and event.get("thread_id"):
                 session_id = event["thread_id"]
+            if job.get("agent") == "opencode" and isinstance(event.get("sessionID"), str):
+                session_id = event["sessionID"]
         job["session_id"] = session_id or job.get("session_id")
         job["usage"], job["num_turns"] = self._usage(job, current)
-        job["error"] = self._codex_error(job, current)
+        job["error"] = self._codex_error(job, current) or self._opencode_error(job, current)
         job["max_turns_hit"] = self._hit_max_turns(current)
         for line in lines:
             try:
@@ -2210,6 +2289,10 @@ class JobManager:
                 item = item if isinstance(item, dict) else {}
                 if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
                     result = item["text"]
+            if event_type == "text" and job.get("agent") == "opencode":
+                part = event.get("part") if isinstance(event.get("part"), dict) else {}
+                if isinstance(part.get("text"), str) and part["text"].strip():
+                    result = part["text"]
             if event_type == "ollama.result":
                 result = event.get("text") or ""
         job["session_id"] = session_id or job.get("session_id")
@@ -2250,6 +2333,8 @@ class JobManager:
                     self._timeout(job)
                 return
             # Parse first: the state must change once, so a poll never sees `exited` for a run that is `capped`.
+            if job.get("agent") == "opencode":
+                job["exit_code"] = exit_code  # its failure reason is read from the stream and needs the exit code
             self._parse_events_safe(job)
             job["exit_code"] = exit_code
             job["ended_at"] = now()
@@ -2598,6 +2683,7 @@ class JobManager:
 
             # An exception must never end this thread: it is what enforces max_job_minutes (t-253101a7).
             errors = 0
+            next_cost_check = 0
             while job.get("state") == "running":
                 # The deadline comes first, in its own try, so a failing alive() can never hide it.
                 if time.time() >= deadline:
@@ -2619,6 +2705,16 @@ class JobManager:
                 observe()
                 if job.get("state") != "running":
                     return
+                if job.get("agent") == "opencode" and job.get("max_cost_usd") and time.time() >= next_cost_check:
+                    next_cost_check = time.time() + 1
+                    try:
+                        spent = self._opencode_cost(job)
+                        if spent is not None and spent > job["max_cost_usd"]:
+                            self._cost_cap_stop(job)
+                            if job.get("state") != "running":
+                                return
+                    except Exception as exc:
+                        self.audit("monitor_error", "%s: cost: %s" % (job.get("id"), error_line(exc)))
                 time.sleep(0.2)
             if process is not None:
                 try:
@@ -2740,7 +2836,22 @@ class JobManager:
         job["group_gone"] = gone
         return gone
 
-    def _timeout(self, job):
+    def _opencode_cost(self, job):
+        """Cost reported so far by this run's step_finish lines (None when there are none)."""
+        try:
+            data = (self._job_dir(job) / "events.jsonl").read_bytes()
+        except OSError:
+            return None
+        offset = job.get("events_offset") or 0
+        usage, _ = self._usage(job, data[offset:].decode("utf-8", errors="replace").split("\n"))
+        return usage["cost_usd"]
+
+    def _cost_cap_stop(self, job):
+        """Kill the run once its reported cost passes max_cost_usd (A16); it settles as failure_reason cost_cap."""
+        job["cost_cap_hit"] = True
+        self._timeout(job, "Run stopped: cost passed $%s" % job.get("max_cost_usd"), 125)
+
+    def _timeout(self, job, message=None, code=124):
         with self.lock:
             if job.get("state") != "running":
                 return
@@ -2760,8 +2871,8 @@ class JobManager:
             if not job["group_gone"]:
                 self.audit("group_survived", "%s: process group %s is still alive after the timeout" % (job.get("id"), pid))
             self._parse_events_safe(job)
-            message = "Job timed out after %s minutes" % job.get("timeout_minutes", self.max_job_minutes)
-            job.update({"state": "exited", "exit_code": 124, "ended_at": now(),
+            message = message or "Job timed out after %s minutes" % job.get("timeout_minutes", self.max_job_minutes)
+            job.update({"state": "exited", "exit_code": code, "ended_at": now(),
                         "result": trim(((job.get("result") or "") + "\n" + message).strip())})
             if job.get("gate"):
                 job["gate"]["state"] = "skipped"
@@ -2902,8 +3013,17 @@ class JobManager:
         mode = body.get("mode")
         if not isinstance(job_id, str) or not JOB_ID.match(job_id):
             raise HttpError(400, "invalid job id")
-        if agent not in ("claude", "codex", "ollama"):
+        if agent not in ("claude", "codex", "opencode", "ollama"):
             raise HttpError(400, "unknown agent")
+        if agent == "opencode":
+            # docs/SPEC-opencode-builder.md A3/A4: build and fix only, never a free-tier model.
+            if mode not in ("auto-edit", "full"):
+                raise HttpError(400, "opencode is build/fix only: use auto-edit or full mode")
+            if isinstance(body.get("model"), str) and body["model"].lower().endswith("-free"):
+                raise HttpError(400, "free opencode models are refused")
+            cap = body.get("max_cost_usd")
+            if cap is not None and (isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0):
+                raise HttpError(400, "max_cost_usd must be a positive number")
         engine = body.get("engine", "ollama")
         if agent == "ollama" and engine not in ("ollama", "dmr"):
             raise HttpError(400, "unknown engine")
@@ -3041,7 +3161,9 @@ class JobManager:
                 "base_branch": base_branch, "source_job": source["id"] if source else None,
                 "kind": body.get("kind") if isinstance(body.get("kind"), str) else None,
                 "timeout_minutes": min(self.max_job_minutes,
-                                       policy.get("limits", {}).get("task_minutes", self.max_job_minutes)),
+                                       policy.get("limits", {}).get("task_minutes", self.max_job_minutes),
+                                       *([OPENCODE_MINUTES] if agent == "opencode" else [])),
+                "max_cost_usd": (body.get("max_cost_usd") or OPENCODE_MAX_COST_USD) if agent == "opencode" else None,
             }
             job["run_started_at"] = job["started_at"]
             self.jobs[job_id] = job
@@ -3237,6 +3359,19 @@ class JobManager:
                 cmd += ["--model", job["model"]]
             cmd += self._lean_args(job, requested)
             return cmd  # prompt arrives on stdin
+        if agent == "opencode":
+            if mode not in ("auto-edit", "full"):  # also refused at submit; never launched in another mode
+                raise RuntimeError("opencode is build/fix only")
+            prompt_file = self._job_dir(job) / ("prompt.%d.txt" % job["runs"])
+            # Message first: `-f` takes a list and would swallow a positional that follows it. The brief itself
+            # travels as a file so argv stays short. The repo's opencode.json carries the permission rules.
+            cmd = [self.agents[agent], "run", "Carry out the task described in the attached file.",
+                   "--format", "json", "--archived", "--standalone", "--auto",
+                   "--model", opencode_model(job.get("model"))]
+            if resume and job.get("session_id"):
+                cmd += ["--session", job["session_id"]]
+            cmd += ["-f", str(prompt_file)]
+            return cmd
         if agent == "codex":
             sandbox = "read-only" if mode in ("read-only", "supervised") else "workspace-write"
             network_flag = (((policy.get("network") or {}).get("agents") == "allow")

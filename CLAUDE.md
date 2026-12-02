@@ -7,6 +7,7 @@ Copy into a project's CLAUDE.md (or ~/.claude/CLAUDE.md for all projects).
 |---|---|---|
 | Claude (you) | — | Orchestrator: specs, task split, final review, merge |
 | Codex | fleet tasks: `spawn_task(agent="codex")` (no `codex` MCP server) | Final and security-sensitive reviews; hard builds only (see Paid-model budget) |
+| DeepSeek builder | fleet tasks: `spawn_task(agent="opencode", model="deepseek-v4.1-flash", kind="build"\|"fix")` | Bounded build/fix only; see "DeepSeek builder" |
 | Fleet `coder` | `local-llm.ask_model(role="coder")` | Small, well-scoped functions, boilerplate, test drafts |
 | Fleet `reviewer` | `local-llm.review_diff` | Independent diff review |
 | Fleet `fast` | `local-llm.ask_model(role="fast")` | Summaries, triage, commit messages |
@@ -73,6 +74,7 @@ machines and alerts.
 | Work | Default | Escalate to |
 |---|---|---|
 | Builds, fix rounds | Sonnet | Opus/Codex only for hard or security-critical builds |
+| Bounded builds/fixes (CRUD, refactors, test scaffolding, boilerplate) | DeepSeek via `opencode` (cheap tier, 1 at a time) | Sonnet when it fails twice |
 | Merges, benchmark runs, commits, mechanical edits | Sonnet (or Haiku) | never Codex |
 | Review of a round | one reviewer, different from the builder: Fable or Sonnet (Opus when the owner names it) | Codex for security-sensitive or design changes |
 | Re-review after fixes | the same reviewer, delta only (the controller sends the delta for pipelines) | — |
@@ -109,6 +111,15 @@ machines and alerts.
    queueing at concurrency limits and stall handoffs are server-side; the orchestrator does not do them. Plan 1.4.)
 9. **Batch reviews.** Hold small fixes and review them together, instead of starting one paid review per small change.
 10. **Report spend.** Each summary says which paid models ran, how many tasks each, and any limit hits.
+
+## DeepSeek builder (agent `opencode`, docs/OPENCODE.md, docs/SPEC-opencode-builder.md)
+- Bounded **build/fix only**: CRUD, refactors, test scaffolding, boilerplate. Never review, test, merge, benchmark or lead.
+- Reviewed by Claude (Sonnet/Opus), or Codex for security-sensitive work. **Never reviewed by DeepSeek** (refused).
+- Done only when the gate passes. Split a large spec into several tasks; don't raise timeouts (20 min per task).
+- Zen provider only. On an auth, credit, provider or cost-cap error: stop and tell the owner; don't retry elsewhere.
+  It is never a fallback or handoff target, and has no automatic continuations.
+- Private repos are refused until the owner sets `opencode.zero_retention_confirmed` on the Budget page.
+- Never pass secrets, keys or `.env` contents in the prompt; OpenCode reads its own auth store.
 
 ## Builder checklist (read before every build or fix)
 Known traps that have cost gate rounds. Check each before you commit:

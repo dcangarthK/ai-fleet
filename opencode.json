@@ -1,0 +1,44 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/deepseek-v4.1-flash",
+  "small_model": "opencode/deepseek-v4.1-flash",
+  "enabled_providers": ["opencode"],
+  "share": "disabled",
+  "autoupdate": false,
+  "permission": {
+    "webfetch": "deny",
+    "read": {
+      "*": "allow",
+      "*.env": "deny",
+      ".env*": "deny",
+      "**/.env*": "deny",
+      "*credentials*": "deny",
+      "*.pem": "deny",
+      "*.key": "deny"
+    },
+    "edit": {
+      "*": "allow",
+      "*.env": "deny",
+      ".env*": "deny",
+      "**/.env*": "deny",
+      "*credentials*": "deny",
+      "*.pem": "deny",
+      "*.key": "deny"
+    },
+    "bash": {
+      "*": "deny",
+      "git status*": "allow",
+      "git diff*": "allow",
+      "git log*": "allow",
+      "git add*": "allow",
+      "git commit*": "allow",
+      "ls*": "allow",
+      "python3 -m unittest*": "allow",
+      "python3 -m pytest*": "allow",
+      "uv run*": "allow",
+      "git push*": "deny",
+      "git remote*": "deny",
+      "git config*": "deny"
+    }
+  }
+}

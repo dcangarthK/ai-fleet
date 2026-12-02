@@ -827,27 +827,16 @@ OPENCODE_MAX_COST_USD = 1.0
 # and the post-run `git status` check (M5) is the backstop.
 OPENCODE_MAP_AGENT = "plan"
 OPENCODE_MAP_MAX_FILES = 2000
-OPENCODE_MAP_SHELL = ("ls*", "git ls-files*", "git log*", "rg*", "grep*")
 
 
 def _opencode_map_policy():
-    """The fleet policy with every edit denied and shell narrowed to listing and searching."""
+    """The fleet policy with shell, edit and browser denied. A map keeps OpenCode's own read, glob, grep and list
+    tools; no shell at all, because a prefix allow such as `rg*` also matches `rg x; git push` (Codex review
+    2026-12-02). `edit` covers writes too (`opencode debug agents` lists no separate write action)."""
     policy = json.loads(json.dumps(OPENCODE_POLICY))
-    kept = []
-    for rule in policy["permissions"]:
-        if rule["action"] == "edit":
-            continue
-        if rule["action"] == "shell" and rule["effect"] == "allow":
-            continue  # the builder's allows (git add/commit, tests, uv): none for a map
-        kept.append(rule)
-    kept.append({"action": "edit", "resource": "*", "effect": "deny"})
-    shell_deny_all = [r for r in kept if r["action"] == "shell" and r["resource"] == "*"]
-    others = [r for r in kept if r not in shell_deny_all]
-    allows = [{"action": "shell", "resource": pattern, "effect": "allow"} for pattern in OPENCODE_MAP_SHELL]
-    # `* deny`, then the allows, then the push/remote/config denials last so they win
-    shell_denies = [r for r in others if r["action"] == "shell"]
-    others = [r for r in others if r["action"] != "shell"]
-    policy["permissions"] = others + shell_deny_all + allows + shell_denies
+    kept = [rule for rule in policy["permissions"] if rule["action"] not in ("edit", "shell")]
+    kept += [{"action": action, "resource": "*", "effect": "deny"} for action in ("edit", "shell", "browser")]
+    policy["permissions"] = kept
     return policy
 
 
@@ -3124,16 +3113,41 @@ class JobManager:
         return gone
 
     @staticmethod
-    def _porcelain(job):
-        done = subprocess.run(["git", "-C", job["cwd"], "status", "--porcelain"], capture_output=True, text=True)
-        return sorted(done.stdout.splitlines()) if done.returncode == 0 else None
+    def _git_ok(cwd, *args):
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True).returncode == 0
+
+    @staticmethod
+    def _map_snapshot(job):
+        """HEAD plus every status line, ignored and untracked files included; None when git can't say."""
+        status = subprocess.run(["git", "-C", job["cwd"], "status", "--porcelain", "--ignored", "--untracked-files=all"],
+                                capture_output=True, text=True)
+        head = subprocess.run(["git", "-C", job["cwd"], "rev-parse", "HEAD"], capture_output=True, text=True)
+        if status.returncode or head.returncode:
+            return None
+        return {"head": head.stdout.strip(), "status": sorted(status.stdout.splitlines())}
+
+    def _map_dirty(self, job):
+        """Why a map may not start here (its worktree must be clean), or None. Ignored files are allowed: they are
+        part of the pre-run snapshot."""
+        snap = self._map_snapshot(job)
+        if snap is None:
+            return "git status failed"
+        dirty = [line for line in snap["status"] if not line.startswith("!! ")]
+        return ", ".join(line[3:] for line in dirty[:10]) if dirty else None
 
     def _map_changes(self, job):
-        """Paths whose status differs from the launch baseline (empty when the worktree is as it was)."""
-        before, after = job.get("porcelain0"), self._porcelain(job)
+        """What a map changed: empty when the worktree is exactly as it was at launch (M5)."""
+        before, after = job.get("map_snapshot"), self._map_snapshot(job)
         if before is None or after is None:
-            return ["(git status unavailable)"] if before != after else []
-        return [line[3:] or line for line in after if line not in before]
+            return ["(git status unavailable)"]
+        changed = [line[3:] for line in sorted(set(before["status"]) ^ set(after["status"]))]
+        if before["head"] != after["head"]:
+            changed.append("(HEAD moved)")
+        if not self._git_ok(job["cwd"], "diff", "--quiet"):
+            changed.append("(unstaged changes)")
+        if not self._git_ok(job["cwd"], "diff", "--cached", "--quiet"):
+            changed.append("(staged changes)")
+        return list(dict.fromkeys(changed))
 
     def _opencode_cost(self, job):
         """Cost reported so far by this run's step_finish lines (None when there are none)."""
@@ -3770,6 +3784,15 @@ class JobManager:
                 self.audit("opencode_project_config", "%s: %s" % (job.get("id"), error_line(problem)))
                 self._save(job)
                 return
+        if job["agent"] == "opencode" and job.get("kind") == "map":
+            dirty = self._map_dirty(job)
+            if dirty:  # fail closed before launch: a map's changes can't be told from a dirty worktree afterwards
+                message = "opencode_dirty_worktree: a map needs a clean worktree (%s)" % dirty
+                job.update({"state": "exited", "exit_code": 126, "ended_at": now(), "config_refused": message,
+                            "error": message, "result": trim(message), "usage": None})
+                self.audit("opencode_dirty_worktree", "%s: %s" % (job.get("id"), error_line(dirty)))
+                self._save(job)
+                return
         cmd = self._command(job, delivered, allowed_tools, resume)
         job_dir = self._job_dir(job)
         exit_path = job_dir / job["exit_file"]
@@ -3794,7 +3817,7 @@ class JobManager:
             job["cost_cap_hit"] = False
             job["wrote_files"] = None
             if job.get("kind") == "map":
-                job["porcelain0"] = self._porcelain(job)  # what a map must leave exactly as it found it
+                job["map_snapshot"] = self._map_snapshot(job)  # what a map must leave exactly as it found it
         raw = open(events_path, "ab", buffering=0)
         env = self.agent_env(job["agent"], os.environ.copy(), job.get("profile_id"))
         env["PATH"] = agent_search_path()

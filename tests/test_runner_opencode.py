@@ -40,6 +40,9 @@ elif mode == "writes":
 elif mode == "writes_ignored":
     open("ignored.log", "w").write("x")
     sys.stdout.write(open({fixture!r}).read())
+elif mode == "edits_ignored":
+    open("kept.log", "a").write("y")
+    sys.stdout.write(open({fixture!r}).read())
 elif mode == "edits":
     open("a.py", "a").write("y = 2\\n")
     sys.stdout.write(open({fixture!r}).read())
@@ -392,10 +395,6 @@ class ProjectConfig(OpenCodeBase):
         self.assertEqual(len(self.launches()), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class MapKind(OpenCodeBase):
     """docs/SPEC-opencode-map.md T1-T4 (+ M7 paths on the runner side): a map is read-only and leaves no trace."""
 
@@ -467,6 +466,14 @@ class MapKind(OpenCodeBase):
         self.assertNotEqual(job["exit_code"], 0)
         self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
 
+    def test_a_map_that_edits_a_preexisting_ignored_file_fails_with_wrote_files(self):
+        (self.code / "kept.log").write_text("x")  # ignored by the committed .gitignore, present before launch
+        os.environ["FAKE_MODE"] = "edits_ignored"
+        job = self.run_map()
+        self.assertNotEqual(job["exit_code"], 0)
+        self.assertTrue(job["error"].startswith("opencode_wrote_files:"), job["error"])
+        self.assertIn("kept.log", job["error"])
+
     def test_a_map_that_edits_a_tracked_file_fails_with_wrote_files(self):
         os.environ["FAKE_MODE"] = "edits"
         job = self.run_map()
@@ -510,3 +517,7 @@ class MapKind(OpenCodeBase):
         for kind in ("review", "test", "merge"):
             with self.assertRaises(runner.HttpError):
                 self.m.create(self.body(kind=kind))
+
+
+if __name__ == "__main__":
+    unittest.main()

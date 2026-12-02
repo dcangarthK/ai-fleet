@@ -23,6 +23,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -3124,7 +3125,37 @@ class JobManager:
         head = subprocess.run(["git", "-C", job["cwd"], "rev-parse", "HEAD"], capture_output=True, text=True)
         if status.returncode or head.returncode:
             return None
-        return {"head": head.stdout.strip(), "status": sorted(status.stdout.splitlines())}
+        lines = sorted(status.stdout.splitlines())
+        return {"head": head.stdout.strip(), "status": lines, "files": JobManager._map_untracked_files(job["cwd"], lines)}
+
+    @staticmethod
+    def _map_untracked_files(cwd, lines):
+        """Ignored and untracked paths (directories walked, .git skipped) -> [size, mtime_ns, sha256 of files up to
+        1 MB]. `git diff` skips ignored files, so an edit to one is only visible here."""
+        found = {}
+
+        def record(path):
+            try:
+                info = os.lstat(path)
+                digest = None
+                if stat.S_ISREG(info.st_mode) and info.st_size <= 1024 * 1024:
+                    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                found[os.path.relpath(path, cwd)] = [info.st_size, info.st_mtime_ns, digest]
+            except OSError:
+                found[os.path.relpath(path, cwd)] = None
+
+        for line in lines:
+            if not line.startswith(("!! ", "?? ")):
+                continue
+            path = os.path.join(cwd, line[3:])
+            if os.path.isdir(path) and not os.path.islink(path):
+                for root, dirs, names in os.walk(path):
+                    dirs[:] = [d for d in dirs if d != ".git"]
+                    for name in names:
+                        record(os.path.join(root, name))
+            else:
+                record(path)
+        return found
 
     def _map_dirty(self, job):
         """Why a map may not start here (its worktree must be clean), or None. Ignored files are allowed: they are
@@ -3141,6 +3172,8 @@ class JobManager:
         if before is None or after is None:
             return ["(git status unavailable)"]
         changed = [line[3:] for line in sorted(set(before["status"]) ^ set(after["status"]))]
+        old, new = before.get("files") or {}, after.get("files") or {}
+        changed += [name for name in sorted(set(old) | set(new)) if old.get(name) != new.get(name)]
         if before["head"] != after["head"]:
             changed.append("(HEAD moved)")
         if not self._git_ok(job["cwd"], "diff", "--quiet"):

@@ -41,6 +41,7 @@ def run_real_engine(base_url, model):
         try:
             import store
             store.init_db()
+            import task_nodes
             import tasks
             now = time.time()
             health = runner.health_report(manager)
@@ -68,7 +69,7 @@ def run_real_engine(base_url, model):
                     return manager.public(manager.get(path.split("/")[2]))
                 raise AssertionError((method, path, body, timeout))
 
-            tasks.runner_call = in_process_runner
+            tasks.runner_call = task_nodes.runner_call = in_process_runner  # facade readers and the moved code
 
             async def exercise():
                 task = await tasks.create_task(tasks.TaskIn(

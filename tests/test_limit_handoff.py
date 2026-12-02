@@ -20,6 +20,8 @@ import handoff
 import lineage
 import redaction
 import tasks
+import task_nodes
+import task_state
 from store import db
 
 def _later_today(zone=None):
@@ -542,19 +544,19 @@ class WaitTests(HandoffBase):
             c.execute("UPDATE tasks SET policy=? WHERE id=?", (json.dumps(policy), t["id"]))
         original = tasks.local_minute
         try:
-            tasks.local_minute = lambda: 10 * 60 + 30
+            task_nodes.local_minute = lambda: 10 * 60 + 30
             self.c.portal.call(handoff.run_due, row["at"] + 1)
             again = self.schedule(t["id"])
             self.assertEqual((again["state"], again["reschedules"]), ("scheduled", 0))
             self.assertIn("quiet hours", again["reason"])
             self.assertGreater(again["at"], row["at"])
             self.assertFalse(self.posts(t["id"], "message"))
-            tasks.local_minute = lambda: 12 * 60
+            task_nodes.local_minute = lambda: 12 * 60
             self.c.portal.call(handoff.run_due, again["at"] + 1)
             self.assertEqual(len(self.posts(t["id"], "message")), 1)
             self.assertEqual(self.schedule(t["id"])["state"], "done")
         finally:
-            tasks.local_minute = original
+            task_nodes.local_minute = original
 
     def test_a_refused_scheduled_resume_is_left_for_the_owner_with_the_reason(self):
         t = self.review()
@@ -733,11 +735,11 @@ class ContinuationTests(HandoffBase):
                 handoff.claim(task_id)  # a handoff claims it between resolve's read and its write
             return row
 
-        tasks.get_task = read_then_claim
+        task_state.get_task = read_then_claim
         try:
             r = self.c.post(f"/api/tasks/{src['id']}/resolve", json={"kind": "dismissed"}, headers=W)
         finally:
-            tasks.get_task = real
+            task_state.get_task = real
         self.assertEqual(r.status_code, 409, r.text)
         self.assertEqual(self.get(src["id"])["resolution"]["kind"], "handing_off")
 
@@ -781,11 +783,11 @@ class ContinuationTests(HandoffBase):
                 raise tasks.HTTPException(502, "runner unreachable")
             return await real(node, method, path, body, timeout)
 
-        tasks.runner_call = failing  # the runner call fails after admission reserved the slot
+        task_nodes.runner_call = failing  # the runner call fails after admission reserved the slot
         try:
             r = self.c.post(f"/api/tasks/{t['id']}/message", json={"text": "go on"}, headers=W)
         finally:
-            tasks.runner_call = real
+            task_nodes.runner_call = real
         self.assertEqual(r.status_code, 502, r.text)
         self.assertEqual(budget.RESERVED, {})
         self.assertEqual(budget.running_count("claude:claude-opus-*", account="claude/owner-max"), 0)
@@ -800,16 +802,16 @@ class ContinuationTests(HandoffBase):
         FakeRunner.jobs[t["id"]].update(state="exited", exit_code=0)
         original = tasks.local_minute
         try:
-            tasks.local_minute = lambda: 10 * 60 + 30
+            task_nodes.local_minute = lambda: 10 * 60 + 30
             r = self.c.post(f"/api/tasks/{t['id']}/message", json={"text": "go on"}, headers=W)
             self.assertEqual(r.status_code, 409, r.text)
             self.assertIn("quiet hours", r.text)
             self.assertFalse(self.posts(t["id"], "message"))
-            tasks.local_minute = lambda: 12 * 60
+            task_nodes.local_minute = lambda: 12 * 60
             r = self.c.post(f"/api/tasks/{t['id']}/message", json={"text": "go on"}, headers=W)
             self.assertEqual(r.json()["state"], "working")
         finally:
-            tasks.local_minute = original
+            task_nodes.local_minute = original
 
     # Fable final review of Part C (t-4ab249b4), low findings 1, 3, 4.
 
@@ -841,11 +843,11 @@ class ContinuationTests(HandoffBase):
             node = original(task)
             return dict(node, runner_fails=3)
 
-        tasks.node_of = offline
+        task_nodes.node_of = offline
         try:
             verdict = tasks.continuation(tasks.get_task(t["id"]))
         finally:
-            tasks.node_of = original
+            task_nodes.node_of = original
         self.assertEqual((verdict["outcome"], verdict["wait"]), ("defer", "node"), verdict)
         self.assertIn("runner offline", verdict["reason"])
         self.assertGreater(verdict["until"], time.time())

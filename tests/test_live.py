@@ -24,6 +24,9 @@ import handoff
 import live
 import presence
 import tasks
+import task_run
+import task_nodes
+import task_state
 from store import db
 
 PUBLIC = "https://master.tail.ts.net:8701"
@@ -35,7 +38,7 @@ class LiveBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._poll = tasks.POLL_SECONDS
-        tasks.POLL_SECONDS = 0  # the app's own task poll stays off; tests call recover/poll_task for a tick
+        tasks.POLL_SECONDS = task_state.POLL_SECONDS = 0  # the app's own task poll stays off; tests call recover/poll_task for a tick
         fresh_loop_state()
         cls.ctx = TestClient(controller.app, base_url="http://127.0.0.1")
         cls.c = cls.ctx.__enter__()
@@ -52,7 +55,7 @@ class LiveBase(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        tasks.POLL_SECONDS = cls._poll
+        tasks.POLL_SECONDS = task_state.POLL_SECONDS = cls._poll  # controller.py reads the facade, the poll loop the definer
         FakeRunner.agents["codex"] = None
         FakeRunner.profiles = None
         FakeRunner.health_extra = {}
@@ -62,8 +65,8 @@ class LiveBase(unittest.TestCase):
 
     def setUp(self):
         self._started_at = live.STARTED_AT
-        self.addCleanup(setattr, tasks, "NODE_POLL_SECONDS", tasks.NODE_POLL_SECONDS)
-        tasks.NODE_POLL_SECONDS = 30.0  # the suite polls every 0.3 s; liveness ages here are real-world ones
+        self.addCleanup(setattr, task_nodes, "NODE_POLL_SECONDS", task_nodes.NODE_POLL_SECONDS)
+        task_nodes.NODE_POLL_SECONDS = 30.0  # the suite polls every 0.3 s; liveness ages here are real-world ones
         self.addCleanup(setattr, live, "STARTED_AT", self._started_at)  # tests move the startup grace
         self.settle_all()
         r = self.c.put("/api/budget/rules", json={"body": rules()}, headers=W)
@@ -796,8 +799,8 @@ class HeartbeatTests(LiveBase):
 class LivenessTests(unittest.TestCase):
     """runner_offline is pure: one rule, a fake clock."""
     def setUp(self):
-        self.addCleanup(setattr, tasks, "NODE_POLL_SECONDS", tasks.NODE_POLL_SECONDS)
-        tasks.NODE_POLL_SECONDS = 30.0
+        self.addCleanup(setattr, task_nodes, "NODE_POLL_SECONDS", task_nodes.NODE_POLL_SECONDS)
+        task_nodes.NODE_POLL_SECONDS = 30.0
 
     def node(self, **kw):
         return {"status": "approved", "runner": {"ok": True}, "runner_fails": 0, "heartbeat_at": None,
@@ -1136,14 +1139,14 @@ class RoutingTests(LiveBase):
         now = time.time()
         original = tasks.node_rows
         try:
-            tasks.node_rows = lambda: self.nodes(now)
+            task_nodes.node_rows = lambda: self.nodes(now)
             node, _, _ = tasks.pick_node("ollama", "qwen3:8b", "read-only", None)
             self.assertEqual(node["id"], "small")
-            tasks.node_rows = lambda: self.nodes(now, warm_age=120)
+            task_nodes.node_rows = lambda: self.nodes(now, warm_age=120)
             node, _, _ = tasks.pick_node("ollama", "qwen3:8b", "read-only", None)
             self.assertEqual(node["id"], "big")
         finally:
-            tasks.node_rows = original
+            task_nodes.node_rows = original
 
     def test_no_paid_probes_exist(self):
         FakeRunner.calls.clear()
@@ -1179,8 +1182,8 @@ class FailoverTests(LiveBase):
         # (a race under load, also on main). Stub it so only the stale start can claim the task.
         async def no_recover():
             return None
-        self.addCleanup(setattr, tasks, "recover", tasks.recover)
-        tasks.recover = no_recover
+        self.addCleanup(setattr, task_run, "recover", task_run.recover)
+        task_run.recover = no_recover
         dead = self.offline()
         live.STARTED_AT = time.time() - 120
         t = self.ok(agent="claude", model=SONNET, kind="draft")
@@ -1189,12 +1192,12 @@ class FailoverTests(LiveBase):
         self.assertTrue(live.replace(stale, time.time()))
         self.assertEqual(self.get(t["id"])["node_id"], "master")
         original, original_eligible = tasks.node_of, tasks.eligible
-        tasks.node_of = lambda task: original(stale)  # the start still believes the old node
-        tasks.eligible = lambda *a, **k: None  # eligibility passes, so only the conditional claim can refuse
+        task_nodes.node_of = lambda task: original(stale)  # the start still believes the old node
+        task_nodes.eligible = lambda *a, **k: None  # eligibility passes, so only the conditional claim can refuse
         try:
             started = self.c.portal.call(tasks.try_start, stale)
         finally:
-            tasks.node_of, tasks.eligible = original, original_eligible
+            task_nodes.node_of, task_nodes.eligible = original, original_eligible
         self.assertFalse(started)  # the lease holds on the node it was checked for
         self.assertEqual(self.get(t["id"])["state"], "queued")
         self.assertEqual(self.get(t["id"])["node_id"], "master")

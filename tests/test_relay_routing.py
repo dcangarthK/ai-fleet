@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 import controller
 import events
 import tasks
+import task_state
 from store import db, init_db
 
 LOOPBACK_FW = {"checked_at": 1000.0, "age_s": 12.0, "status": "pass", "backend": "macos-pf",
@@ -124,7 +125,7 @@ class RelayDeployment(RelayBase):
 
     def test_global_token_only_node_is_skipped_with_no_node_token(self):
         self.seed(token=None)
-        with mock.patch.object(tasks, "RUNNER_TOKEN", GLOBAL_TOKEN), mock.patch.object(events, "emit"):
+        with mock.patch.object(task_state, "RUNNER_TOKEN", GLOBAL_TOKEN), mock.patch.object(events, "emit"):
             self.assertIsNone(self.deployment())
             self.assertEqual(controller._route_ineligible(self.assignment(), self.node_row()), "no node token")
 

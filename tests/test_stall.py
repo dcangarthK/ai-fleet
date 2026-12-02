@@ -17,6 +17,9 @@ import handoff
 import live
 import stall
 import tasks
+import task_run
+import task_nodes
+import task_state
 from store import db
 
 HAIKU = "claude-haiku-5-5"
@@ -32,7 +35,7 @@ class StallBase(HandoffBase):
     @classmethod
     def setUpClass(cls):
         cls._poll = tasks.POLL_SECONDS
-        tasks.POLL_SECONDS = 0  # the app's own task poll stays off; tests call recover/poll_task for a tick
+        tasks.POLL_SECONDS = task_state.POLL_SECONDS = 0  # the app's own task poll stays off; tests call recover/poll_task for a tick
         super().setUpClass()
         cls._auto = stall.AUTO
         stall.AUTO = False  # the background sweep leaves stalls to the tests, which call stall.sweep themselves
@@ -40,7 +43,7 @@ class StallBase(HandoffBase):
     @classmethod
     def tearDownClass(cls):
         stall.AUTO = cls._auto
-        tasks.POLL_SECONDS = cls._poll
+        tasks.POLL_SECONDS = task_state.POLL_SECONDS = cls._poll  # controller.py reads the facade, the poll loop the definer
         FakeRunner.health_extra = {}
         FakeRunner.cancel_reply = None
         FakeRunner.models.pop("other-model:3b", None)
@@ -237,12 +240,12 @@ class VerdictTests(StallBase):
 
         async def down(node, method, path, body=None, timeout=20):
             raise tasks.RunnerError(502, "runner unreachable: ConnectError", transport=True)
-        tasks.runner_call = down
+        tasks.runner_call = task_nodes.runner_call = down
         try:
             for _ in range(4):
                 self.c.portal.call(tasks._poll_task, t["id"])
         finally:
-            tasks.runner_call = real
+            tasks.runner_call = task_nodes.runner_call = real
         self.assertEqual(tasks.UNREACHABLE_POLLS.get(t["id"], 0), 0)
 
     def test_fix1_unreachable_needs_a_health_report_newer_than_the_first_failure(self):
@@ -250,8 +253,8 @@ class VerdictTests(StallBase):
         self.set_jobs(job(t["id"]))
         # The background poll loop answers GET /jobs/{id} fine and would clear the counters set by hand below
         # (a rare race under load, also on main): freeze that clearing for this test.
-        self.addCleanup(setattr, tasks, "clear_unreachable", tasks.clear_unreachable)
-        tasks.clear_unreachable = lambda task_id: None
+        self.addCleanup(setattr, task_run, "clear_unreachable", task_run.clear_unreachable)
+        task_run.clear_unreachable = lambda task_id: None
         tasks.UNREACHABLE_POLLS[t["id"]] = 5
         tasks.UNREACHABLE_SINCE[t["id"]] = time.time() + 30  # failures began after the latest /health report
         self.assertNotEqual(self.verdict(t["id"])["kind"], "unreachable")
@@ -266,12 +269,12 @@ class VerdictTests(StallBase):
             if path.endswith("/cancel"):
                 raise tasks.RunnerError(502, "runner unreachable: ReadTimeout", transport=True)
             return await real(node, method, path, body, timeout)
-        tasks.runner_call = down
+        tasks.runner_call = task_nodes.runner_call = down
         try:
             result = self.c.portal.call(lambda: stall.stop(t["id"], {"kind": "dead", "detail": "x"}, nudge=False,
                                                            now=time.time()))
         finally:
-            tasks.runner_call = real
+            tasks.runner_call = task_nodes.runner_call = real
         self.assertEqual(result, "retry")
         self.assertEqual(tasks.get_task(t["id"])["state"], "working")
         self.assertFalse(self.events(t["id"], "task.escalated"))

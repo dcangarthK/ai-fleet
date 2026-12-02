@@ -8,6 +8,10 @@ import unittest
 from unittest import mock
 
 import tasks
+import task_run
+import task_nodes
+import task_state
+import task_view
 
 
 def make_task():
@@ -24,13 +28,13 @@ def run_denial(verdict):
         calls["transition"] = (state, fields)
         return True
 
-    with mock.patch.object(tasks, "denied_tool_names", return_value=["Bash"]), \
-         mock.patch.object(tasks, "get_task", return_value=task), \
-         mock.patch.object(tasks, "update"), \
-         mock.patch.object(tasks, "emit"), \
-         mock.patch.object(tasks, "approvable_tools", side_effect=lambda t, tools: list(dict.fromkeys(tools))), \
-         mock.patch.object(tasks, "transition", side_effect=fake_transition), \
-         mock.patch.object(tasks, "resume", side_effect=tasks.NotAdmitted(verdict)):
+    with mock.patch.object(task_view, "denied_tool_names", return_value=["Bash"]), \
+         mock.patch.object(task_state, "get_task", return_value=task), \
+         mock.patch.object(task_state, "update"), \
+         mock.patch.object(task_run, "emit"), \
+         mock.patch.object(task_view, "approvable_tools", side_effect=lambda t, tools: list(dict.fromkeys(tools))), \
+         mock.patch.object(task_state, "transition", side_effect=fake_transition), \
+         mock.patch.object(task_run, "resume", side_effect=tasks.NotAdmitted(verdict)):
         asyncio.run(tasks.auto_approve_denials(task))
     return calls
 
@@ -61,10 +65,10 @@ class RequeuedResumeTests(unittest.TestCase):
         task = {"id": "t-x", "state": "queued", "agent": "claude", "model": "m", "mode": "auto-edit", "gate": None,
                 "policy": {}, "runs": 1, "not_before": not_before, "budget_wait": "limit", "error": "x"}
         restart = mock.AsyncMock(return_value=True)
-        with mock.patch.object(tasks, "node_of", return_value={}), \
-             mock.patch.object(tasks, "eligible", return_value=None), \
-             mock.patch.object(tasks, "temporary_reason", return_value=None), \
-             mock.patch.object(tasks, "update"), \
+        with mock.patch.object(task_nodes, "node_of", return_value={}), \
+             mock.patch.object(task_nodes, "eligible", return_value=None), \
+             mock.patch.object(task_nodes, "temporary_reason", return_value=None), \
+             mock.patch.object(task_state, "update"), \
              mock.patch.object(tasks.budget, "start_wait", return_value=(None, None)), \
              mock.patch.object(capacity, "restart_requeued", restart):
             result = asyncio.run(tasks.try_start(task))

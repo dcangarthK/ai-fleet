@@ -242,7 +242,7 @@ class VisibleDecisionTests(Base):
     def test_other_decision_sources_name_a_reason(self):
         root = ROOT / "master/controller"
         for name, needle in (("capacity.py", '"placement.moved"'), ("capacity.py", '"task.requeued"'),
-                             ("tasks.py", '"task.loop_cut"'), ("tasks.py", '"task.allocated"')):
+                             ("task_run.py", '"task.loop_cut"'), ("task_admission.py", '"task.allocated"')):
             src = (root / name).read_text()
             at = src.index(needle)
             self.assertIn('"reason"', src[at:at + 700], f"{needle} lacks a reason")

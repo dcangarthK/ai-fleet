@@ -19,6 +19,7 @@ import budget  # noqa: E402
 import controller  # noqa: E402
 import pipeline as machine  # noqa: E402
 import tasks  # noqa: E402
+import task_admission  # noqa: E402
 from store import db  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1463,11 +1464,11 @@ class OpenCodeBudgetTests(unittest.TestCase):
             self.assertEqual(self.post(kind="map", mode="read-only", repo=str(ROOT), worktree=False,
                                        paths=bad).status_code, 400, bad)
         saved = tasks.MAP_MAX_FILES
-        tasks.MAP_MAX_FILES = 1
+        task_admission.MAP_MAX_FILES = 1
         try:
             r = self.post_map()
         finally:
-            tasks.MAP_MAX_FILES = saved
+            task_admission.MAP_MAX_FILES = saved
         self.assertEqual(r.status_code, 400)
         self.assertIn("tracked files", str(r.json()))
 

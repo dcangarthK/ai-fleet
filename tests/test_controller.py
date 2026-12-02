@@ -204,6 +204,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import auth  # noqa: E402
 import controller  # noqa: E402
 import events  # noqa: E402
+import task_nodes  # noqa: E402
 import tasks  # noqa: E402
 from store import db  # noqa: E402
 
@@ -831,17 +832,17 @@ class ControllerTests(unittest.TestCase):
         role = "p6-quiet"
         self.c.put(f"/api/policies/role/{role}",
                    json={"body": {"limits": {"quiet_hours": ["10:00-11:00"]}}}, headers=W)
-        original = controller.tasks.local_minute
+        original = task_nodes.local_minute
         try:
-            controller.tasks.local_minute = lambda: 10 * 60 + 30
+            task_nodes.local_minute = lambda: 10 * 60 + 30
             task = self.task(role=role)
             self.assertEqual((task["state"], task["error"]), ("queued", "quiet hours"))
             self.assertNotIn(task["id"], FakeRunner.jobs)
-            controller.tasks.local_minute = lambda: 12 * 60
+            task_nodes.local_minute = lambda: 12 * 60
             wait_for(lambda: self.state(task["id"]) == "working")
             self.c.post(f"/api/tasks/{task['id']}/cancel", headers=W)
         finally:
-            controller.tasks.local_minute = original
+            task_nodes.local_minute = original
 
     def test_policy_put_requires_admin_scope(self):
         remote = TestClient(controller.app, base_url="https://master.tail.ts.net:8701")

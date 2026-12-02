@@ -16,6 +16,7 @@ from tests.test_controller import TMP  # noqa: E402,F401  (sets up the controlle
 from tests.test_runner_budget import Base  # noqa: E402
 
 import tasks  # noqa: E402
+import task_state  # noqa: E402
 
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -62,7 +63,7 @@ class ControllerCleanup(unittest.TestCase):
         make_repo(self.repo)
         self.saved = (tasks.get_task, tasks.node_of, tasks.runner_call, tasks.emit)
         self.task = {"state": "done", "title": "t", "repo": str(self.repo), "branch": "fleet/t-2"}
-        tasks.get_task = lambda _id: self.task
+        task_state.get_task = lambda _id: self.task
 
         async def fake_call(*a, **k):
             return {"id": "t-2"}
@@ -72,7 +73,7 @@ class ControllerCleanup(unittest.TestCase):
         tasks._locks.clear()
 
     def tearDown(self):
-        tasks.get_task, tasks.node_of, tasks.runner_call, tasks.emit = self.saved
+        task_state.get_task, tasks.node_of, tasks.runner_call, tasks.emit = self.saved
         self.tmp.cleanup()
 
     def branch_exists(self):

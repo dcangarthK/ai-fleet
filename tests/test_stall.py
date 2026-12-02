@@ -17,6 +17,7 @@ import handoff
 import live
 import stall
 import tasks
+import task_state
 from store import db
 
 HAIKU = "claude-haiku-5-5"
@@ -32,7 +33,7 @@ class StallBase(HandoffBase):
     @classmethod
     def setUpClass(cls):
         cls._poll = tasks.POLL_SECONDS
-        tasks.POLL_SECONDS = 0  # the app's own task poll stays off; tests call recover/poll_task for a tick
+        tasks.POLL_SECONDS = task_state.POLL_SECONDS = 0  # the app's own task poll stays off; tests call recover/poll_task for a tick
         super().setUpClass()
         cls._auto = stall.AUTO
         stall.AUTO = False  # the background sweep leaves stalls to the tests, which call stall.sweep themselves
@@ -40,7 +41,7 @@ class StallBase(HandoffBase):
     @classmethod
     def tearDownClass(cls):
         stall.AUTO = cls._auto
-        tasks.POLL_SECONDS = cls._poll
+        tasks.POLL_SECONDS = task_state.POLL_SECONDS = cls._poll  # controller.py reads the facade, the poll loop the definer
         FakeRunner.health_extra = {}
         FakeRunner.cancel_reply = None
         FakeRunner.models.pop("other-model:3b", None)

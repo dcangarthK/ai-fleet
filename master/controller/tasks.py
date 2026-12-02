@@ -42,6 +42,7 @@ from lineage import _json as lineage_json
 from store import db, task_root
 
 import task_view as task_view_module
+import task_state
 import task_git
 
 # Re-exports: every name that moved out is still reachable as tasks.<name> (docs/SPEC-tasks-split.md S2).
@@ -58,6 +59,36 @@ from task_view import (  # noqa: F401
     WORK_COLUMNS,
     outcome_display,
     attempt_entries,
+)
+from task_state import (  # noqa: F401
+    RUNNER_PORT,
+    RUNNER_TOKEN,
+    FLEET_DIR,
+    LOCAL_RUNNER,
+    MASTER_ID,
+    POLL_SECONDS,
+    MODES,
+    DEFAULT_MODE,
+    NEEDS_APPROVAL,
+    AGENTS,
+    ROLE_RE,
+    ACTIVE,
+    CONTINUATION_PROMPT_MAX,
+    SETTLED,
+    RESUMABLE,
+    _locks,
+    get_task,
+    with_root,
+    update,
+    transition,
+    lineage_rows,
+    auto_resolve,
+    close_run,
+    iso_epoch,
+    job_fields,
+    outcome,
+    gate_field,
+    gate_failures,
 )
 from task_git import (  # noqa: F401
     AUTOSAVE_SUBJECT,
@@ -82,6 +113,34 @@ __all__ = [
     "WORK_COLUMNS",
     "outcome_display",
     "attempt_entries",
+    "RUNNER_PORT",
+    "RUNNER_TOKEN",
+    "FLEET_DIR",
+    "LOCAL_RUNNER",
+    "MASTER_ID",
+    "POLL_SECONDS",
+    "MODES",
+    "DEFAULT_MODE",
+    "NEEDS_APPROVAL",
+    "AGENTS",
+    "ROLE_RE",
+    "ACTIVE",
+    "CONTINUATION_PROMPT_MAX",
+    "SETTLED",
+    "RESUMABLE",
+    "_locks",
+    "get_task",
+    "with_root",
+    "update",
+    "transition",
+    "lineage_rows",
+    "auto_resolve",
+    "close_run",
+    "iso_epoch",
+    "job_fields",
+    "outcome",
+    "gate_field",
+    "gate_failures",
     "AUTOSAVE_SUBJECT",
     "CACHE_DIRS",
     "_is_noise_path",
@@ -92,29 +151,11 @@ __all__ = [
 ]
 
 
-RUNNER_PORT = 11436
-RUNNER_TOKEN = os.environ.get("RUNNER_TOKEN", "")
-FLEET_DIR = os.environ.get("FLEET_DIR")
-LOCAL_RUNNER = os.environ.get("FLEET_LOCAL_RUNNER", f"http://127.0.0.1:{RUNNER_PORT}").rstrip("/")
-MASTER_ID = "master"
-POLL_SECONDS = float(os.environ.get("FLEET_TASK_POLL_SECONDS", "3"))
-
-MODES = ["read-only", "supervised", "auto-edit", "full"]
-DEFAULT_MODE = "auto-edit"
-NEEDS_APPROVAL = {"supervised", "full"}
-AGENTS = {"claude", "codex", "opencode", "ollama"}
-ROLE_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
-ACTIVE = {"queued", "awaiting_approval", "starting", "working"}
-CONTINUATION_PROMPT_MAX = 4096  # Part H 3.3: bytes
-SETTLED = {"review", "failed", "blocked", "interrupted", "done", "cancelled", "capped"}  # capped: Part H, not a failure
-RESUMABLE = {"review", "failed", "blocked", "interrupted", "capped"}
-
 router = APIRouter()
-_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 def rank(mode: str) -> int:
-    return MODES.index(mode)
+    return task_state.MODES.index(mode)
 
 
 def local_minute() -> int:
@@ -152,7 +193,7 @@ def effective_policy(node: str, role: str | None, agent: str, task_policy: dict 
 # ---------- runner client ----------
 
 def runner_url(node: dict) -> str:
-    return LOCAL_RUNNER if node["id"] == MASTER_ID else f"http://{node['ip']}:{RUNNER_PORT}"
+    return task_state.LOCAL_RUNNER if node["id"] == task_state.MASTER_ID else f"http://{node['ip']}:{task_state.RUNNER_PORT}"
 
 
 class RunnerError(HTTPException):
@@ -168,10 +209,10 @@ def node_runner_token(node: dict | str) -> str:
         row = c.execute("SELECT runner_token FROM nodes WHERE id=?", (node_id,)).fetchone()
     if row and row["runner_token"]:
         return row["runner_token"]
-    if RUNNER_TOKEN:
-        return RUNNER_TOKEN
-    if node_id == MASTER_ID:
-        token_path = Path(FLEET_DIR).expanduser() / "runner.token" if FLEET_DIR else Path.home() / ".ai-fleet/runner.token"
+    if task_state.RUNNER_TOKEN:
+        return task_state.RUNNER_TOKEN
+    if node_id == task_state.MASTER_ID:
+        token_path = Path(task_state.FLEET_DIR).expanduser() / "runner.token" if task_state.FLEET_DIR else Path.home() / ".ai-fleet/runner.token"
         try:
             return token_path.read_text(encoding="utf-8").strip()
         except OSError:
@@ -199,7 +240,7 @@ async def runner_call(node: dict, method: str, path: str, body: dict | None = No
     return r.json()
 
 
-async def runner_health(client: httpx.AsyncClient, base: str, node: dict | str = MASTER_ID) -> dict | None:
+async def runner_health(client: httpx.AsyncClient, base: str, node: dict | str = task_state.MASTER_ID) -> dict | None:
     token = node_runner_token(node)
     headers = {"X-Runner-Token": token} if token else {}
     node_id = node if isinstance(node, str) else node["id"]
@@ -344,8 +385,8 @@ def node_rows() -> list[dict]:
 def ceiling(node: dict) -> str:
     """Effective mode ceiling: the stricter of the dashboard setting and the node's own runner config."""
     runner_max = (node["runner"] or {}).get("max_mode", "read-only")
-    mine = node.get("ceiling") or DEFAULT_MODE
-    return min(mine, runner_max if runner_max in MODES else "read-only", key=rank)
+    mine = node.get("ceiling") or task_state.DEFAULT_MODE
+    return min(mine, runner_max if runner_max in task_state.MODES else "read-only", key=rank)
 
 
 def eligible(node: dict, agent: str, model: str | None, mode: str, gate: str | None = None,
@@ -593,139 +634,11 @@ def pick_node(agent: str, model: str | None, mode: str, wanted: str | None, gate
     return node, snapshot, temporary_reason(node, snapshot["policy"])
 
 
-# ---------- task helpers ----------
-
-def get_task(task_id: str) -> dict:
-    with db() as c:
-        row = c.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-    if not row:
-        raise HTTPException(404, f"unknown task {task_id}")
-    return task_view_module.task_view(row)
-
-
-def with_root(task: dict) -> dict:
-    with db() as c:
-        task["root_id"] = task_root(c, task["id"])
-    return task
-
-
 def node_of(task: dict) -> dict:
     for n in node_rows():
         if n["id"] == task["node_id"]:
             return n
     raise HTTPException(409, f"task node {task['node_id']} is gone")
-
-
-def update(task_id: str, **fields) -> None:
-    fields["updated_at"] = time.time()
-    cols = ", ".join(f"{k}=?" for k in fields)
-    with db() as c:
-        c.execute(f"UPDATE tasks SET {cols} WHERE id=?", (*fields.values(), task_id))
-
-
-def transition(task: dict, expected: set[str], state: str, *, where_node: str | None = None, quiet: bool = False,
-               **fields) -> bool:
-    """Move the task to `state` only if it is still in one of `expected` (and, with `where_node`, still on that
-    node: a start's lease, docs/SPEC-live-monitor.md 12.5). Returns whether it moved."""
-    now = time.time()
-    if state == "working":
-        fields.setdefault("run_started_at", now)
-    elif state in SETTLED:
-        if task["state"] in ACTIVE:
-            fields.setdefault("ended_at", now)
-        if task.get("run_started_at") and "agent_seconds" not in fields:
-            # Agent time counts only while a run is going, not while a human reviews.
-            fields.update(close_run(task, now))
-    if state in FAILURE_STATES:
-        merged = {**task, **fields}
-        reason = task_view_module.map_reason(merged, failure_reason(merged, None, state))
-        fields["failure_reason"] = reason
-        if task.get("agent") == "opencode" and reason in ("auth", "credit") and task["state"] != state:
-            emit(task["id"], "task.escalated", {"title": task["title"], "node": task.get("node_id"),
-                                                "reason": "Zen: owner action needed (%s)" % reason})
-        fields["resets_at"] = None
-        if reason == "limit":
-            text = f"{tail(merged.get('result'))}\n{tail(merged.get('error'))}"
-            fields["resets_at"] = parse_reset(text, merged.get("ended_at") or now)
-    else:
-        fields.setdefault("failure_reason", None)
-        fields.setdefault("resets_at", None)
-    fields["updated_at"] = now
-    cols = ", ".join(f"{k}=?" for k in fields)
-    marks = ",".join("?" * len(expected))
-    with db() as c:
-        node_sql, node_args = (" AND node_id=?", (where_node,)) if where_node is not None else ("", ())
-        moved = c.execute(f"UPDATE tasks SET state=?, {cols} WHERE id=? AND state IN ({marks}){node_sql}",
-                          (state, *fields.values(), task["id"], *expected, *node_args)).rowcount == 1
-    if moved and state != task["state"] and not quiet:  # quiet: the caller emits its own event (a stall nudge)
-        emit(task["id"], f"task.{state}", {"title": task["title"], "from": task["state"], "node": task["node_id"],
-                                           "agent": task["agent"]})
-    if moved and state in ("review", "done"):
-        auto_resolve(task["id"])
-    return moved
-
-
-def lineage_rows(c, root_id: str) -> dict[str, dict]:
-    """Every task in the work item rooted at `root_id` (the root and all its descendants), keyed by id."""
-    items: dict[str, dict] = {}
-    frontier = [root_id]
-    while frontier:
-        marks = ",".join("?" * len(frontier))
-        rows = c.execute(f"SELECT id,parent_id,link,title,state,resolution FROM tasks WHERE id IN ({marks}) "
-                         f"OR parent_id IN ({marks})", (*frontier, *frontier)).fetchall()
-        frontier = []
-        for row in rows:
-            if row["id"] not in items:
-                items[row["id"]] = dict(row)
-                frontier.append(row["id"])
-    return items
-
-
-def auto_resolve(task_id: str) -> None:
-    """A task just ended well: mark the earlier failed attempts it supersedes as resolved by it."""
-    with db() as c:
-        items = lineage_rows(c, task_root(c, task_id))
-        success = items.get(task_id)
-        targets = resolution_targets(success, items) if success else []
-        blob = json.dumps({"kind": "resolved_by", "task_id": task_id, "title": success["title"] if success else None,
-                           "at": time.time()})
-        targets = [t for t in targets
-                   if c.execute("UPDATE tasks SET resolution=? WHERE id=? AND resolution IS NULL", (blob, t)).rowcount]
-    for target in targets:
-        emit(target, "task.resolved", {"title": items[target]["title"], "kind": "resolved_by", "by_task": task_id})
-
-
-def close_run(task: dict, end: float) -> dict:
-    """Fields that add the current run's duration to agent_seconds and mark the run closed."""
-    start = task.get("run_started_at")
-    return {"agent_seconds": (task.get("agent_seconds") or 0) + max(0, end - start), "run_started_at": None}
-
-
-def iso_epoch(value) -> float | None:
-    try:
-        return datetime.datetime.fromisoformat(value).timestamp()
-    except (TypeError, ValueError):
-        return None
-
-
-def job_fields(job: dict, task: dict | None = None) -> dict:
-    # The runner's own error line (a Codex usage-limit message, say) is kept for a run that has ended, so the
-    # failure reason and reset time can be read from it; a run in progress has none.
-    error = job.get("error") if isinstance(job.get("error"), str) and job.get("state") != "running" else None
-    fields = {"session_id": job.get("session_id"), "result": job.get("result"),
-            "denials": json.dumps(job.get("denials") or []), "exit_code": job.get("exit_code"),
-            "gate_result": gate_field(job, task),
-            "branch": job.get("branch"), "cwd": job.get("cwd"), "error": error or None,
-            # what the agent CLI reported for this run (runner 2.1); null when it reported nothing
-            "usage": json.dumps(job["usage"]) if isinstance(job.get("usage"), dict) else None,
-            "num_turns": job.get("num_turns") if isinstance(job.get("num_turns"), int) else None,
-            "limits_applied": json.dumps(job["limits_applied"]) if isinstance(job.get("limits_applied"), dict) else None}
-    # Which profile and account ran it, when the runner says (otherwise the stored default stays).
-    if isinstance(job.get("profile"), str) and job["profile"]:
-        fields["profile"] = job["profile"][:64]
-    if isinstance(job.get("account_label"), str) and job["account_label"]:
-        fields["account_label"] = job["account_label"][:64]
-    return fields
 
 
 def budget_support(node: dict) -> bool:
@@ -782,7 +695,7 @@ async def start(task: dict) -> None:
             body["continue_job"] = extra["continue_job"]  # same worktree and branch as the capped task (Part H 3.3)
         if task.get("review_of"):
             # Review the build's worktree itself (read-only), so any file the reviewer opens is current.
-            source = get_task(task["review_of"])
+            source = task_state.get_task(task["review_of"])
             if source.get("cwd"):
                 body.update(repo=None, cwd=source["cwd"], worktree=False)
     try:
@@ -791,18 +704,18 @@ async def start(task: dict) -> None:
         if e.status_code == 409:  # the runner already has it (e.g. we crashed mid-start): adopt it
             job = await runner_call(node, "GET", f"/jobs/{task['id']}")
         elif e.status_code == 502:
-            update(task["id"], error=str(e.detail))  # stays 'starting'; recover() retries it
+            task_state.update(task["id"], error=str(e.detail))  # stays 'starting'; recover() retries it
             return
         else:
-            transition(task, {"starting"}, "failed", error=f"could not start: {e.detail}")
+            task_state.transition(task, {"starting"}, "failed", error=f"could not start: {e.detail}")
             return
     applied = {}
     if not support:
         applied["effort"] = None  # this runner can't pass effort to the CLI: record that, never fake it
     elif isinstance(job.get("limits_applied"), dict):
         applied["effort"] = job["limits_applied"].get("effort")
-    transition(task, {"starting"}, "working", started_at=time.time(), runs=max(task["runs"] or 0, 1),
-               **job_fields(job, task), **applied)
+    task_state.transition(task, {"starting"}, "working", started_at=time.time(), runs=max(task["runs"] or 0, 1),
+               **task_state.job_fields(job, task), **applied)
 
 
 async def try_start(task: dict) -> bool:
@@ -826,15 +739,15 @@ async def try_start(task: dict) -> bool:
         if task.get("budget_wait") != wait:  # only a task waiting on the budget holds a place in its FIFO
             fields["budget_wait"] = wait
         if fields:
-            update(task["id"], **fields)
+            task_state.update(task["id"], **fields)
         return False
     if held_until and (task.get("runs") or 0) >= 1:  # a re-queued limit failure continues its own session
         import capacity
         return await capacity.restart_requeued(task)
     # The lease: claimed only on the node this check was for; a re-placement in between wins (12.5).
-    if not transition(task, {"queued"}, "starting", where_node=task["node_id"], error=None, budget_wait=None):
+    if not task_state.transition(task, {"queued"}, "starting", where_node=task["node_id"], error=None, budget_wait=None):
         return False
-    await start(get_task(task["id"]))
+    await start(task_state.get_task(task["id"]))
     return True
 
 
@@ -850,13 +763,13 @@ async def recover() -> None:
     pending = [r["id"] for r in rows if r["not_before"] is None]
 
     async def one(task_id: str) -> None:
-        async with _locks[task_id]:
-            task = get_task(task_id)
+        async with task_state._locks[task_id]:
+            task = task_state.get_task(task_id)
             if task["state"] == "queued":
                 await try_start(task)
                 return
-            if get_task(task_id)["state"] == "starting":
-                await start(get_task(task_id))
+            if task_state.get_task(task_id)["state"] == "starting":
+                await start(task_state.get_task(task_id))
 
     # Timed queues drain by their established creation ordering when a reset makes several tasks eligible. Other
     # recovery work remains concurrent, so one slow runner cannot delay unrelated starts.
@@ -868,40 +781,13 @@ async def recover() -> None:
     await asyncio.gather(*(one(i) for i in pending), return_exceptions=True)
 
 
-# ---------- polling runners ----------
-
-def outcome(task: dict, job: dict) -> str:
-    """Map a runner job onto a task state."""
-    state = job.get("state")
-    if state == "running":
-        return "working"
-    if state == "cancelled":
-        return "cancelled"
-    if state == "capped" and loopheal.is_loop_cut(job):
-        return loopheal.loop_outcome(task, job)  # Part G 5: failed(loop), or a verdict review settled
-    if state == "capped":
-        return "capped"  # hit its turn/context cap (Part H 3.2): settled, with a handoff summary; not a failure
-    if state == "lost":
-        return "interrupted"
-    if job.get("denials") and task["mode"] != "read-only":
-        return "blocked"
-    if job.get("exit_code") != 0:
-        return "failed"
-    if not task["gate"]:
-        return "review"
-    gate = (job.get("gate") or {}).get("state")
-    if gate in ("pending", "running"):
-        return "working"
-    return "review" if gate == "passed" else "failed"  # a requested gate must actually pass
-
-
 async def poll_task(task_id: str) -> None:
     settled = await _poll_task(task_id)
     if settled:
         # Outside the task lock: a handoff takes the work-item lock first (lock order: pipeline, work item, task).
         import handoff
         await handoff.after_settled(task_id)
-        task = get_task(task_id)
+        task = task_state.get_task(task_id)
         if task.get("failure_reason") == "limit" and task.get("resolution"):
             resolution = task["resolution"]
             if isinstance(resolution, dict) and resolution.get("kind") == "handed_off":
@@ -911,7 +797,7 @@ async def poll_task(task_id: str) -> None:
             reason = ("explicit profile is pinned; waiting for its reset" if _profile_is_pinned(task)
                       else "usage limit; no eligible account before the next reset")
             await requeue_limit_wait(task_id, reason)
-    elif get_task(task_id)["state"] == "capped":
+    elif task_state.get_task(task_id)["state"] == "capped":
         await auto_continue(task_id)  # Part H 3.3: a capped build carries on in a fresh session
 
 
@@ -950,8 +836,8 @@ async def requeue_limit_wait(task_id: str, reason: str, now: float | None = None
     no resolution).  It never deletes or replaces a scheduled resume.
     """
     now = time.time() if now is None else now
-    async with _locks[task_id]:
-        task = get_task(task_id)
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
         if task["state"] != "failed" or task.get("failure_reason") != "limit" or task.get("resolution"):
             return False
         with db() as c:  # backstop only: a resume the existing machinery scheduled is never touched
@@ -962,7 +848,7 @@ async def requeue_limit_wait(task_id: str, reason: str, now: float | None = None
             reset = task.get("resets_at")
         if reset is None or reset <= now:
             return False
-        if not transition(task, {"failed"}, "queued", not_before=reset, ended_at=None, budget_wait="limit",
+        if not task_state.transition(task, {"failed"}, "queued", not_before=reset, ended_at=None, budget_wait="limit",
                           error=reason, resolution=None):
             return False
     emit(task_id, "task.limit_wait", {"title": task["title"], "reason": reason, "not_before": reset})
@@ -985,8 +871,8 @@ def clear_unreachable(task_id: str) -> None:
 
 async def _poll_task(task_id: str) -> bool:
     """Poll one working task; True when it just settled as failed or interrupted (both may be handed on)."""
-    async with _locks[task_id]:
-        task = get_task(task_id)
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
         if task["state"] != "working":
             clear_unreachable(task_id)
             return False
@@ -999,26 +885,26 @@ async def _poll_task(task_id: str) -> bool:
                 UNREACHABLE_SINCE.setdefault(task_id, time.time())
                 UNREACHABLE_POLLS[task_id] = UNREACHABLE_POLLS.get(task_id, 0) + 1
             if not task["error"]:
-                update(task_id, error=str(e.detail))
+                task_state.update(task_id, error=str(e.detail))
                 emit(task_id, "task.unreachable", {"title": task["title"], "node": task["node_id"]})
             return False
         clear_unreachable(task_id)
-        new = outcome(task, job)
-        fields = job_fields(job, task)
+        new = task_state.outcome(task, job)
+        fields = task_state.job_fields(job, task)
         if loopheal.is_loop_cut(job):
             fields.update(loopheal.loop_fields(new, job))
-        agent_end = iso_epoch(job.get("ended_at"))
+        agent_end = task_state.iso_epoch(job.get("ended_at"))
         if agent_end and task.get("run_started_at"):
-            fields.update(close_run(task, agent_end))  # the gate's run time isn't agent time
+            fields.update(task_state.close_run(task, agent_end))  # the gate's run time isn't agent time
         if new == "working":
-            update(task_id, **fields)
-        elif transition(task, {"working"}, new, **fields):
+            task_state.update(task_id, **fields)
+        elif task_state.transition(task, {"working"}, new, **fields):
             if loopheal.is_loop_cut(job):
                 emit(task_id, "task.loop_cut", {"title": task["title"], "reason": loopheal.loop_reason(job),
                                                 "settled": new})
             record_usage(task_id)
             if new == "blocked":
-                await auto_approve_denials(get_task(task_id))
+                await auto_approve_denials(task_state.get_task(task_id))
             return new in ("failed", "interrupted")
     return False
 
@@ -1040,7 +926,7 @@ def continuation_depth(task: dict) -> int:
         seen.add(task["id"])
         depth += 1
         try:
-            task = get_task(task["parent_id"]) if task.get("parent_id") else None
+            task = task_state.get_task(task["parent_id"]) if task.get("parent_id") else None
         except HTTPException:
             break
     return depth
@@ -1053,7 +939,7 @@ async def auto_continue(task_id: str, now: float | None = None) -> str | None:
     backoff (by the sweep); past limits.max_continuations in one lineage it escalates to the owner instead.
     Returns the new task id."""
     now = time.time() if now is None else now
-    task = get_task(task_id)
+    task = task_state.get_task(task_id)
     if (task["state"] != "capped" or task.get("kind") not in ("build", "fix") or not task.get("worktree")
             or not task.get("branch") or task.get("resolution")):
         return None
@@ -1067,7 +953,7 @@ async def auto_continue(task_id: str, now: float | None = None) -> str | None:
     if depth >= limit:
         reason = f"capped {depth + 1} times in a row (limit {limit} continuations); needs the owner"
         if task.get("error") != reason:
-            update(task_id, error=reason)
+            task_state.update(task_id, error=reason)
             emit(task_id, "task.continuation_limit", {"title": task["title"], "depth": depth, "limit": limit})
             emit(task_id, "task.escalated", {"title": task["title"], "node": task.get("node_id"), "reason": reason})
         return None
@@ -1082,7 +968,7 @@ async def auto_continue(task_id: str, now: float | None = None) -> str | None:
             agent=task["agent"], model=task.get("model"), engine=task.get("engine"), mode=task["mode"],
             repo=task.get("repo"), worktree=True, gate=task.get("gate"), node=task["node_id"],
             profile=task["profile"] if (task.get("profile") or "fleet") != "fleet" else None,
-            prompt=_clip(prompt, CONTINUATION_PROMPT_MAX), title=f"continue: {task['title']}"[:80],
+            prompt=_clip(prompt, task_state.CONTINUATION_PROMPT_MAX), title=f"continue: {task['title']}"[:80],
             replaces=task_id, continue_job=task_id, kind=task.get("kind"), role=task.get("role"),
             stage=task.get("stage"), policy=placed.get("policy"), skills=list(placed.get("skills") or []),
             escalation=bool(placed.get("escalation")), effort=task.get("effort")), pipeline=True)
@@ -1109,7 +995,7 @@ async def continuation_sweep(now: float | None = None) -> list[str]:
     made = []
     for task_id in ids:
         try:
-            async with _locks[task_id]:
+            async with task_state._locks[task_id]:
                 new_id = await auto_continue(task_id, now)
         except Exception as exc:  # one bad task must not stop the sweep
             print(f"continuation sweep skipped {task_id}: {exc!r}")
@@ -1133,26 +1019,11 @@ def cost_source_of(task: dict, usage: dict) -> str:
     return "none"
 
 
-def gate_field(job: dict, task: dict | None) -> str | None:
-    """The gate_result to store: the runner's, or an explicit reason when no gate ran (never NULL for a task the
-    caller names). A real result already stored is not replaced by a reason."""
-    if job.get("gate"):
-        return json.dumps(job["gate"])
-    if task is None:
-        return None
-    current = task.get("gate_result")
-    if isinstance(current, dict) and current.get("state") in ("passed", "failed"):
-        return json.dumps(current)
-    if not task.get("gate"):
-        return json.dumps({"state": "no_gate", "reason": "the task named no gate command"})
-    return json.dumps({"state": "not_run", "reason": "the task named a gate but the runner reported no result"})
-
-
 def record_usage(task_id: str, outcome_name: str | None = None) -> None:
     """One agent_usage row per settled run: the tokens the CLI reported (null when it reported none). `outcome_name`
     overrides the derived outcome (a stall nudge's run is "nudged", not an error)."""
     forced = outcome_name
-    t = get_task(task_id)
+    t = task_state.get_task(task_id)
     if not t.get("started_at"):
         return  # never ran
     usage = t.get("usage") or {}
@@ -1236,20 +1107,20 @@ async def auto_approve_denials(task: dict) -> None:
         emit(task["id"], "task.auto_approve_exhausted", {"title": task["title"], "rounds": AUTO_APPROVE_ROUNDS})
         return
     rounds = task.get("auto_approvals") or 0
-    update(task["id"], auto_approvals=rounds + 1)
+    task_state.update(task["id"], auto_approvals=rounds + 1)
     try:
-        await resume(get_task(task["id"]), "Policy pre-approves the tools you were denied: " + ", ".join(tools)
+        await resume(task_state.get_task(task["id"]), "Policy pre-approves the tools you were denied: " + ", ".join(tools)
                      + ". Continue the task.", tools, auto_approved=True)
     except NotAdmitted as exc:
         # Admission deferred or refused it: the task stays blocked for the owner and the round isn't spent.
-        update(task["id"], auto_approvals=rounds, error=str(exc.detail))
+        task_state.update(task["id"], auto_approvals=rounds, error=str(exc.detail))
         verdict = exc.verdict or {}
         if verdict.get("wait") == "limit" and (verdict.get("until") or 0) > time.time():
             # A usage limit: hold the task queued until the reset (as requeue_limit_wait does) instead of leaving
             # it blocked, and keep the pre-approved tools so the resume gets them.
-            current = get_task(task["id"])
+            current = task_state.get_task(task["id"])
             kept = task_view_module.approvable_tools(current, [*(current.get("approved_tools") or []), *tools])
-            if transition(current, {current["state"]}, "queued", not_before=verdict["until"], budget_wait="limit",
+            if task_state.transition(current, {current["state"]}, "queued", not_before=verdict["until"], budget_wait="limit",
                           ended_at=None, approved_tools=json.dumps(kept), error=str(exc.detail)):
                 emit(task["id"], "task.auto_approve_held", {"title": task["title"], "tools": tools,
                                                             "reason": str(exc.detail), "queued_until": verdict["until"]})
@@ -1276,11 +1147,11 @@ async def poll_loop() -> None:
             await continuation_sweep()  # Part H 3.3: a capped build whose continuation was missed or refused
             import loopheal
             loopheal.kick()  # background: a restart can take a minute and must not hold up polling
-            for task_id in [i for i in list(_locks) if i in finished and not _locks[i].locked()]:
-                _locks.pop(task_id, None)
+            for task_id in [i for i in list(task_state._locks) if i in finished and not task_state._locks[i].locked()]:
+                task_state._locks.pop(task_id, None)
         except Exception as e:  # keep polling whatever happens
             print(f"task poll failed: {e!r}")
-        await asyncio.sleep(POLL_SECONDS)
+        await asyncio.sleep(task_state.POLL_SECONDS)
 
 
 # ---------- API ----------
@@ -1295,7 +1166,7 @@ class TaskIn(BaseModel):
     title: str | None = None
     model: str | None = None
     engine: str | None = None
-    mode: str = DEFAULT_MODE
+    mode: str = task_state.DEFAULT_MODE
     repo: str | None = None
     worktree: bool = True
     gate: str | None = None
@@ -1401,21 +1272,6 @@ def list_tasks(state: str | None = None, parent_id: str | None = None, limit: in
     for view in views:
         view["root_id"] = task_view_module.root_in(parents, view["id"])
     return views
-
-
-def gate_failures(parent_id: str | None) -> int:
-    """Gate rounds failed so far in the work item `parent_id` belongs to (failed attempts and resumed runs)."""
-    if not parent_id:
-        return 0
-    with db() as c:
-        ids = list(lineage_rows(c, task_root(c, parent_id)))
-        if not ids:
-            return 0
-        marks = ",".join("?" * len(ids))
-        failed = c.execute(f"SELECT COUNT(*) FROM tasks WHERE id IN ({marks}) AND failure_reason='gate_failed'",
-                           ids).fetchone()[0]
-        resumed = c.execute(f"SELECT data FROM events WHERE type='task.resumed' AND task_id IN ({marks})", ids).fetchall()
-    return failed + sum(1 for r in resumed if (json.loads(r["data"] or "{}") or {}).get("failure_reason") == "gate_failed")
 
 
 def launch_tools(agent: str, policy: dict, mode: str | None = None) -> list[str]:
@@ -1676,10 +1532,10 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     allocated = t.agent == "auto"
     if allocated:
         allocate(t)  # docs/SPEC-stall-reroute.md 12.12: the controller picks agent, model and account
-    if t.agent not in AGENTS:
-        raise HTTPException(400, f"agent must be one of {sorted(AGENTS)}")
-    if t.mode not in MODES:
-        raise HTTPException(400, f"mode must be one of {MODES}")
+    if t.agent not in task_state.AGENTS:
+        raise HTTPException(400, f"agent must be one of {sorted(task_state.AGENTS)}")
+    if t.mode not in task_state.MODES:
+        raise HTTPException(400, f"mode must be one of {task_state.MODES}")
     if t.agent == "ollama" and not t.model:
         raise HTTPException(400, "ollama tasks need a model")
     if requested_kind == "map" and t.agent == "opencode":
@@ -1699,8 +1555,8 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         raise HTTPException(400, "link_reason needs replaces")
     if t.continue_job and (t.continue_job != t.replaces or not t.worktree):
         raise HTTPException(400, "continue_job must be the task named in replaces, and needs a worktree")
-    if t.continue_job and len(t.prompt.encode("utf-8")) > CONTINUATION_PROMPT_MAX:
-        raise HTTPException(400, f"a continuation prompt must be under {CONTINUATION_PROMPT_MAX // 1024} KB: the "
+    if t.continue_job and len(t.prompt.encode("utf-8")) > task_state.CONTINUATION_PROMPT_MAX:
+        raise HTTPException(400, f"a continuation prompt must be under {task_state.CONTINUATION_PROMPT_MAX // 1024} KB: the "
                                  "capped task's handoff has the history (Part H 3.3)")
     if t.replaces:
         # Part F 5: a task made in place of another is a retry of it; the old one settles as handed_off.
@@ -1758,7 +1614,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             if isinstance(done, dict) and done.get("kind") == "handed_off" and done.get("task_id"):
                 raise HTTPException(409, f"{t.parent_id} was already handed off to {done['task_id']}; follow that "
                                          "task instead of spawning a second retry")
-    if t.role is not None and not ROLE_RE.fullmatch(t.role):
+    if t.role is not None and not task_state.ROLE_RE.fullmatch(t.role):
         raise HTTPException(400, "role must be lowercase letters, digits, dashes")
     if t.stage is not None and not STAGE_RE.fullmatch(t.stage):
         raise HTTPException(400, "stage must be 1-24 lowercase letters, digits or dashes")
@@ -1820,7 +1676,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         if biggest > hard_bytes:
             raise HTTPException(400, f"prompt is {biggest // 1024} KB after removing generated files; the limit is "
                                      f"{rules['prompt']['hard_max_kb']} KB (prompt.hard_max_kb on the Budget page)")
-    failures = gate_failures(t.parent_id) if kind in (rules.get("effort_ladder") or {}) else 0
+    failures = task_state.gate_failures(t.parent_id) if kind in (rules.get("effort_ladder") or {}) else 0
     slot_cache: dict[str, list[dict]] = {}
 
     def slots_for(of_agent: str) -> list[dict]:
@@ -1915,7 +1771,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     if t.trusted_bypass and not pre_approved:
         raise HTTPException(403, f"policy doesn't let {agent} skip permission prompts here; turn on auto-approval "
                                  "for it on the Policies page (and the node must allow full mode)")
-    state = "awaiting_approval" if t.mode in NEEDS_APPROVAL and not pre_approved else "queued"
+    state = "awaiting_approval" if t.mode in task_state.NEEDS_APPROVAL and not pre_approved else "queued"
     waiting = decision["reason"] if decision["wait"] else queued_reason
     tools_at_launch = launch_tools(agent, effective["policy"], t.mode)
     extra = ({"tools": review_exec.get("tools"), "max_turns": review_exec.get("max_turns")} if review_exec else {})
@@ -2012,9 +1868,9 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                 emit(task_id, "budget.large_prompt", {"title": part_title, "bytes": len(part.encode()),
                                                       "max_kb": rules["prompt"]["max_kb"]})
         if state == "queued":
-            async with _locks[task_id]:
-                await try_start(get_task(task_id))
-    view = with_root(get_task(ids[0]))
+            async with task_state._locks[task_id]:
+                await try_start(task_state.get_task(task_id))
+    view = task_state.with_root(task_state.get_task(ids[0]))
     view["split"] = ids if len(ids) > 1 else []
     return view
 
@@ -2025,7 +1881,7 @@ async def wait(ids: str, request: Request, timeout: float = 300, mode: str = "al
     open wait is shown on Live (docs/SPEC-live-monitor.md 2.4), from local or operate+ callers only."""
     wanted = [i for i in ids.split(",") if i]
     for i in wanted:
-        get_task(i)
+        task_state.get_task(i)
     counted = getattr(request.state, "scope", "admin") in ("operate", "admin")
     session = presence.session_of(request.headers) if counted else None
     presence.wait_started(session, wanted)
@@ -2039,8 +1895,8 @@ async def _wait(wanted: list[str], timeout: float, mode: str) -> dict:
     deadline = time.monotonic() + min(max(timeout, 1), 1800)
     while True:
         since = snapshot()  # before reading state, so an event in between still wakes us
-        tasks = [get_task(i) for i in wanted]
-        n_settled = sum(t["state"] not in ACTIVE for t in tasks)
+        tasks = [task_state.get_task(i) for i in wanted]
+        n_settled = sum(t["state"] not in task_state.ACTIVE for t in tasks)
         done = n_settled > 0 if mode == "any" else n_settled == len(tasks)
         if done or time.monotonic() >= deadline:
             return {"timed_out": not done,
@@ -2059,14 +1915,14 @@ def batch_report_route(ids: str) -> dict:
 @router.get("/api/tasks/{task_id}")
 def read_task(task_id: str) -> dict:
     import handoff
-    view = with_root(get_task(task_id))
+    view = task_state.with_root(task_state.get_task(task_id))
     view["planned"] = handoff.planned_action(view)  # what happens to a limited task (docs/SPEC-limit-handoff.md 5)
     return view
 
 
 @router.get("/api/tasks/{task_id}/log")
 async def task_log(task_id: str, offset: int = 0) -> dict:
-    task = get_task(task_id)
+    task = task_state.get_task(task_id)
     if task["state"] in ("queued", "awaiting_approval", "starting"):
         return {"offset": 0, "text": ""}
     return await runner_call(node_of(task), "GET", f"/jobs/{task_id}/log?offset={offset}")
@@ -2074,7 +1930,7 @@ async def task_log(task_id: str, offset: int = 0) -> dict:
 
 @router.get("/api/tasks/{task_id}/diff")
 async def task_diff(task_id: str) -> dict:
-    task = get_task(task_id)
+    task = task_state.get_task(task_id)
     return await runner_call(node_of(task), "GET", f"/jobs/{task_id}/diff")
 
 
@@ -2174,7 +2030,7 @@ async def _send_resume(task: dict, text: str, allowed_tools: list[str], *, reset
                        effort: str | None, auto_approved: bool = False) -> None:
     tools = task_view_module.approvable_tools(task, [*(task.get("approved_tools") or []), *allowed_tools])
     if tools != task.get("approved_tools"):
-        update(task["id"], approved_tools=json.dumps(tools))
+        task_state.update(task["id"], approved_tools=json.dumps(tools))
     node = node_of(task)
     message_body = {"text": text, "allowed_tools": tools, "mode": None}
     if effort and budget_support(node):
@@ -2187,7 +2043,7 @@ async def _send_resume(task: dict, text: str, allowed_tools: list[str], *, reset
         fields["effort"] = effort
     if reset_auto_approvals:
         fields["auto_approvals"] = 0
-    if transition(task, RESUMABLE, "working", **fields):
+    if task_state.transition(task, task_state.RESUMABLE, "working", **fields):
         # The earlier run's story lives in the event log: how it ended, shown without any later resolution.
         emit(task["id"], "task.resumed", {
             "title": task["title"], "run": fields["runs"], "from": task["state"], "ended_at": task.get("ended_at"),
@@ -2197,26 +2053,26 @@ async def _send_resume(task: dict, text: str, allowed_tools: list[str], *, reset
 
 @router.post("/api/tasks/{task_id}/message")
 async def message(task_id: str, m: MessageIn) -> dict:
-    async with _locks[task_id]:
-        task = get_task(task_id)
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
         refuse_if_moved(task)
-        if task["state"] not in RESUMABLE:
+        if task["state"] not in task_state.RESUMABLE:
             raise HTTPException(409, f"can't message a task that is {task['state']}")
         # resume() applies the continuation admission (docs/SPEC-limit-handoff.md 4.5): a defer or refusal is a 409.
         await resume(task, m.text, [], reset_auto_approvals=True)
-    return get_task(task_id)
+    return task_state.get_task(task_id)
 
 
 @router.post("/api/tasks/{task_id}/approve")
 async def approve(task_id: str) -> dict:
     """User-only (dashboard): start an awaiting task, or grant a blocked task the tools it was denied."""
-    async with _locks[task_id]:
-        task = get_task(task_id)
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
         refuse_if_moved(task)
         if task["state"] == "awaiting_approval":
-            if transition(task, {"awaiting_approval"}, "queued", ended_at=None, auto_approvals=0):
+            if task_state.transition(task, {"awaiting_approval"}, "queued", ended_at=None, auto_approvals=0):
                 emit(task_id, "task.approved", {"title": task["title"]})
-                await try_start(get_task(task_id))
+                await try_start(task_state.get_task(task_id))
         elif task["state"] == "blocked":
             tools = task_view_module.denied_tool_names(task)
             # Approving tools never bypasses admission: a limited or busy account, or the node's policy, gives 409.
@@ -2225,22 +2081,22 @@ async def approve(task_id: str) -> dict:
             emit(task_id, "task.approved", {"title": task["title"], "tools": tools})
         else:
             raise HTTPException(409, f"nothing to approve: task is {task['state']}")
-    return get_task(task_id)
+    return task_state.get_task(task_id)
 
 
 @router.post("/api/tasks/{task_id}/reject")
 async def reject(task_id: str) -> dict:
-    async with _locks[task_id]:
-        task = get_task(task_id)
-        if not transition(task, {"awaiting_approval", "blocked"}, "cancelled", error="rejected by user"):
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
+        if not task_state.transition(task, {"awaiting_approval", "blocked"}, "cancelled", error="rejected by user"):
             raise HTTPException(409, f"nothing to reject: task is {task['state']}")
-    return get_task(task_id)
+    return task_state.get_task(task_id)
 
 
 @router.post("/api/tasks/{task_id}/cancel")
 async def cancel(task_id: str) -> dict:
-    async with _locks[task_id]:
-        task = get_task(task_id)
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
         if task["state"] in ("done", "cancelled"):
             return task
         fields = {}
@@ -2253,18 +2109,18 @@ async def cancel(task_id: str) -> dict:
             except HTTPException as e:
                 if e.status_code != 404:
                     raise
-        if transition(task, ACTIVE | RESUMABLE, "cancelled", **fields) and was_running:
+        if task_state.transition(task, task_state.ACTIVE | task_state.RESUMABLE, "cancelled", **fields) and was_running:
             record_usage(task_id)
-    return get_task(task_id)
+    return task_state.get_task(task_id)
 
 
 @router.post("/api/tasks/{task_id}/complete")
 async def complete(task_id: str) -> dict:
-    async with _locks[task_id]:
-        task = get_task(task_id)
-        if not transition(task, RESUMABLE, "done"):
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
+        if not task_state.transition(task, task_state.RESUMABLE, "done"):
             raise HTTPException(409, f"can't complete a task that is {task['state']}")
-    return get_task(task_id)
+    return task_state.get_task(task_id)
 
 
 RESOLVABLE = {"failed", "interrupted", "blocked", "cancelled", "review"}
@@ -2286,8 +2142,8 @@ class OutcomeIn(BaseModel):
 async def resolve(task_id: str, body: ResolveIn, request: Request) -> dict:
     """Admin only: record that a settled task no longer needs attention. Never changes the task's state,
     so a blocked task stays blocked (it only stops being listed as needing attention)."""
-    async with _locks[task_id]:
-        task = get_task(task_id)
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
         if body.kind not in ("dismissed", "done_elsewhere"):
             raise HTTPException(400, "kind must be dismissed or done_elsewhere")
         by = (body.by or "").strip()[:120]
@@ -2318,15 +2174,15 @@ async def resolve(task_id: str, body: ResolveIn, request: Request) -> dict:
             raise HTTPException(409, "a limit handoff owns this task's resolution")
     emit(task_id, "task.resolved", {"title": task["title"], "kind": body.kind, "by": by or None,
                                     "commit": commit or None, "actor": getattr(request.state, "actor", None)})
-    return with_root(get_task(task_id))
+    return task_state.with_root(task_state.get_task(task_id))
 
 
 @router.post("/api/tasks/{task_id}/outcome")
 async def set_outcome(task_id: str, body: OutcomeIn, request: Request) -> dict:
     """Admin only: record how a work item ended. Only on a root task. Marks a settled root done for merged/done,
     but never moves a blocked or awaiting-approval task."""
-    async with _locks[task_id]:
-        task = get_task(task_id)
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
         if task["parent_id"]:
             raise HTTPException(400, "an outcome belongs on the root task of the work item")
         if body.kind not in OUTCOME_KINDS:
@@ -2337,12 +2193,12 @@ async def set_outcome(task_id: str, body: OutcomeIn, request: Request) -> dict:
         outcome_value = {"kind": body.kind, "at": time.time()}
         if commit:
             outcome_value["commit"] = commit
-        update(task_id, outcome=json.dumps(outcome_value))
+        task_state.update(task_id, outcome=json.dumps(outcome_value))
         if body.kind in ("merged", "done"):
-            transition(task, {"review", "failed", "interrupted"}, "done")
+            task_state.transition(task, {"review", "failed", "interrupted"}, "done")
     emit(task_id, "task.outcome", {"title": task["title"], "kind": body.kind, "commit": commit or None,
                                    "actor": getattr(request.state, "actor", None)})
-    return with_root(get_task(task_id))
+    return task_state.with_root(task_state.get_task(task_id))
 
 
 @router.get("/api/work")
@@ -2405,9 +2261,9 @@ def work_items(limit: int = 50, include_hidden: int = 0) -> list[dict]:
 async def cleanup(task_id: str, force: bool = False) -> dict:
     """Remove the task's worktree. The branch is only deleted when merged into main; otherwise it is kept.
     force=true keeps the old behaviour: no merge check and no branch deletion."""
-    async with _locks[task_id]:
-        task = get_task(task_id)
-        if task["state"] in ACTIVE:
+    async with task_state._locks[task_id]:
+        task = task_state.get_task(task_id)
+        if task["state"] in task_state.ACTIVE:
             raise HTTPException(409, "task is still active")
         out = await runner_call(node_of(task), "POST", f"/jobs/{task_id}/cleanup")
         if not force:
@@ -2441,8 +2297,8 @@ def inbox() -> list[dict]:
 
 @router.post("/api/nodes/{node}/ceiling")
 def set_ceiling(node: str, m: ModeIn) -> dict:
-    if m.mode not in MODES:
-        raise HTTPException(400, f"mode must be one of {MODES}")
+    if m.mode not in task_state.MODES:
+        raise HTTPException(400, f"mode must be one of {task_state.MODES}")
     with db() as c:
         if c.execute("UPDATE nodes SET ceiling=? WHERE id=? OR name=?", (m.mode, node, node)).rowcount != 1:
             raise HTTPException(404, f"unknown or ambiguous node {node}")

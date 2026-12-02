@@ -24,6 +24,7 @@ import handoff
 import live
 import presence
 import tasks
+import task_state
 from store import db
 
 PUBLIC = "https://master.tail.ts.net:8701"
@@ -35,7 +36,7 @@ class LiveBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._poll = tasks.POLL_SECONDS
-        tasks.POLL_SECONDS = 0  # the app's own task poll stays off; tests call recover/poll_task for a tick
+        tasks.POLL_SECONDS = task_state.POLL_SECONDS = 0  # the app's own task poll stays off; tests call recover/poll_task for a tick
         fresh_loop_state()
         cls.ctx = TestClient(controller.app, base_url="http://127.0.0.1")
         cls.c = cls.ctx.__enter__()
@@ -52,7 +53,7 @@ class LiveBase(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        tasks.POLL_SECONDS = cls._poll
+        tasks.POLL_SECONDS = task_state.POLL_SECONDS = cls._poll  # controller.py reads the facade, the poll loop the definer
         FakeRunner.agents["codex"] = None
         FakeRunner.profiles = None
         FakeRunner.health_extra = {}

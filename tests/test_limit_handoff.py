@@ -20,6 +20,7 @@ import handoff
 import lineage
 import redaction
 import tasks
+import task_state
 from store import db
 
 def _later_today(zone=None):
@@ -733,11 +734,11 @@ class ContinuationTests(HandoffBase):
                 handoff.claim(task_id)  # a handoff claims it between resolve's read and its write
             return row
 
-        tasks.get_task = read_then_claim
+        task_state.get_task = read_then_claim
         try:
             r = self.c.post(f"/api/tasks/{src['id']}/resolve", json={"kind": "dismissed"}, headers=W)
         finally:
-            tasks.get_task = real
+            task_state.get_task = real
         self.assertEqual(r.status_code, 409, r.text)
         self.assertEqual(self.get(src["id"])["resolution"]["kind"], "handing_off")
 

@@ -17,6 +17,7 @@ from tests.test_cleanup_safety import git, make_repo  # noqa: E402
 import handoff  # noqa: E402
 import merge_close  # noqa: E402
 import tasks  # noqa: E402
+import task_state  # noqa: E402
 
 
 class MergeClose(unittest.TestCase):
@@ -28,7 +29,7 @@ class MergeClose(unittest.TestCase):
                       merge_close.emit, handoff.pipeline_owned)
         self.task = {"state": "review", "title": "t", "repo": str(self.repo), "branch": "fleet/t-3"}
         self.events, self.calls = [], []
-        tasks.get_task = lambda _id: self.task
+        tasks.get_task = task_state.get_task = lambda _id: self.task  # merge_close reads the facade, cleanup the definer
 
         def transition(task, allowed, new, **k):
             if task["state"] not in allowed:
@@ -39,7 +40,7 @@ class MergeClose(unittest.TestCase):
         async def fake_call(node, method, path, *a, **k):
             self.calls.append(path)
             return {"id": "t-3"}
-        tasks.transition = transition
+        tasks.transition = task_state.transition = transition
         tasks.node_of = lambda t: {}
         tasks.runner_call = fake_call
         tasks.emit = lambda *a, **k: None
@@ -50,6 +51,7 @@ class MergeClose(unittest.TestCase):
     def tearDown(self):
         (tasks.get_task, tasks.node_of, tasks.runner_call, tasks.emit, tasks.transition,
          merge_close.emit, handoff.pipeline_owned) = self.saved
+        task_state.get_task, task_state.transition = tasks.get_task, tasks.transition
         self.tmp.cleanup()
 
     def exists(self):

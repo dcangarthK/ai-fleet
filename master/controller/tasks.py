@@ -2,7 +2,8 @@
 
 A task is one piece of delegated work for an agent (claude, codex) or a model (ollama) on some node.
 The controller decides where it runs and what state it is in; the node's runner owns the process.
-See docs/SPEC-agent-tasks.md for the lifecycle and permission modes.
+See docs/SPEC-agent-tasks.md for the lifecycle and permission modes, and its "Code layout" paragraph for the
+task_* modules this file re-exports.
 
 State changes are compare-and-swap (they only apply if the task is still in the expected state) and
 everything that also touches a runner holds the task's lock, so approvals, messages, cancels and the

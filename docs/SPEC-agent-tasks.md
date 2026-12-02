@@ -13,6 +13,16 @@ reviews results in isolated git worktrees.
 | Dashboard (attention view, inbox, tasks) | master | Claude |
 | Onboarding installs runner | nodes | Claude |
 
+**Code layout** (docs/SPEC-tasks-split.md). `master/controller/tasks.py` holds the HTTP router and handlers and
+re-exports every name that moved out (`tasks.__all__`), so other modules keep calling `tasks.<name>`. The logic lives
+in flat modules, lowest first: `task_view` (display-only views, `root_in`), `task_state` (constants, the one `_locks`
+registry, `get_task`/`update`/`transition` and the other state writes), `task_nodes` (runner transport, node health and
+placement), `task_git` (branch-merged checks used by cleanup), `task_run` (start, recover, poll, limit requeue,
+continuations, usage, resume) and `task_admission` (request models, independence checks, `create_task`). No `task_*`
+module imports `tasks`; they call each other by module attribute (`task_nodes.runner_call`), so a test patches the
+module that defines a name. `task_run.auto_continue` imports `task_admission` inside the function, because
+`create_task` leads back to `auto_continue`.
+
 ## Task lifecycle (controller)
 `queued` → `awaiting_approval` (supervised mode, or a mode above the default) → `working` →
 one of `blocked` (agent was denied permissions and needs a user decision), `review` (agent exited 0 and gate

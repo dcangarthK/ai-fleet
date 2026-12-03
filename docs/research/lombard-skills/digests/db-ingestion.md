@@ -1,6 +1,6 @@
 # DB (JDBC) ingestion digest — PARTIAL (stopped early on owner request)
 
-**STATUS: INCOMPLETE.** Sections 1-5 and 9-10 are partly covered; sections 6-8, 11-13 are mostly NOT YET READ. Target size (18-28 KB) not met. Every claim cites `repo/path:line`; anything unconfirmed says UNVERIFIED. Paths are relative to `/Users/duncansynthesis.co.za/lombard/`.
+**STATUS: INCOMPLETE (round 2 stopped on owner request; section 14 below adds contracts, resources Terraform, Dataproc config, gcs_to_bq; NOT read: docs/DATA_PLATFORM_INGESTION.md, lic-cursor-rules files, orchestration tests/CI/terraform/main.tf, lic-cicd-pipelines; sections 11 and 12 below still lack cursor-rules checks).** Sections 1-5 and 9-10 are partly covered; sections 6-8, 11-13 are mostly NOT YET READ. Target size (18-28 KB) not met. Every claim cites `repo/path:line`; anything unconfirmed says UNVERIFIED. Paths are relative to `/Users/duncansynthesis.co.za/lombard/`.
 
 ## 0. Access limits and repo state
 
@@ -124,3 +124,50 @@ Reflog covers local commits only (`lic-data-ingestion/.git/logs/HEAD`). After 20
 - `models.py:122` ExecutionSummary docstring omits `NO_NEW_DATA`; `models.py:175` `exit_code` maps unknown status to 1 (so NO_NEW_DATA reports 1 via that property while `run()` returns 0 — property use not checked).
 - `jdbc_incremental_load.py:34-35` docstring says credentials are set for datacontract via env; consistent. Docstring `:515` comment lacks `/` between schema and table; the code has it.
 - `lic-cursor-rules` claims: NOT CHECKED. Open: CI/deploy for both repos, contracts repo layout, per-source infra, reload runbook.
+
+## 14. Round 2 additions (contracts, resources Terraform, orchestration utils)
+
+Paths relative to `/Users/duncansynthesis.co.za/lombard/`. Checkouts: resources = `feature/semarchy-data-load-tests` (IN FLIGHT, per brief); contracts and orchestration per brief table.
+
+**Contracts repo (`gcp-data-platform/lic-data-contracts`)**
+- JDBC contracts live at `data_contracts/<source>/<schema>/<Table>_v<ver>.yaml` (`README.md:3,10`). Sources present: marshall-surety (v0.0.1, 7 files), lhdat, lomdat (743 files), mds (689 files, `mds/mdm/`), fdw (14, `fdw/sage/`), explore-ai (10). Counts via grep of `dataContractSpecification`.
+- Generator tooling only knows two sources: `SERVERS` and `DOMAIN_CONFIGS` hold legacy-data-warehouse and marshall-surety (`src/data_contracts_utils.py:15-26`, `src/ddl_to_data_contract.py:31-72`). lhdat, lomdat, mds, fdw contracts therefore were not made by this tool for those sources, or the tool was extended elsewhere: UNVERIFIED which.
+- Generated contracts contain placeholders (`<OWNER>`, `<STATUS>`, `<FIELD_DESCRIPTION>`) and `servers` for production, development and local with host, port, database, schema (`marshall-surety/bnd/BondStatus_v0.0.1.yaml:1-33`). Each field carries `config.sqlserverType` (same file `:44-45`), which the ingestion job needs for the incremental column.
+- Contract server host is in the contract; credentials are not (`README.md:52-61`).
+- CI lint: Trunk runs `datacontract lint` on `data_contracts/**/*.yaml` (`.trunk/trunk.yaml:45-51,73-80`).
+- Deploy: `terraform/main.tf:23-43`: `terraform_data.gcs_sync` rsyncs `data_contracts/` to the bucket root with `--delete-unmatched-destination-objects` (excluding api and share dirs), retriggered by a hash of all `**/*.yaml` (`:25-36`). Deleting a contract in the repo deletes it from the bucket.
+- Contract version is part of the filename; bumping version means a new file plus `data_contract_version` in the table YAML (orchestration). Existing-version immutability is enforced only for data-share contracts (`terraform/main.tf:45-47`), not JDBC: UNVERIFIED for JDBC.
+
+**Resources repo (`lic-data-platform-resources`)**
+- New JDBC source = add slug to `db_data_sources` in `dev/main.tf:248-259` and `prd/main.tf:249-260` (both list lhdat, lomdat, lvdat, brivs050-dw, explore-ai, fdw, brivs050-dwstage, mds; marshall-surety and legacy-data-warehouse commented out). Slug rules: lowercase, hyphens only (`guides/ADD_NEW_SOURCE_GUIDE.md:43-47`).
+- Per source, `modules/raw_source/main.tf` creates: raw bucket (`:3-19`), bronze dataset `bronze_<underscore_name>` (`:21-30`), Dataproc SA `<source>-dproc-sa` in the ingestion project with objectAdmin on raw, temp and config buckets and objectViewer on contracts and scripts buckets (`:33-58`), a cloud-function SA (`:61-82`), and an empty secret `<source>-sql-server-credentials` with accessor for the Dataproc SA (`:84-97`, name from `locals.tf:4`). The secret value is NOT set by Terraform; someone must add a version: UNVERIFIED who.
+- `source_infrastructure.tf:43-94`: Composer SA gets serviceAccountUser and TokenCreator on each Dataproc SA; each Dataproc SA gets dataproc.editor, dataproc.worker, compute.networkUser, logging.logWriter, monitoring.metricWriter, compute.securityAdmin on the ingestion project, plus bigquery.jobUser on the warehouse project (`:146-151`).
+- Shared-VPC `compute.networkUser` binding list adds `dataproc-sa-<source>` per source (`main.tf:19-32`).
+- Airflow pool `<source>-pool` (1 slot initially) is created by Terraform (`orchestration_resources`? no: `cloud_composer.tf:263-274`). The DAG task `sync_dataproc_pool` only updates it and raises if missing (`lic-data-orchestration/dags/utils/dataproc_config.py:186-192`). So the DAG fails until resources is applied.
+- Composer env vars feed `utils/constants.py`: raw buckets, bronze datasets, Dataproc SA map (`cloud_composer.tf:28-63`; consumed `constants.py:18-26,51-53`). A source missing from `db_data_sources` is missing from these maps, so the DAG breaks at runtime (KeyError likely: UNVERIFIED exact failure).
+- Network: if no shared VPC, a VPC 10.10.0.0/24 with NAT is built (`ingestion_resources.tf:52-84`); with shared VPC, subnets come from `network_config` (dev subnet `africa-south1/dev-dataplatform`, prd `prd-default`, `dev/main.tf:232-239`, `prd/main.tf:234-241`). On-prem or partner SQL Server routing (VPN, firewall) is NOT in what I read: UNVERIFIED.
+- Dataproc extras: cluster tags `dataproc-cluster`, `allow-internal-traffic`, internal IP only, idle delete 30 min, conscrypt disabled so SQL Server TLS works (`dataproc_config.py:256-257,298,303-306`). Presets and pool slots: single_node 1, medium_single_node 2, large_single_node 3, small 4, medium 8, large 16 (`:83-126`).
+- Deploy: `lic-cicd-pipelines` runs Terraform per repo; orchestration pipeline branch `release/.*` for dev and `main` for prd in the guide's example (`guides/DEPLOYMENT_WORKFLOW.md:145-199`). That guide is partly a plan (it says pipelines "need prefix update", `:52-59`), so real branch mapping is UNVERIFIED until `lic-cicd-pipelines` is read.
+
+**Bronze load (`lic-data-orchestration/dags/utils/gcs_to_bq_utils.py`)**
+- JDBC load: AVRO, `autodetect=True`, `use_avro_logical_types`, decimals NUMERIC then BIGNUMERIC (`:476-518`). Default `WRITE_APPEND` (`:439`); `reload_table: true` forces `WRITE_TRUNCATE` (`:469-474`). ALLOW_FIELD_ADDITION only on APPEND (`:508-511`), so new source columns are added automatically, type changes are not.
+- Integer range partitioning forces the partition column to INT64 from the first Avro header (`:533-559`). Time partitioning and clustering come from `bronze_table_config` (`:521-567`).
+- Raises ValueError if no `*.avro` matches the prefix (`:576-579`), so a NO_NEW_DATA or failed-only interval makes the load task fail unless the DAG guards it (`check_gcs_data` step, template `:264`; behaviour UNVERIFIED).
+- Bronze table name `<schema>__<target_table_name>` (`:688-698`). Prefix for all data `<schema>/<table>/*/success/*.avro` (`:671-685`). WRITE_APPEND of all intervals means a repeated load can duplicate rows (reasoning from the code, not tested).
+
+**Answers so far**
+- Onboard new source, order: (1) contracts repo: contract YAMLs for each table under `data_contracts/<source>/<schema>/`, merge so gcs_sync publishes; (2) resources: add slug to `db_data_sources` in dev then prd, apply (creates buckets, dataset, SA, secret shell, pool); (3) put credentials JSON `{username,password}` in the secret `<source>-sql-server-credentials` (ingestion project); (4) orchestration: `dags/ingestion_configs/<source>/source_config.yaml` plus table YAMLs, run `scripts/validate_ingestion_configs.py`, run `scripts/generate_jdbc_source_ingestion_dags.py`, commit the generated DAG; (5) ingestion repo: only if new Python modules are added (`PYTHON_FILE_URIS`). New table in existing source: contract file, then table YAML (DAG unchanged).
+- Contract gate: soft (section 3 step 5): failure lands data in `/failed/`, exit 2, Slack alert, DAG loads only `/success/`.
+- Full vs incremental and watermark: section 3 steps 6-7 and section 4.
+- Deploy trap: section 7 (`ingestion_upload.tf` hashes only `**/*.py`, so `.sql` or jar changes need a manual retrigger).
+- Hand-written DAG: the generator regenerates all DAGs when the template changes (`generate...py:135-140`), so hand edits are overwritten; the template also wires pool sync, cleanup of reload snapshots and cluster delete, which a hand DAG would lose. Full consequence list UNVERIFIED.
+- `feature/db-mds-patch` content: working tree is clean at `ab972cb` "DB - MDS - timestamp errors fix"; diff against base not available (no git). Says UNVERIFIED beyond the commit message; the code in section 11 (timestamp/rowversion mapped to Binary) is what that checkout contains.
+
+**Still to read:** `docs/DATA_PLATFORM_INGESTION.md`; `lic-cursor-rules/domains/data-platform/{reference/database-ingestion.md,runbooks/onboard-jdbc-source.md,runbooks/reload-a-table.md,reference/orchestration.md}` (section 11 stale-claims check); orchestration `terraform/main.tf`, `tests/`, `.github`, `pyproject.toml`; `lic-cicd-pipelines`; the guides `DATABASE_CONNECTION_MAPPING.md`, `SETUP_MULTI_DATABASE_SOURCES.md`.
+
+**Doc/code contradictions found in round 2**
+- `ADD_NEW_SOURCE_GUIDE.md:100-129` shows a non-datacontract contract format (`name/version/fields`) and `contracts/` dir; real contracts use `dataContractSpecification` under `data_contracts/` (`BondStatus_v0.0.1.yaml:1`, `README.md:3`).
+- Guide `:361-400` offers two secret schemes; code reads `<source>-sql-server-credentials` (section 3 step 4) and the Terraform creates that one (`raw_source/locals.tf:4`).
+- Guide `:455-481` describes `sql_queries/<source>/...sql` per table; the ingestion code uses `incremental_queries/sqlserver/*.sql` only (section 2).
+- Guide `:194` lists cluster presets `single_node, small, medium, large`; code also has `medium_single_node` and `large_single_node` (`dataproc_config.py:90-101`).
+- Guide `:59-62` says `<source>-cf-sa` is a Cloud Function SA; no Cloud Function exists in the ingestion repo Terraform (section 13).

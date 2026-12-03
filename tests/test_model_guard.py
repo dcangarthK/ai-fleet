@@ -23,9 +23,23 @@ def admit(kind, model, effort=None, override=False, **kw):
     return budget.admit(agent="claude", model=model, kind=kind, effort=effort, override=override, **kw)
 
 
-def refused(test, kind, model, effort=None):
+FLEET, SPARE = "claude@master/fleet", "claude/spare"
+REVIEW_KINDS = ["review", "re_review", "final_review", "security_review"]
+
+
+def fable_rules(accounts=(FLEET,)):
+    """The default rules with the Fable rule's account allowlist set (None drops the field)."""
+    rules = copy.deepcopy(budget.DEFAULT_RULES)
+    if accounts is None:
+        rules["models"]["claude:claude-fable-*"].pop("accounts", None)
+    else:
+        rules["models"]["claude:claude-fable-*"]["accounts"] = list(accounts)
+    return rules
+
+
+def refused(test, kind, model, effort=None, **kw):
     with test.assertRaises(budget.Refusal) as caught:
-        admit(kind, model, effort)
+        admit(kind, model, effort, **kw)
     test.assertEqual(caught.exception.status, 400)
     test.assertEqual(caught.exception.refused_by, "model_guard")
     return caught.exception
@@ -36,13 +50,84 @@ class ModelGuardTests(unittest.TestCase):
     def setUpClass(cls):
         store.init_db()
 
-    def test_fable_refused_on_every_kind_and_admitted_with_override(self):
-        for kind in KINDS:
-            with self.subTest(kind=kind):
-                self.assertEqual(refused(self, kind, FABLE).message, "fable is paid: refused (owner override only)")
-                d = admit(kind, FABLE, override=True)
-                self.assertEqual(d["model"], FABLE)
-                self.assertEqual(d["routed_why"], "owner override: fable is paid: refused (owner override only)")
+    GUARD_TEXT = ("fable runs only on accounts listed in its rule's accounts (none listed): "
+                  "refused (owner override only)")
+
+    def test_fable_review_kinds_admit_without_override_on_the_fleet_account(self):  # criterion 1
+        both = lambda _agent: [SPARE, FLEET]  # noqa: E731 - spare first: the allowlist, not the order, decides
+        for kind in REVIEW_KINDS:
+            with self.subTest(kind=kind), mock.patch.object(budget, "current_rules", return_value=fable_rules()):
+                d = admit(kind, FABLE, accounts_for=both)
+                self.assertEqual((d["model"], d["account"], d["wait"]), (FABLE, FLEET, None))
+
+    def test_fable_without_or_with_empty_accounts_is_refused_and_override_admits(self):  # criterion 6
+        for accounts in (None, []):
+            with mock.patch.object(budget, "current_rules", return_value=fable_rules(accounts)):
+                for kind in KINDS:
+                    with self.subTest(accounts=accounts, kind=kind):
+                        self.assertEqual(refused(self, kind, FABLE).message, self.GUARD_TEXT)
+                        d = admit(kind, FABLE, override=True)
+                        self.assertEqual(d["model"], FABLE)
+                        self.assertEqual(d["routed_why"], f"owner override: {self.GUARD_TEXT}")
+
+    def test_fable_build_fix_test_refused_by_rule0_with_or_without_accounts(self):  # criterion 7
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules()):
+            for kind in ("build", "fix", "test"):
+                with self.subTest(kind=kind), self.assertRaises(budget.Refusal) as caught:
+                    admit(kind, FABLE)
+                self.assertIn("never runs", caught.exception.message)
+
+    def test_fable_waits_for_a_fleet_slot_and_never_lands_on_spare(self):  # criterion 2
+        both = lambda _agent: [FLEET, SPARE]  # noqa: E731
+        busy = lambda key, *a, account=None, **k: 2 if account == FLEET else 0  # noqa: E731
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules()), \
+                mock.patch.object(budget, "running_count", side_effect=busy):
+            d = admit("review", FABLE, accounts_for=both)
+        self.assertEqual((d["account"], d["wait"]), (FLEET, "slot"))
+
+    def test_fable_waits_when_the_fleet_account_is_limited_never_on_spare(self):  # criterion 3
+        both = lambda _agent: [FLEET, SPARE]  # noqa: E731
+        real = budget.blocked_by
+        limited = lambda r, snap, agent, key, ident: (  # noqa: E731
+            (9e12, "fleet limited") if snap.get("acct") == FLEET else real(r, snap, agent, key, ident))
+        rules = fable_rules()
+        with mock.patch.object(budget, "current_rules", return_value=rules), \
+                mock.patch.object(budget, "limit_snapshot", side_effect=lambda r, now, account=None: {"acct": account}), \
+                mock.patch.object(budget, "blocked_by", side_effect=limited):
+            d = admit("review", FABLE, accounts_for=both)
+            self.assertEqual((d["wait"], d["account"]), ("limit", FLEET))
+            rules["limits"]["on_limit"] = "refuse"
+            with self.assertRaises(budget.Refusal) as caught:
+                admit("review", FABLE, accounts_for=both)
+        self.assertEqual(caught.exception.status, 409)
+
+    def test_fable_with_no_listed_account_available_is_refused_409(self):
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules()):
+            with self.assertRaises(budget.Refusal) as caught:
+                admit("review", FABLE, accounts_for=lambda _agent: [SPARE])
+        self.assertEqual(caught.exception.status, 409)
+        self.assertIn(f"runs only on {FLEET}; none is available", caught.exception.message)
+
+    def test_accounts_allowlist_works_for_any_model_rule_and_absent_means_all(self):  # criterion 8
+        rules = fable_rules()
+        rules["models"]["claude:claude-sonnet-*"]["accounts"] = [SPARE]
+        with mock.patch.object(budget, "current_rules", return_value=rules), \
+                mock.patch.object(budget, "running_count", return_value=0):
+            d = admit("build", "claude-sonnet-5-5", accounts_for=lambda _a: [FLEET, SPARE])
+            self.assertEqual(d["account"], SPARE)
+            d = admit("review", OPUS, accounts_for=lambda _a: [FLEET, SPARE])
+            self.assertEqual(d["account"], FLEET)
+
+    def test_malformed_accounts_are_rejected_on_save(self):  # criterion 9
+        for bad in ("claude@master/fleet", ["claude@master/*"], ["gemini/spare"], [3], ["claude"], ["codex/x"]):
+            with self.subTest(accounts=bad):
+                rules = fable_rules()
+                rules["models"]["claude:claude-fable-*"]["accounts"] = bad
+                with self.assertRaises(ValueError) as caught:
+                    budget.validate_rules(rules)
+                self.assertIn("accounts", str(caught.exception))
+        budget.validate_rules(fable_rules([FLEET, SPARE]))
+        budget.validate_rules(fable_rules([]))
 
     def test_opus_final_review_without_effort_gets_medium(self):
         for kind in ("final_review", "security_review"):
@@ -72,8 +157,9 @@ class ModelGuardTests(unittest.TestCase):
         self.assertIsNone(d["routed_from"])
 
     def test_check_with_opus_or_fable_is_refused_by_guard_first(self):
-        for model in (OPUS, FABLE):
-            refused(self, "check", model, "low")
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules(None)):
+            for model in (OPUS, FABLE):
+                refused(self, "check", model, "low")
 
     def test_opus_lead_and_reviews_default_to_low(self):
         for kind in ("lead", "review", "re_review"):
@@ -88,13 +174,24 @@ class ModelGuardTests(unittest.TestCase):
         d = admit("build", "claude-sonnet-5-5")
         self.assertIsNone(d["routed_why"])
 
-    def test_rank_never_returns_fable(self):
+    def test_rank_ranks_fable_only_with_accounts_and_only_for_review_kinds(self):  # criterion 10
         rules = {"models": {"claude:claude-fable-*": {"tier": "premium", "kinds": ["*"]}},
                  "limits": {"near_limit_percent": 85}}
+        with_accounts = {"models": {"claude:claude-fable-*": {"tier": "premium", "kinds": ["*"], "accounts": [FLEET]}},
+                         "limits": {"near_limit_percent": 85}}
+
+        def fable(kind, r, head=None):
+            return [c for c in intel.rank(kind, rules=r, stats={}, headroom=head or {}, load={})
+                    if "fable" in c["key"] and c["eligible"]]
         for kind in intel.KIND_PREFERENCE:
-            keys = [c["key"] for c in intel.rank(kind, rules=rules, stats={}, headroom={}, load={})]
-            self.assertFalse(any("fable" in k for k in keys), kind)
-        self.assertFalse(any("fable" in k for pref in intel.KIND_PREFERENCE.values() for k in pref))
+            self.assertFalse(fable(kind, rules), kind)
+            if kind in intel.FABLE_NEVER:
+                self.assertFalse(fable(kind, with_accounts), kind)
+        self.assertTrue(fable("review", with_accounts))
+        self.assertFalse(fable("review", with_accounts, {"claude:claude-fable-5-2": {"accounts_ok": False}}))
+        for kind in ("review", "final_review", "security_review"):
+            self.assertIn("claude:claude-fable-5-2", intel.KIND_PREFERENCE[kind])
+        self.assertFalse(any("fable" in k for kind in intel.FABLE_NEVER for k in intel.KIND_PREFERENCE[kind]))
         self.assertEqual(intel.KIND_PREFERENCE["lead"], ["claude:claude-sonnet-5-5", "claude:claude-opus-5-5"])
 
     def test_rank_never_returns_a_guard_refused_identity(self):
@@ -138,6 +235,7 @@ class ModelGuardTests(unittest.TestCase):
         rules = copy.deepcopy(budget.DEFAULT_RULES)
         rules["limits"]["on_limit"] = "fallback"
         rules["limits"]["fallbacks"]["codex"] = ["claude:claude-fable-5-2", "claude:claude-opus-5-5"]
+        rules["models"]["claude:claude-fable-*"].pop("accounts")  # Fable is refused without an allowlist
         a, b = self._codex_limited(rules)
         with a, b:
             d = budget.admit(agent="codex", model=None, kind="security_review", effort=None, override=False)
@@ -152,12 +250,43 @@ class ModelGuardTests(unittest.TestCase):
     def test_guard_ignores_rules_that_list_fable_and_opus_kinds(self):
         rules = copy.deepcopy(budget.DEFAULT_RULES)
         rules["models"]["claude:claude-fable-*"]["kinds"] = ["*"]
+        rules["models"]["claude:claude-fable-*"].pop("accounts")
         rules["models"]["claude:claude-opus-*"]["kinds"] = ["*"]
         with mock.patch.object(budget, "current_rules", return_value=rules):
             for kind in ("build", "review", "final_review"):
                 refused(self, kind, FABLE)
             refused(self, "build", OPUS)
             refused(self, "final_review", OPUS, "high")
+
+
+class IntelContextTests(unittest.TestCase):  # Codex MED 2: /api/intel/* rank with the allowlist's state
+    @classmethod
+    def setUpClass(cls):
+        store.init_db()
+
+    def headroom(self, fable_accounts):
+        import intel_routes
+        status = {"models": [{"key": "claude:claude-fable-*", "accounts": fable_accounts}]}
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules()), \
+                mock.patch.object(budget, "status", return_value=status), \
+                mock.patch.object(intel_routes, "account_view", return_value={}), \
+                store.db() as c:
+            return intel_routes.context(c, "review")["headroom"]
+
+    def test_fable_accounts_ok_false_when_every_allowed_account_is_limited_or_absent(self):
+        for rows in ([], [{"account": FLEET, "state": "limited"}]):
+            self.assertIs(self.headroom(rows)["claude:claude-fable-5-2"]["accounts_ok"], False)
+
+    def test_fable_accounts_ok_true_when_the_allowed_account_is_up(self):
+        self.assertIs(self.headroom([{"account": FLEET, "state": "ok"}])["claude:claude-fable-5-2"]["accounts_ok"], True)
+
+    def test_models_without_an_allowlist_get_no_accounts_ok(self):
+        self.assertNotIn("accounts_ok", self.headroom([])["claude:claude-sonnet-5-5"])
+
+    def test_estimate_template_rank_skips_fable_when_its_account_is_limited(self):
+        head = self.headroom([])
+        cands = intel.rank("review", rules=fable_rules(), stats={}, headroom=head, load={})
+        self.assertFalse([c for c in cands if "fable" in c["key"] and c["eligible"]])
 
 
 class ModelGuardHttpTests(unittest.TestCase):
@@ -175,12 +304,12 @@ class ModelGuardHttpTests(unittest.TestCase):
         cls.ctx.__exit__(None, None, None)
 
     def test_spawn_refusal_is_400_with_refused_by(self):
-        r = self.c.post("/api/tasks", json={"prompt": "x", "agent": "claude", "model": FABLE, "kind": "review",
-                                            "mode": "read-only", "worktree": False}, headers=W)
+        r = self.c.post("/api/tasks", json={"prompt": "x", "agent": "claude", "model": OPUS, "kind": "build",
+                                            "effort": "medium", "mode": "read-only", "worktree": False}, headers=W)
         self.assertEqual(r.status_code, 400, r.text)
         detail = r.json()["detail"]
         self.assertEqual(detail["refused_by"], "model_guard")
-        self.assertIn("fable is paid", detail["error"])
+        self.assertIn("opus does not run build", detail["error"])
 
     def test_override_admission_persists_routed_why_event(self):
         import json

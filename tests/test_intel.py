@@ -94,7 +94,7 @@ class RankTests(unittest.TestCase):
 
     def test_3_build_never_fable_or_forbidden_pairs(self):  # criterion 3
         cands = rank("build")
-        self.assertFalse([c for c in cands if "fable" in c["key"]])  # not a candidate at all
+        self.assertFalse([c for c in cands if "fable" in c["key"] and c["eligible"]])  # rule 0 and the guard
         self.assertEqual(cands[0]["key"], SONNET)
         for kind in ("merge", "benchmark", "check", "draft", "re_review", "test"):
             self.assertFalse(pick(rank(kind), "codex")["eligible"], kind)

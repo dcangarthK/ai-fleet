@@ -218,11 +218,13 @@ OPENCODE_MODEL = "deepseek-v4.1-flash"
 
 
 def slot_enabled(rules: dict, agent: str, key: str, node_id: str, fallback_models: set, running: int,
-                 tokens_today: int, defaults: dict) -> bool:
+                 tokens_today: int, defaults: dict, account: str | None = None) -> bool:
     """Show a rules key on a node only with evidence it is in use there: opencode on a node reporting opencode,
     a key naming one concrete model, the node's default model, a fallback target, or work running/today.
-    A wildcard rule alone (e.g. claude-fable-*) is not evidence."""
+    A wildcard rule alone (e.g. claude-fable-*) is not evidence, except on an account its `accounts` lists."""
     if agent == "opencode" or running or tokens_today:
+        return True
+    if account and account in (rules["models"].get(key) or {}).get("accounts", []):
         return True
     _agent, _, glob = key.partition(":")
     if not glob or not any(ch in glob for ch in "*?"):  # a bare agent key ("codex") or one concrete model
@@ -289,8 +291,10 @@ def resources(nodes: list[dict] | None = None, now: float | None = None, view: b
                     model = concrete_model(rules, agent, key, node["id"], slot["profile"], known, defaults)
                     if agent == "opencode" and model is None:
                         model = OPENCODE_MODEL
+                    if not budget.account_allowed(entry, account):
+                        continue  # the rule lists the accounts this model may run on
                     if view and not slot_enabled(rules, agent, key, node["id"], fallback_models, running,
-                                                 tokens.get(key, 0), defaults):
+                                                 tokens.get(key, 0), defaults, account):
                         continue
                     maximum = entry.get("max_concurrent")
                     until = None
@@ -403,13 +407,15 @@ def _candidates_on(task: dict, rules: dict, now: float, node: dict) -> list[dict
         if budget.rule0_blocks(agent, resolved, task.get("kind") or "draft") or \
                 budget.rule0_blocks(agent, key, task.get("kind") or "draft"):
             continue  # rule 0, whatever the fallbacks say
-        if budget.model_guard(agent, resolved, task.get("kind") or "draft", None) or \
-                budget.model_guard(agent, key, task.get("kind") or "draft", None):
+        if budget.model_guard(agent, resolved, task.get("kind") or "draft", None, rules) or \
+                budget.model_guard(agent, key, task.get("kind") or "draft", None, rules):
             continue  # model guard (spec G1.6): a fallback on a refused identity is skipped
         ident = budget.identity(agent, resolved)
         for slot in tasks.node_slots(node, agent, flags):
             if not tasks.usable(slot) or (agent, model, slot["account"]) in seen or slot["account"] in frozen:
                 continue
+            if not budget.account_allowed(entry, slot["account"]):
+                continue  # e.g. Fable is never offered an account its rule doesn't list
             if _is_builder_slot(rules, builders, agent, model, node["id"], slot["profile"]):
                 continue
             if agent == task["agent"] and model == task.get("model") and slot["account"] == source_account:
@@ -503,7 +509,8 @@ def rank_slots(kind: str, exclude=(), task: dict | None = None, *, now: float | 
             continue
         if budget.rule0_blocks(row["agent"], model, kind) or budget.rule0_blocks(row["agent"], row["model"], kind):
             continue
-        if budget.model_guard(row["agent"], model, kind, None) or budget.model_guard(row["agent"], row["model"], kind, None):
+        if budget.model_guard(row["agent"], model, kind, None, rules) or \
+                budget.model_guard(row["agent"], row["model"], kind, None, rules):
             continue  # G1: admission would refuse it (a reroute never carries the owner's override)
         if (row["agent"], model, row["account"]) in excluded or (row["agent"], row["model"], row["account"]) in excluded_keys:
             continue

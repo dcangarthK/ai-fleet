@@ -629,6 +629,7 @@ class FixRoundTests(StallBase):
         # Superseded rule 0 (docs/SPEC-token-gaps-2026-11-17.md G1): Fable is paid, refused whatever the rules say;
         # only the owner's per-task budget_override admits it.
         body = rules()
+        body["models"]["claude:claude-fable-*"].pop("accounts", None)  # no allowlist: Fable is refused
         body["models"]["claude:claude-fable-*"]["kinds"] = ["*"]
         self.put_rules(body)
         for kind in ("build", "fix", "test", "review"):
@@ -768,6 +769,9 @@ class AutoAllocationTests(StallBase):
 class ResourcesTests(StallBase):
     def test_resources_gain_tier_allowed_kinds_and_idle(self):
         # Placement rows list every rule key; /api/resources hides Fable unless enabled (2026-12-02).
+        body = rules()
+        body["models"]["claude:claude-fable-*"].pop("accounts", None)  # the seed lists claude@master/fleet only
+        self.put_rules(body)
         rows = handoff.resources()
         fable = next(r for r in rows if r["model"] == "claude:claude-fable-*")
         self.assertEqual(fable["tier"], "premium")
@@ -776,7 +780,6 @@ class ResourcesTests(StallBase):
         sonnet = next(r for r in rows if r["model"] == "claude:claude-sonnet-*" and r["profile"] == "fleet")
         self.assertTrue(sonnet["idle"])
         self.assertEqual(sonnet["concrete_model"], SONNET)
-        body = rules()
         body["models"]["claude:claude-fable-*"]["kinds"] = ["*"]
         self.put_rules(body)
         rows = handoff.resources()

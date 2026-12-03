@@ -24,16 +24,26 @@ class BudgetPageTruthTests(LiveBase):
         self.refresh()
 
     def test_no_fable_row_when_not_enabled(self):
-        self.put_rules(rules())
+        body = rules()
+        body["models"]["claude:claude-fable-*"].pop("accounts", None)  # no allowlist: a wildcard rule is no evidence
+        self.put_rules(body)
         rows = self.resources()
         self.assertTrue(any(r["agent"] == "claude" for r in rows), rows)
         self.assertFalse([r for r in rows if "fable" in r["model"]], rows)
 
     def test_fable_row_when_a_fallback_enables_it(self):
         body = rules()
+        body["models"]["claude:claude-fable-*"].pop("accounts", None)
         body["limits"]["fallbacks"] = {"claude:claude-opus-*": ["claude:claude-fable-5-2"]}
         self.put_rules(body)
         self.assertTrue([r for r in self.resources() if r["model"] == "claude:claude-fable-*"])
+
+    def test_fable_row_only_on_the_listed_account(self):
+        body = rules()
+        body["models"]["claude:claude-fable-*"]["accounts"] = ["claude/owner-max"]
+        self.put_rules(body)
+        rows = [r for r in self.resources() if r["model"] == "claude:claude-fable-*"]
+        self.assertEqual({r["account"] for r in rows}, {"claude/owner-max"})
 
     def test_opencode_row_when_node_reports_opencode(self):
         self.put_rules(rules())

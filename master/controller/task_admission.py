@@ -181,6 +181,9 @@ def _intel_view(rules: dict) -> tuple[dict, dict]:
         rkey = budget.match_key(rules, agent, model or None)
         m = status.get(rkey) or {}
         headroom[key] = {"limited_until": m.get("limited_until"), "used_percent": used.get(agent), "routed": True}
+        ok = budget.accounts_ok(rules, agent, model or None, status)
+        if ok is not None:  # status() lists only the rule's allowed accounts: none up means no usable slot
+            headroom[key]["accounts_ok"] = ok
         load[key] = budget.running_count(rkey) if rkey else 0
     return headroom, load
 
@@ -484,7 +487,12 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         return slot_cache[of_agent]
 
     if t.profile:
-        slots_for(t.agent)  # an unknown or unready profile is a 400 before admission
+        pinned = slots_for(t.agent)  # an unknown or unready profile is a 400 before admission
+        pin_key = budget.match_key(rules, t.agent, t.model or kind_default)
+        listed = (rules["models"].get(pin_key) or {}).get("accounts") if pin_key else None
+        if listed and not override and not any(s["account"] in listed for s in pinned):
+            raise HTTPException(400, f"{t.model or kind_default} runs only on {', '.join(listed)}; "
+                                     f"profile {t.profile} is not one of them")
     elif t.agent in budget.PAID_AGENTS and not t.model and not slots_for(t.agent):
         if any(s["profile"] != "fleet" for s in task_nodes.placement(t.agent, t.node)):
             raise HTTPException(400, f"no usable fleet profile for {t.agent}: name a model to run on another profile")

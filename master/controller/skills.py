@@ -11,7 +11,7 @@ from store import db
 
 
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
-AGENTS = {"claude", "codex", "ollama"}
+AGENTS = {"claude", "codex", "opencode", "ollama"}
 SCOPES = {"fleet", "node", "role", "agent", "task"}
 DEFAULT_DIR = Path(__file__).resolve().parents[2] / "skills"
 

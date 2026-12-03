@@ -89,6 +89,12 @@ class Bridge(unittest.TestCase):
                           "independence": "waived", "independence_reason": "owner chose Opus as tester"})
         json.dumps(body)
 
+    def test_spawn_task_skills_pass_through(self):
+        server.spawn_task("claude", "x", skills=["x"])
+        self.assertEqual(self.last()[2]["json"]["skills"], ["x"])
+        server.spawn_task("claude", "x")
+        self.assertNotIn("skills", self.last()[2]["json"])
+
 
 if __name__ == "__main__":
     unittest.main()

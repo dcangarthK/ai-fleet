@@ -1053,6 +1053,41 @@ Imported body.
         finally:
             self._forget_g5(skill_ids=("g5-operator",))
 
+    def test_g1_opencode_skill_selected_and_in_instructions(self):
+        ids = ("g1-open-bound", "g1-open-explicit")
+        self._forget_g5(skill_ids=ids)
+        try:
+            for sid, body in zip(ids, ("Bound body.", "Explicit body.")):
+                controller.fleet_skills.put(sid, "D", ["opencode"], "prompt-only", body, "test")
+            controller.fleet_skills.bind(ids[0], "agent", "opencode")
+            picked = controller.fleet_skills.snapshot("master", None, "opencode", [ids[1]])
+            self.assertEqual([s["id"] for s in picked], list(ids))
+            self.assertEqual(controller.fleet_skills.snapshot("master", None, "claude", [ids[1]]), [])
+            effective = task_nodes.effective_policy("master", None, "opencode", None, [ids[1]])
+            self.assertIn("Bound body.", effective["instructions"])
+            self.assertIn("Explicit body.", effective["instructions"])
+        finally:
+            self._forget_g5(skill_ids=ids)
+
+    def test_g3_oversized_instructions_refused_at_admission(self):
+        ids = ("g3-big-a", "g3-big-b", "g3-small")
+        self._forget_g5(skill_ids=ids)
+        try:
+            for sid, size in zip(ids, (20 * 1024, 20 * 1024, 100)):
+                controller.fleet_skills.put(sid, "D", ["claude"], "prompt-only", "x" * size, "test")
+            r = self.c.post("/api/tasks", json={"agent": "claude", "prompt": "p", "skills": list(ids[:2])}, headers=W)
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertIn("32768", r.text)
+            self.assertIn("bytes", r.text)
+            ok = self.c.post("/api/tasks", json={"agent": "claude", "prompt": "p", "skills": [ids[2]]}, headers=W)
+            self.assertEqual(ok.status_code, 200, ok.text)
+        finally:
+            self._forget_g5(skill_ids=ids)
+
+    def test_frontmatter_tolerates_unknown_keys(self):
+        meta, body = controller.fleet_skills._frontmatter("---\nid: abc\nname: abc\nfoo: bar\n---\nBody\n")
+        self.assertEqual((meta["name"], meta["foo"], body), ("abc", "bar", "Body\n"))
+
     def test_g5_repo_skill_files_parse_and_validate(self):
         expected = {"grounded-answer": ["role:fast", "agent:ollama"], "reviewer": ["role:reviewer"]}
         for skill_id, binds in expected.items():

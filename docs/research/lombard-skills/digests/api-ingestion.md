@@ -4,12 +4,13 @@ Paths below are relative to `/Users/duncansynthesis.co.za/lombard` (L). Short re
 
 ## 0. Provenance and limits
 
-Status: IN PROGRESS (sections filled incrementally; see list at the end of this section).
+Status: COMPLETE for the requested scope (all sections 0-12 filled; remaining gaps are listed as UNVERIFIED in sections 9 and 12).
 
 - Read-only Read/Grep/Glob only. No git, no terraform, no network. Git state comes from `.git` metadata files and the orchestrator's checkout table.
 - **IN FLIGHT:** `api-ing` is on `feature/semarchy-ingestion` (HEAD ba5d3f5) with 8 uncommitted files (orchestrator table, 2026-12-04). Everything cited from `api-ing` is the working tree of that branch, not `release/1.2`. Semarchy work is IN FLIGHT. `res` is on `feature/semarchy-data-load-tests` (3 uncommitted files), also IN FLIGHT. `orch` (release/1.2, clean) and `contracts` (release/1.2, clean) are release branches.
 - Earlier partial pass (kept) read the `api-ing` runtime core (`main.py`, `models.py`, `connector.py`, `watermark.py`, `gcp_utils.py`, registries) and the DAG template. This pass read: orch `generate_api_source_ingestion_dags.py`, `validate_api_ingestion_configs.py`, `dags/utils/{ingestion_config,cloud_run_utils,constants,gcs_to_bq_utils}.py`, `dags/api_ingestion_configs/README.md`, `contract_validation.py`, and grep-level checks of the template.
-- Sections marked (TODO) below were not yet filled when this file was last committed.
+- Later pass (this one) also read: `res/scripts/setup_api_ingestion_sources.py` (1-80, 343-452), `res/scripts/bootstrap_api_manifest.py` (def/arg listing, 4837-4936 only), `res/scripts/onboard_api_sources.sh` (1-90), `contracts/api_data_contracts/zoho-books/invoices.yaml` (1-40), `orch/dags/utils/run_gate.py` (1-135), `orch` configs `sharepoint/{broker_listing,source_config}.yaml` and `weatherapi/forecast.yaml`, validator allow-list lines, `watermark.py` 61-117, `lic-cicd-pipelines/main.tf` 1580-1669, `docs/semarchy-inbound-handover/HANDOVER.md` 135-174 and 234-265, `docs/2026-11-11-sharepoint-api-ingestion-handover.md` 97-131, `lic-cursor-rules/domains/data-platform/{reference/api-ingestion.md,runbooks/onboard-api-source.md,registries/capabilities.yaml:150-182}`.
+- NOT read: `bootstrap_api_manifest.py` body beyond the listing, `terraform/cloudbuild.tf`, `run_gate_calendar.yaml`, Semarchy plan and evidence docs, sharepoint-sim docs, `lic-cursor-rules/.../identity-iam-and-secrets.md`. The 8 and 3 uncommitted files in the two IN FLIGHT checkouts were not identified.
 
 ## 1. What it is and where it sits
 
@@ -100,11 +101,39 @@ New source or object, order per `api-ing/docs/06-onboarding-a-new-api-endpoint.m
 6. Engine change (new auth/paginator/adapter): edit `api-ing/src/api_ingestion/{auth,paginators,adapters}/` registry, rebuild image, AND extend the validator allow-lists (section 8).
 Deploy order: image, contracts, orchestration; infra before a new source's first run.
 
-## 5. Config keys/contracts (TODO: fill table)
+## 5. Config keys/contracts
+
+Config-key table confirmed against three real resource YAMLs: `zoho-books/invoices.yaml` (OAuth2, earlier pass), `sharepoint/broker_listing.yaml` (OAuth2 client_credentials + `next_link`, `load_strategy: full`) and `weatherapi/forecast.yaml` (`api_key`, `pagination: none`, watermark without filter). All paths under `orch/dags/api_ingestion_configs/`.
+
+| Key | Example (file:line) | Validated / consumed at |
+|---|---|---|
+| `scope_path`, `ingestion_mode: scheduled_pull`, `target_table_name` | sharepoint/broker_listing.yaml:1-3 | models.py:287-370 (`ResourceConfig`); scope_path becomes the GCS path segment (connector.py:189-190) |
+| `load_strategy: full\|incremental` (default incremental) | broker_listing.yaml:4 | models.py:373-434; skips watermark (watermark.py:85-97); `next_link` needs full (V:908-928) |
+| `api_config.auth_secret` | broker_listing.yaml:6 (`sharepoint-api-credentials`) | `gcp_utils.get_api_credentials` (gcp_utils.py:88-104); generator requires it (setup_api_ingestion_sources.py:378) |
+| `api_config.auth_type` (6 values) | broker_listing.yaml:7 `oauth2`; weatherapi:6 `api_key` | allow-list V:508-511; registry auth/__init__.py:11-18 |
+| `api_config.auth_param` | weatherapi:8 `key` | required for `api_key` (setup_api_ingestion_sources.py:388-393) |
+| `auth_scheme`, `auth_grant_type`, `auth_scope` | broker_listing.yaml:9-11 | `_ALLOWED_API_CONFIG_KEYS` V:407-414; models.py:229-261 |
+| `base_url`, `endpoint`, `request_method`, `timeout_seconds` | broker_listing.yaml:8,12-14 | V:407-414; models.py:229-261; endpoint placeholders `{q}`, `{days}` filled from `scope_path` segments (weatherapi/forecast.yaml:1,9; `_parse_scope_params`, HANDOVER.md:141) |
+| `api_config.response{format,records_path,flatten,flatten_max_depth}` | broker_listing.yaml:15-19 | format list V:550-553; adapters registry adapters/__init__.py:11-19; models.py:80-134 |
+| `api_config.pagination{type,next_link_path,size_param,page_size,data_key}` | broker_listing.yaml:20-25 | type list V:562-566; registry paginators/__init__.py:17-29; models.py:16-53 |
+| `bronze_contract{data_contract,required_fields,quarantine_threshold_pct,schema_mode,quarantine_missing_required}` | broker_listing.yaml:26-33 | key allow-list V:418-421; `data_contract` and `schema_mode: contract` consumed by `validate_api_landing_contract` and the load (gcs_to_bq_utils.py:200-223, 487-492); threshold by DAG task `check_quarantine_threshold` (template:408-426); `quarantine_missing_required` by connector.py:358-361 |
+| `bronze_table_config{partitioned_by{column,bigquery_column_type,grain},clustering_fields}` | broker_listing.yaml:34-39 | UNVERIFIED which file validates it (not grepped); partition column REQUIRED in BQ (gcs_to_bq_utils.py:110-143) |
+| `limits{max_pages_per_run,max_records_per_run,max_response_bytes}` | broker_listing.yaml:40-43 (0 = no cap, 50 MB bytes) | models.py:222-225; cap with pending next page raises (connector.py:424-442) |
+| `watermark{field,format,initial,filter_param,filter_template}` | weatherapi/forecast.yaml:33-36 | V:415-417, 458-492; models.py:384-392 |
+| `source_config.yaml` per env `start_date{year,month,day}`, `schedule_interval`, `concurrency` (+ optional `run_gate`) | sharepoint/source_config.yaml:1-14 | generator (generate_api_source_ingestion_dags.py, earlier pass); rotating-token rule V:1055-1109; run_gate V:220-269 |
+| Contract file: `dataContractSpecification: 0.9.3`, `models.<m>.fields.<f>.{type,required,description}` | ct `api_data_contracts/zoho-books/invoices.yaml:1-19` | read by `validate_api_landing_contract` (gcs_to_bq_utils.py:200-223); `required_fields` must be a subset of its fields; framework metadata columns (`_source_name` etc.) are added by the generator's `INGESTION_METADATA_FIELDS` (setup_api_ingestion_sources.py:53-79), so contracts DO carry them; cursor-rules says exclude them (see section 11) |
+
+**How `bronze_contract.data_contract` is used (verified):** a relative path under the contracts repo; the DAG task downloads it from the contracts bucket (`DATA_CONTRACTS_BUCKET_NAME` env, cloud_run_utils.py:36-69) and uses it only for (a) the `required_fields` subset check and (b) building the BQ schema when `schema_mode: contract` (section 3 "Contract gate reality"). It is not used to validate rows.
 
 Runtime dataclass surface (models.py; earlier pass): `ResourceConfig` (287-370, `from_dict` 373-434): `scope_path, ingestion_mode, target_table_name, watermark{field,format,initial,filter_param,filter_template}, load_strategy (incremental|full), api_config, bronze_contract, bronze_table_config, limits, runtime_chunking, adaptive_export_data, adaptive_sheet_data, adaptive_transactions`. `watermark.initial` required when `filter_param` set (models.py:384-392); default initial `2020-01-01T00:00:00Z` (line 400). `api_config` (229-261): `auth_secret, auth_type, auth_param, auth_scheme, auth_grant_type, auth_scope, auth_token_params, auth_refresh_buffer_seconds (300), persist_rotated_refresh_token, base_url, endpoint, request_method, timeout_seconds (60), request_headers (Jinja, connector.py:507-533), request_params, response, pagination, resource_scoping, request_body`. `pagination` (16-53), `response` (80-134), `request_body` (57-76), `resource_scoping` (144-180), `bronze_contract` (183-212; `quarantine_threshold_pct` 5.0), `limits` (222-225; `max_response_bytes` 50 MB), `runtime_chunking` (265-283; runtime ignores it, DAG factory reads it).
 
-## 6. Environments, branches and deploy path (PARTIAL)
+## 6. Environments, branches and deploy path
+
+**CI mapping for `lic-data-api-ingestion` (verified, `lic-cicd-pipelines/main.tf:1580-1669`, checkout `main` @ 82bbad3):** two IaC pipelines from module `lic-cicd-module-iac-pipeline` v4.0.3: `prd-dp-api-ingestion` on branch `main` (project vars `lic-prd-dmt-dp-*`, state bucket `lic-prd-dmt-dp-dil-state` prefix `api-ingestion-pattern`, 1581-1624) and `dev-dp-api-ingestion` on branch regex `release/.*` (`lic-dev-dmt-dp-*`, state `lic-dev-dmt-dp-dil-state`, 1627-1669). Both run Terraform from `iac_code_path = "terraform/"` of the api-ing repo (1607, 1652), i.e. the repo's `terraform/` dir (`cloudbuild.tf`, `main.tf`, `placeholder.tf`: placeholder image created if absent, `placeholder.tf:1-20`). The image itself is built by `api-ing/cloudbuild.yaml` (lint, unit tests, build, push; below); how that Cloud Build is triggered is in `terraform/cloudbuild.tf`, NOT READ (UNVERIFIED). So: merge to `release/*` -> dev, `main` -> prd, no uat (matches `lic-cursor-rules/.../repository-and-branching.md:53`).
+
+Run gate (section 3 template lines 87-153): `evaluate_gate` lets `manual` and `backfill` runs bypass the gate when `allow_manual_force_run` (default true), else dispatches to the predicate for `type` (`run_gate.py:99-134`); types `business_day_of_month` (needs `nth_business_day`), `business_day_only`, `first_business_day`, `last_business_day_of_month`, `last_business_day_of_quarter` (45-55). Holiday overrides live in `dags/utils/run_gate_calendar.yaml` (38-40; the file was not opened). Plan doc: `docs/2026-05-21-run-gate-implementation-plan.md` (not read).
+
+Earlier-pass notes follow.
 
 Per doc 07.2:16-54 (claim, matches cicd `lic-cicd-pipelines/main.tf:1323-1343` for contracts `release/.*` -> dev bucket, `main` -> prd bucket): orch, contracts, api-ing deploy `release/*` to dev and `main` to prod; `res` plans/applies both `dev/` and `prd/` roots from `main`. Orch triggers at main.tf:1427-1477 (full branch mapping not read). Terraform in this checkout: dev has 7 API sources, prd only adaptive, weatherapi, zoho-books, github-atom (`res/dev/main.tf:260-268`, `prd/main.tf:261-266`); res is IN FLIGHT.
 
@@ -130,7 +159,9 @@ Verified this pass:
 - NULL cursor renders as the string "None" and Sage returns 400 REST-1047; guarded at connector.py:144-165 and watermark.py:199-219.
 - `DEFAULT_DAG_ARGS` retries=2, retry_delay 5 min (constants.py:28-33).
 
-## 9. Tests and local validation (TODO: fill)
+## 9. Tests and local validation
+
+Validator CLI: `python3 scripts/validate_api_ingestion_configs.py --config_file <path>` (orch). Sharepoint handover §6 lists runtime, validator and generator test commands (`docs/2026-11-11-sharepoint-api-ingestion-handover.md:132-163`, Python env note at 134: system Python 3.14 does not build deps); lines not read in detail, UNVERIFIED. The Semarchy handover harness (`docs/semarchy-inbound-handover/harness/`, `fastgen/run_fastgen.py`, `connector_check/run.py`) reproduces the onboarding variants (HANDOVER.md:175-233; IN FLIGHT era, contains a `.venv` and `.state` dirs: do not read them).
 
 `api-ing/tests/unit/` (test_contract_validation, test_connector_*, test_request_body, test_sage_xml_session, test_scope_discovery, ...); CI runs `pytest tests/unit/` after `poetry install --with dev --no-root` (cloudbuild.yaml:11-14); ruff rule set `E4,E7,E9,F` (pyproject.toml:42).
 
@@ -145,11 +176,62 @@ Verified this pass:
 
 Other contradictions: `api-ing/docs/02-onboarding-an-api-source.md:164-175` says zoho is `load_strategy: full`, but `orch/.../zoho-books/invoices.yaml` has no `load_strategy` (defaults incremental) and a `watermark` with no `filter_param`. Docs 02:229-245 mention a generator-side `watermark.comparator` the validator would reject as unknown key if present in a resource YAML (validator:415-417). Validator is invoked with `--config_file` only.
 
-STILL UNREAD: incremental window rule detail beyond watermark.py, quarantine file-level checks, contracts repo, `res/scripts/*.py`, /lombard/docs, semarchy handover, lic-cursor-rules (section 11).
+Doc/code corrections found later: handovers and `api-ing/docs/06` describe a manual copy step, the script `onboard_api_sources.sh` does it and regenerates the DAG (section 4); the sharepoint handover claim that the setup script validates only auth/endpoint is confirmed (`setup_api_ingestion_sources.py:343-393`).
 
-## 11. Stale or wrong claims in lic-cursor-rules (TODO)
+### Docs in /lombard/docs about API ingestion (one line each; titles/greps only unless stated)
+
+| Doc | Line |
+|---|---|
+| `docs/semarchy-inbound-handover/HANDOVER.md` (read §4, §6) | Semarchy inbound handover: findings FG1-FG8, V1, R1-R5, PF1-PF5; "nothing built" at handover time; build list needs owner sign-off (:135, :283) |
+| `docs/2026-11-10-semarchy-mdm-inbound-api-ingestion-plan.md` | Semarchy plan (not read) |
+| `docs/semarchy-inbound-handover/evidence/{semarchy-inbound-findings,semarchy-inbound-design-draft}.md`, `codex-reviews/r1-r6-out.md`, `evidence/fastgen/` | Evidence and Codex reviews (not read) |
+| `docs/2026-11-11-sharepoint-api-ingestion-handover.md` (read §4-5) | SharePoint/Graph DSI-955: next_link paginator on release/1.2 (`e40de0f`), validator rules, fast-generator fixes |
+| `docs/sharepoint-sim/*` (STAGE1-3, RUNBOOK, VERIFICATION, REVIEW, GREENLIGHT, patches) | SharePoint simulation reports (not read) |
+| `docs/2026-05-21-run-gate-implementation-plan.md` | Run-gate plan (not read) |
+| `docs/2026-05-18-adaptive-onboarding-guide.md`, `2026-05-18-adaptive-platformization-reference.md`, `2026-05-21-how-we-build-adaptive-on-the-data-platform.md` | Adaptive source (not read) |
+| `docs/DATA_PLATFORM_INGESTION.md`, `docs/ai-tooling/DATA_PLATFORM_INGESTION_SKILL_REUSE.md`, `docs/ai-tooling/cursor/data-platform-ingestion-pattern.mdc` | Ingestion pattern / skill-reuse notes (not read) |
+| `docs/adaptive-sage-intacct-*.md`, `v2-*`, `2026-05-15-*` | Adaptive and Sage Intacct scoping/plans (not read) |
+| `docs/dp-strat-ops-*`, interview packs, weekly updates | Strategy/interview/status, low value for agent work |
+
+**Facts from the handovers that change how an agent must work (IN FLIGHT / dated):**
+- Handover rule: nothing in the Semarchy findings register was fixed at handover (HANDOVER.md:135). Treat FG1 (repeated query keys silently collapse into one scope key, `SUCCESS` with data loss) as live: never emit two query params with the same key in an endpoint template (HANDOVER.md:141-142; validator has no invariant, FG2).
+- Use `--probe off` and review every manifest (FG3-FG5): the pagination probe cannot detect `$offset/$limit` and falls back to `type: none` with only a warning (HANDOVER.md:143-145, 250).
+- `force_include_field_types` accepts only string/int/float/boolean/timestamp, while the loader supports `date` and `double`; Semarchy `EFFECTIVE_FROM` needs a hand edit (HANDOVER.md:146, 252-253).
+- OAuth2 manifests omit `auth_refresh_buffer_seconds`; add it by hand (HANDOVER.md:147, 252).
+- SharePoint: schema is inferred from the first record only, so sparse Graph columns are missed; add them to the contract by hand; unknown `required_fields` names are silently ignored (sharepoint handover:109-110). Set `limits.max_pages_per_run` above the expected page count because a cap with a pending next link fails the run (:128).
+- Quarantine gate is inert row-wise (`records_quarantined` never set; PF1 and sharepoint handover:110), matching section 3 "Contract gate reality".
+- Retry envelope can reach 48 attempts (3 Airflow x 4 Cloud Run x 4 urllib3) (HANDOVER.md:171; compare module default `max_retries` 3 in section 7).
+
+## 11. Stale or wrong claims in lic-cursor-rules for this area
+
+Source: `lic-cursor-rules` at `feature/lic-engineering-context` (HEAD 5ee2148, 2026-09-03; `reference/api-ingestion.md` front matter `last_reviewed: 2026-09-03`). Paths under `lic-cursor-rules/domains/data-platform/`.
+
+| Claim (file:line) | Verdict |
+|---|---|
+| `reference/api-ingestion.md:32` and `registries/capabilities.yaml:158`: contract gate is HARD, "a batch with quarantine_metadata.json is never loaded to bronze" | **WRONG for the deployed DAG path as read.** The only code that writes `quarantine_metadata.json` is `api-ing/.../contract_validation.py:5,51,97`, and the DAG calls `validate_api_landing_contract`, which never reads data (section 3, section 10); no caller of `validate_bronze_contract` found. Handover PF1 agrees ("quarantine gate inert", HANDOVER.md:167). Data-level enforcement is in-job quarantine (opt-in), the BQ quarantine-ratio check (which cannot trip because `records_quarantined` is never set per PF1), and a strict contract-mode BQ load. |
+| `reference/api-ingestion.md:78-80`, `capabilities.yaml:160`: "Contract validation runs as its own task, not inside the job" | Task exists (`validate_contract`, template:390-401) but validates config alignment, not landed data. Misleading. |
+| `runbooks/onboard-api-source.md:21`: auth must be one of `basic, bearer, api_key, oauth2` | Incomplete: registry and validator allow 6 (`auth/__init__.py:11-18`, V:508-511), adding `sage_xml_session`, `adaptive_credentials`. |
+| `reference/api-ingestion.md:64-66`, `runbooks/...:17-19`: paginator kinds "date_window, offset, page_number, link_header, cursor, keyset" | Incomplete: registry also has `body_offset, next_link, page_size_xml, adaptive_streaming, none` (`paginators/__init__.py:17-29`). `next_link` is missing and has special rules (load_strategy full). |
+| `runbooks/onboard-api-source.md:46-59`: place contract and config, then run generator and validator by hand | Incomplete vs scripts: the supported path is bootstrap -> setup -> `onboard_api_sources.sh` (copies, validates, regenerates), section 4.1. The runbook's generator example has no `--config_file` argument, which the real CLI uses (section 10, "Validator is invoked with `--config_file` only"). |
+| `reference/api-ingestion.md:51,54`, `capabilities.yaml:174`: "telemetry is written in a `finally`, always" | Matches code (main.py:144-149). |
+| `reference/api-ingestion.md:41-45`, `capabilities.yaml:172-173`: rerun replays the same window; different end advances from previous high watermark | Plausible for the design but handover R3/R4 report current deviations (cursor does not advance on `NO_NEW_DATA`; rerun can regress it) (HANDOVER.md:159-160). Not re-verified in `watermark.py:120+`: UNVERIFIED. |
+| `reference/api-ingestion.md:33`: "Airflow pool fixed; slots from `concurrency`" | Consistent: pools are Terraform modules named `<source>-pool` with `slot_count` from the module (`res/cloud_composer.tf:276-284`); exact link to `concurrency` not traced. |
+| `reference/api-ingestion.md:26-27`: runtime SA in ingestion project, loader SA in transformation project | Matches (`res/modules/api_source/main.tf:56`, 78-79). |
+| `runbooks/onboard-api-source.md:27-29`: add to `api_data_sources` in `dev/main.tf` | Correct but incomplete: prod needs `prd/main.tf` too (section 4.1), and `scripts/validate_name.py` / `check_source_onboarding.py` were not located in `res` or read here (UNVERIFIED; generated copies exist under `lic-cursor-rules/generated/*/scripts/check_source_onboarding.py`). |
+| `reference/api-ingestion.md:57-60`: "exclude framework metadata from contract fields" | **Contradicted by generator:** `setup_api_ingestion_sources.py:53-79` defines `INGESTION_METADATA_FIELDS` for contracts. Whether `_build_contract` (293-340) always injects them was not read: UNVERIFIED, so do not strip them from generated contracts without checking. |
+| `registries/capabilities.yaml:165`: affected repos incl. `lic-data-ingestion` | Not checked. |
+| `reference/api-ingestion.md:18`: contracts live in `lic-data-contracts/api_data_contracts/` | Correct (Glob). |
+
+Note also: `generated/*` under `lic-cursor-rules` are copies of `domains/`; only `domains/` was grepped.
 
 ## 12. Open questions (UNVERIFIED)
+
+- `terraform/cloudbuild.tf` in api-ing: what triggers the image build on `release/*` and `main`? (CI mapping above only shows IaC pipelines.)
+- Does `release/1.2` of `api-ing` hold the `next_link` runtime (sharepoint handover says yes, `e40de0f`) and Semarchy code (working tree `feature/semarchy-ingestion` has it)? Which of FG1-FG8, R1-R5 are fixed on the branches now?
+- Do the 8 uncommitted files in api-ing and 3 in res change anything cited here? Not inspectable without git.
+- Which file validates `bronze_table_config`?
+- Do `bootstrap_api_manifest.py` auth, pagination and format branches need edits for a new type (4.3-4.5)?
+- `scripts/validate_name.py` and `check_source_onboarding.py`: where do they live in the real repos?
 
 - Whether `release/1.2` of `api-ing` (local 25c175b, `origin/release/1.2` aba9a2e, per `.git/refs`) contains the Semarchy and sharepoint next_link code the working tree has.
 - Whether Composer picks DAGs from `orch` release/1.2 or main (deploy path section TODO).

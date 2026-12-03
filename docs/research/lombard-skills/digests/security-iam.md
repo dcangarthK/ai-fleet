@@ -119,15 +119,101 @@ Masked vs fine-grained reader: the data grant (dataViewer) only gives table acce
 5. **Grant a human group read on a dataset**: add a consumer entry with `service_account_email = "group:<g>@lombardins.com"`, `role = "roles/bigquery.dataViewer"`, `datasets_with_table_role = [<dataset>]`, `grant_project_job_user = true` (example `gra_business_reporting`, `dev/...:268-275`). Do NOT use the module `iam` map for the dataset (authoritative, would remove others; `R/data_warehouse_resources.tf:163-164`). For humans at project level, PF YAML `iam_by_principals` is the place (`PF/data/projects/dev/*.yaml`, section 2); not re-verified here.
 
 ## 5. Config keys/contracts
-## 6. Environments, branches and deploy path
 
-Partial (stopped at time cap). README says developers never run Terraform locally; init/plan/apply run in Cloud Build after merge to `main` (`CI/README.md:19,49`). Pipelines are `lic-cicd-module-iac-pipeline` module blocks, each with a `service_account` and `branch` (`CI/main.tf:34-48`, `:94-108`). Bootstrap SA `lic-prd-bootstrap-0` runs the management, project-factory (repo name `lic-project-factory`), bootstrap pipelines (`CI/main.tf:19,47,194`). `lic-dev-resman-pf-0` is the dev data-platform deploy SA (`R/dev/main.tf:25,274`); `lic-prd-resman-dppf-0` the prd one (`PF/prd.tf:51`). The CI/ pipeline blocks for `lic-data-platform-resources` and PF were NOT located before the stop: UNVERIFIED which pipeline applies them.
+| Key | Where consumed / validated |
+| --- | --- |
+| `external_bq_consumers.<key>.{service_account_email, role, tables_by_dataset, cross_project_grants, datasets_with_table_role, dataset_grants, grant_project_job_user, policy_tag_*_reader_tags}` | expansion `R/dev/external_bigquery_consumers.tf:393-424`; IAM `R/bigquery_table_consumer_iam.tf:19-97`; variable type `R/dev/variables.tf:223-224` (prd `R/prd/variables.tf:221-222`) |
+| `data_catalog_tags.<tag>.{description, iam, masking_type, masking_routine, default_consumer_access}` | declared `R/variables.tf:482-502`; `default_consumer_access` validated `:592-594`; derived lists `R/data_governance_resources.tf:59-69,104` |
+| data-share `policy_tag_fine_grained_reader_tags` | validated against `data_catalog_tags` and `fine_grained`: `R/variables.tf:343-363` |
+| `db_data_sources`, `api_data_sources` | `R/dev/main.tf:248-268` |
+| `network_config` (null = no shared VPC) | `R/main.tf:137` |
+
+## 6. Environments, branches and deploy path (who may apply Terraform)
+
+- Nobody applies locally: pipelines own state, "Never `terraform apply` from a workstation" (`CR/domains/data-platform/reference/repository-and-branching.md:86`; `CI/README.md:19,49`). Apply runs in Cloud Build after merge to `main`.
+- Pipelines are `lic-cicd-module-iac-pipeline` v4.0.3 blocks in `CI/main.tf`, SA paths in project `lic-prd-iac-core-0`.
+
+| Pipeline | Repo, path | Cloud Build SA | Cite |
+| --- | --- | --- | --- |
+| `lic-dp-pf-pipeline` | `lic-data-platform-project-factory`, `main` (one pipeline deploys dev and prod YAML) | `lic-prd-bootstrap-0@lic-prd-iac-core-0` | `CI/main.tf:1128-1137` |
+| `lic-dp-resources-dev-pipeline` | `lic-data-platform-resources`, `iac_code_path = dev/`, `main` | `lic-prd-bootstrap-0@lic-prd-iac-core-0` | `CI/main.tf:1154-1173` |
+| `lic-dp-resources-prod-pipeline` | same repo, `iac_code_path = prd/`, `main` | `lic-prd-bootstrap-0@lic-prd-iac-core-0` | `CI/main.tf:1186-1206` |
+| org project factory | `lic-project-factory` | `lic-prd-bootstrap-0` | `CI/main.tf:45-47` |
+| other resman pipelines | various | `lic-dev-resman-pf-0`, `lic-prd-resman-0`, `lic-prd-resman-net-0`, `lic-prd-resman-sec-0` | `CI/main.tf:107,135,163,224` |
+
+- Both resources pipelines fire on every merge to `main`: "There is no branch that reaches dev alone" (`CR/.../repository-and-branching.md:62-64`). Stage by directory: edit `dev/` only, merge, verify, then `prd/` in a second PR (`:66-70`).
+- Inside the roots a different principal is named: `R/dev/main.tf:25,274` uses `lic-dev-resman-pf-0`; `PF/prd.tf:51` `lic-prd-resman-dppf-0`. How the pipeline SA (`bootstrap-0`) relates to these (impersonation?) is UNVERIFIED.
+- **Roles held by these SAs: UNVERIFIED** (granted in org/bootstrap stages not read; `CI/secrets.tf`, `provider.tf`, `variables.tf` mention `roles/` but I did not read them).
+- PF is non-authoritative (`PF/dev.tf:23`) and R/ owns per-source IAM "deliberately, so project factory cannot overwrite it" (`CR/.../repository-and-branching.md:43-44`).
+
 ## 7. IAM, service accounts, secrets (locations only)
-## 8. Invariants and traps
-## 9. Tests and local validation
-## 10. In-flight work and doc/code contradictions
-## 11. Stale or wrong claims in lic-cursor-rules
-## 12. Open questions (UNVERIFIED)
 
-Sections 4, 5, 7, 8, 9, 10, 11 are NOT written; run stopped at cap. Still to do: `CI/main.tf` data-platform pipeline blocks; `R/data_share_resources.tf:591` (`google_bigquery_dataset_access`) and `R/modules/data_share_destination`; `R/prd/external_bigquery_consumers.tf`; `R/README.md`, `RESOURCE_REFERENCE.md`; `CR/domains/data-platform` IAM claims; `lic-modules` `bigquery-dataset` `iam` (authoritative?) source, not on disk.
-Leads found: key `"finance_si_data_studio_read "` has a trailing space (`R/dev/external_bigquery_consumers.tf:327`), so renaming it recreates bindings; `PF/data/projects/dev/dev-dmt-dp-dwh.yaml:211` references a prd dbt SA; `R/data_warehouse_resources.tf:163-164` warns against a parallel `dataset_iam_member` beside the authoritative `iam` map; `R/data_governance_resources.tf:83-84` says the per-tag binding replaces the whole member list; INT64 salt secret ignores `secret_data` changes (`:359-361`).
+### 7a. Secret lifecycle
+
+| Secret | Container created by | Value set by | Readers | Cite |
+| --- | --- | --- | --- | --- |
+| `<source>-sql-server-credentials` (JDBC) | `module secret_manager` (lic-modules `secret-manager` v34.1.0), ingestion project | Out of band: module call passes only name and locations, no value or version | Dataproc SA `secretAccessor` via module `iam` (authoritative for that role on that secret) | `R/modules/raw_source/main.tf:84-97` |
+| `<source>-api-credentials` (API) | same module, ingestion project | Out of band (CR: `gcloud secrets versions add`, one JSON object, `versions/latest`: `CR/.../identity-iam-and-secrets.md:54-60`) | `<source>-cr-sa` and the Composer worker SA, uniformly for all sources | `R/modules/api_source/main.tf:92-127` (comment `:101-112`) |
+| data-share destination `credentials` | `google_secret_manager_secret`, user-managed replica, data-share project | Out of band; `ignore_changes` at `:244`, README `:36` | runtime SA `secretAccessor` (additive) | `R/modules/data_share_destination/main.tf:132-156` |
+| INT64 masking salt | Terraform, governance project | Terraform sets first `secret_data`, then `ignore_changes` | Terraform SA `secretAccessor` | `R/data_governance_resources.tf:359-364` |
+
+Consequence: a new source's secret exists but is empty until someone adds a version; rotation = new version, no Terraform change. `PF/custom_roles.tf` defines `DPSecretManagerCustomRole` (no payload read); who holds it is UNVERIFIED.
+
+### 7b. Service account classes
+- PF automation SAs (`rw ro fi gra dbt ifr lksf`): `PF/data/projects/dev/dev-dmt-dp-dil.yaml:354-370`; emails `PF/gcs-outputs.tf:85-99`.
+- PF short-named SAs (`cloud-composer`, `trans-dataflow`, `dwh-dbt-sa`): `PF/db_ingestion_sa.tf:17-53`; roles `PF/db_ingestion_sa_iam.tf:12-41` (second hard-coded map).
+- Per-source SAs, roles and Composer actAs/tokenCreator: table 3a. JDBC Dataproc SA gets `compute.securityAdmin` (`R/source_infrastructure.tf:96`).
+- Data-share runtime SA per destination: `R/modules/data_share_destination/main.tf:10-120`.
+
+### 7c. jobUser / dataViewer placement rules (from code)
+- `roles/bigquery.jobUser` is a **project-level** grant on the **data warehouse project**: consumers only when `grant_project_job_user = true` (`R/bigquery_table_consumer_iam.tf:92-97`); source SAs (`R/source_infrastructure.tf:138,146,218,246`); Composer (`R/data_warehouse_resources.tf:28`). dataViewer without jobUser can read but not run queries (role semantics, not tested).
+- Consumer `dataViewer` is at **table** or **dataset** level, never project level (`R/bigquery_table_consumer_iam.tf:75-90`). Table-level grants do not make the dataset browsable: add `metadataViewer` at dataset level (`R/dev/external_bigquery_consumers.tf:352-357`).
+- `dataEditor` for source SAs: project level on DWH for the API CF SA (`R/source_infrastructure.tf:130,239`); on dataset via the authoritative `iam` map (`R/data_warehouse_resources.tf:163-165`).
+- Cross-project consumer grants use a `project` field; jobUser stays on DWH (`R/bigquery_table_consumer_iam.tf:16,39,58,94`).
+
+### 7d. Network
+- Shared VPC when `var.network_config != null` (`R/main.tf:137`): `roles/compute.networkUser`, `roles/composer.sharedVpcAgent` (`R/main.tf:19-35,167`); Composer depends on them (`R/cloud_composer.tf:220`). Else per-project `net-vpc`, `net-vpc-firewall` and a router (lic-modules v34.1.0) (`R/ingestion_resources.tf:52-96`; NAT purpose of the router UNVERIFIED).
+- Subnets pass to Composer as env vars (`R/cloud_composer.tf:51-56,113-114,203-204`).
+- Private IP, firewall to on-prem sources, VPN/Interconnect, VPC Service Controls: **UNVERIFIED, not found.** Grep for `internal_ip_only|private_ip|vpn|perimeter` in R/ `*.tf,*.md` hit only a "VPN connection (if required)" comment (`R/scripts/README.md:672`). Network pipeline `lic-prd-resman-net-0` (`CI/main.tf:163`) targets a repo not read.
+
+## 8. Invariants and traps
+
+1. Consumer keys are `for_each` keys; never rename or reorder (4a). Trailing-space key at `R/dev/external_bigquery_consumers.tf:327`.
+2. Consumer grants stay `*_iam_member`. Never swap type to `google_bigquery_dataset_access` (3b); that type is only for authorized MVs and share publication (`R/data_warehouse_resources.tf:142`, `R/data_share_resources.tf:591`).
+3. Never add a `*_iam_member` for a role a module `iam` map owns on the same resource (`R/data_warehouse_resources.tf:163-164`); an `iam` entry removes members added elsewhere.
+4. Policy tag member list is replaced, not appended: console additions vanish (`R/data_governance_resources.tf:83-84`).
+5. Per-source IAM lives in R/, never PF (`CR/.../repository-and-branching.md:43-44`).
+6. Merge to `main` applies dev and prd together (section 6).
+7. PF has two hard-coded SA maps that "must match YAML iam:" (`PF/db_ingestion_sa_iam.tf:12`); `PF/data/projects/dev/dev-dmt-dp-dwh.yaml:211` references a **prd** dbt SA from dev (intent UNVERIFIED).
+8. Credential values never in Terraform; only the INT64 salt (7a).
+9. jobUser is a set of members: two consumer keys with the same member share one binding (`R/bigquery_table_consumer_iam.tf:68-72`).
+10. R/ checkout is IN FLIGHT: verify against `main` before copying line numbers.
+
+## 9. Tests and local validation
+`R/modules/data_share_destination/tests/data_share_destination.tftest.hcl:195` asserts the secret IAM binding. `variables.tf` validations enforce tag names and `default_consumer_access` (`R/variables.tf:343-363,592`). No test of the consumer map found; other tests UNVERIFIED (not searched).
+
+## 10. In-flight work and doc/code contradictions
+- R/ is on `feature/semarchy-data-load-tests` with 3 dirty files: every R/ cite is IN FLIGHT. The `ext_semarchy` consumer (`dev/external_bigquery_consumers.tf:276-283`) may be part of it (UNVERIFIED).
+- CR says `cr-sa` has `secretAccessor` on its own secret (`CR/.../identity-iam-and-secrets.md:22`); code also grants the Composer SA (`R/modules/api_source/main.tf:98-127`). Trust code.
+- `PF/db_ingestion_sa_iam.tf` comment says roles come from YAML; they come from a hard-coded map (section 3, step 3).
+- Both resources pipelines use the same SA `lic-prd-bootstrap-0` (`CI/main.tf:1162,1195`); R/ comments name `resman-pf-0`: relationship UNVERIFIED.
+
+## 11. Stale or wrong claims in lic-cursor-rules (branch `feature/lic-engineering-context`, 2026-09-03)
+
+| CR claim | Status |
+| --- | --- |
+| `cr-sa`: secretAccessor on its own secret (`identity-iam-and-secrets.md:22`) | Incomplete: Composer SA too (`R/modules/api_source/main.tf:98-127`) |
+| Dataproc SA roles incl. `compute.securityAdmin` (`:21`) | Matches `R/source_infrastructure.tf:96` |
+| Per-source IAM only in resources repo (`repository-and-branching.md:43`) | Matches `R/source_infrastructure.tf:59` |
+| Pipelines on `main`, dev/prd by `iac_code_path` (`:54,62-64`) | Matches `CI/main.tf:1163,1173,1196,1206` |
+| Secrets read `versions/latest` (`identity-iam-and-secrets.md:54`) | UNVERIFIED (driver code not read) |
+| Tags drive masking, `SHA256`/`DEFAULT_MASKING_VALUE` (`governance-and-classification.md:15,29`) | Consistent with `R/variables.tf:487-490`; omits `masking_routine` |
+
+## 12. Open questions (UNVERIFIED)
+1. Roles of `lic-prd-bootstrap-0`, `lic-dev-resman-pf-0`, `lic-prd-resman-dppf-0`; how the pipeline SA reaches the deploy SA.
+2. Does `main` of R/ match this checkout for consumers and `silver_mdm`; was the t-9120b283 change reverted?
+3. `lic-modules` `bigquery-dataset` / `secret-manager` `iam` semantics (assumed authoritative per role; source not on disk).
+4. Network: private IP, firewall to on-prem, VPN, VPC-SC (7d).
+5. `R/prd/external_bigquery_consumers.tf` active consumers (only header and `:125-166` seen); trailing-space key in prd.
+6. Who holds `DPSecretManagerCustomRole`.
+7. Not read: `R/README.md`, `RESOURCE_REFERENCE.md`, `INT64_CUSTOM_MASKING.md`, `CI/secrets.tf`.

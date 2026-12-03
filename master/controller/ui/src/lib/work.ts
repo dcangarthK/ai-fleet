@@ -1,11 +1,12 @@
 // Work page logic (docs/SPEC-ui-revamp.md sections 3, 4, 6a). Pure functions, so they're testable.
 // The list comes from GET /api/work (lineage.ts WorkItem); the detail from GET /api/work/{root} (WorkDetail below).
 import type { WorkItem } from "./lineage";
+import { BAD, LIVE, RUNNING } from "./states";
 
 // ---------- API shapes (master/controller/ui_api.py) ----------
 
 export interface Tokens { turns: number; input: number; cache_read: number; cache_write: number; output: number }
-export interface GateSummary { passed: boolean | null | undefined; tail: string }
+export interface GateSummary { passed: boolean | null | undefined; tail: string; state?: "not_run" }
 export interface PlannedStage { stage: string; agent: string; model?: string; profile?: string }
 
 export interface DetailAttempt {
@@ -72,9 +73,9 @@ export const stageLabel = (s: string): string => STAGE_LABEL[s] ?? (s.charAt(0).
 
 const rankOf = (s: string): number => { const i = (STAGE_ORDER as readonly string[]).indexOf(s); return i < 0 ? UNKNOWN_RANK : i; };
 
-const ACTIVE_STATES = new Set(["queued", "awaiting_approval", "starting", "working", "blocked"]);
-const BAD_STATES = new Set(["failed", "interrupted", "cancelled"]);
-const RUNNING_STATES = new Set(["queued", "starting", "working"]);
+const ACTIVE_STATES = LIVE;
+const BAD_STATES = BAD;
+const RUNNING_STATES = RUNNING;
 
 export type StageStatus = "done" | "now" | "bad" | "plan";
 
@@ -113,8 +114,17 @@ const stateWord = (s: string): string => s.replace(/_/g, " ");
 
 /** Gate evidence across attempts: rounds run, failures, and the latest result. */
 export function gateRounds(attempts: DetailAttempt[]): { rounds: number; failed: number; last: DetailAttempt | null; max: number } {
-  const gated = attempts.filter((a) => a.gate);
+  const gated = attempts.filter((a) => a.gate); // the server sends null for no_gate and skipped
   return { rounds: gated.length, failed: gated.filter((a) => a.gate?.passed === false).length, last: gated[gated.length - 1] ?? null, max: MAX_GATE_ROUNDS };
+}
+
+/** The gate line for a work item: "No gate" when no attempt has a real result, "Gate did not run" in the bad tone. */
+export function gateText(g: ReturnType<typeof gateRounds>): { text: string; tone: "ok" | "bad" | "quiet" } {
+  if (g.rounds === 0 || !g.last?.gate) return { text: "No gate", tone: "quiet" };
+  if (g.last.gate.state === "not_run") return { text: "Gate did not run", tone: "bad" };
+  if (g.last.gate.passed === true) return { text: "Gate passed", tone: "ok" };
+  if (g.last.gate.passed === false) return { text: "Gate failed", tone: "bad" };
+  return { text: "Gate running", tone: "quiet" };
 }
 
 /**
@@ -133,6 +143,8 @@ export function deriveChain(detail: Pick<WorkDetail, "attempts" | "chain">): Cha
   const gate = gateRounds(detail.attempts);
   const names = new Set<string>([...groups.keys(), ...plan.keys()]);
   if (gate.rounds > 0) names.add("gate");
+  // A planned gate that never ran on finished work is noise, not "planned".
+  if (gate.rounds === 0 && !groups.has("gate") && !detail.attempts.some((a) => ACTIVE_STATES.has(a.state))) names.delete("gate");
   const first = new Map([...names].map((n, i) => [n, i]));
 
   const stages: ChainStage[] = [...names].map((name): ChainStage => {
@@ -158,8 +170,9 @@ function gateStage(g: ReturnType<typeof gateRounds>, attempts: DetailAttempt[]):
   const last = g.last as DetailAttempt;
   const passed = last.gate?.passed;
   const active = ACTIVE_STATES.has(last.state);
+  const notRun = last.gate?.state === "not_run";
   const status: StageStatus = passed === true ? "done" : passed === false ? "bad" : active ? "plan" : "now";
-  const detail = passed === false ? `failed, ${g.failed} of ${g.max}` : passed === true ? `passed, round ${g.rounds}` : active ? "waiting for build" : "running";
+  const detail = notRun ? "did not run" : passed === false ? `failed, ${g.failed} of ${g.max}` : passed === true ? `passed, round ${g.rounds}` : active ? "waiting for build" : "running";
   return { name: "gate", label: "Gate", status, model: "fleet-gate", account: last.node, node: last.node, attempts: g.rounds, detail,
     taskIds: attempts.filter((a) => a.gate).map((a) => a.id), taskId: last.id, planned: false, verdict: null };
 }

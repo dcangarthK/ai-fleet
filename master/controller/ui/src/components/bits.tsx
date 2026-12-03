@@ -1,11 +1,13 @@
 import type { ReactNode } from "react";
 import type { FleetNode, TaskState } from "../lib/api";
-import { nodeSignal, SIGNAL_LABEL, STATE } from "../lib/format";
+import { nodeSignal, SIGNAL_LABEL, STATE, stateLabelOf } from "../lib/format";
 import { pillText, toneClass, type Display } from "../lib/lineage";
 
-export function StateLabel({ state }: { state: TaskState }) {
+/** The task's state as a pill. Pass `display` (the server's label) so review and capped read as the server says. */
+export function StateLabel({ state, display }: { state: TaskState; display?: Display }) {
   const s = STATE[state] ?? { tone: "quiet", label: state };
-  return <span className={`state tone-${s.tone}`}>{s.label}</span>;
+  const label = stateLabelOf({ state, display });
+  return <span className={`state tone-${s.tone}`}>{label}</span>;
 }
 
 /** The honest status of a task or work item, as the controller computed it. */

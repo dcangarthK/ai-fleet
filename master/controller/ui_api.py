@@ -57,11 +57,17 @@ def _token_totals(task_id: str) -> dict | None:
 def _gate_summary(gate_result) -> dict | None:
     if not isinstance(gate_result, dict):
         return None
-    passed = gate_result.get("passed", gate_result.get("ok"))
-    if passed is None and gate_result.get("state") in ("passed", "failed"):  # the runner's own shape
-        passed = gate_result["state"] == "passed"
+    state = gate_result.get("state")
+    if state in ("no_gate", "skipped"):  # no real gate result: the work item reads "No gate" (dashboard spec D1)
+        return None
     tail = gate_result.get("output") or gate_result.get("tail") or gate_result.get("output_tail") or ""
-    return {"passed": passed, "tail": redact(str(tail), strict=True)[-500:]}
+    tail = redact(str(tail), strict=True)[-500:]
+    if state == "not_run":  # a named gate that reported nothing
+        return {"passed": False, "state": "not_run", "tail": tail}
+    passed = gate_result.get("passed", gate_result.get("ok"))
+    if passed is None and state in ("passed", "failed"):  # the runner's own shape
+        passed = state == "passed"
+    return {"passed": passed, "tail": tail}
 
 
 def _attempt(t: dict) -> dict:

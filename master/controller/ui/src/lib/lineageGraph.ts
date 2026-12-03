@@ -3,6 +3,7 @@
  * agent heartbeats, intelligence (bottleneck, anomalies) and the deterministic narrative. Pure functions only, so
  * every rule is unit-tested; the SVG lives in components/lineage/.
  */
+import { FAILURE } from "./states";
 
 export interface LTokens { turns: number; input: number; cache_read: number; cache_write: number; output: number }
 export interface LGate { passed: boolean | null; tail: string }
@@ -33,7 +34,7 @@ export interface LNode {
   tokens: LTokens | null;
 }
 /** States in which an attempt has stopped, so its gate result is final. */
-export const FINISHED_STATES: ReadonlySet<string> = new Set(["done", "review", "failed"]);
+export const FINISHED_STATES: ReadonlySet<string> = new Set(["done", "review", ...FAILURE].filter((s) => s !== "interrupted"));
 
 /** Gate line for the detail panel: only finished attempts show a gate state; everything else (running, queued, cancelled) is "—". */
 export function gateLabel(n: Pick<LNode, "state" | "gate">): string {
@@ -100,7 +101,7 @@ export const KIND_GLYPH: Record<string, string> = {
 };
 export const kindGlyph = (kind: string | null): string => (kind ? KIND_GLYPH[kind] ?? kind.slice(0, 1).toUpperCase() : "·");
 
-const TERMINAL = new Set(["done", "failed", "interrupted", "cancelled"]);
+const TERMINAL = new Set(["done", "cancelled", ...FAILURE]);
 export const isTerminal = (state: string): boolean => TERMINAL.has(state);
 
 // ---------------------------------------------------------------------------------------------------- spans
@@ -630,7 +631,7 @@ export function rootsOf(nodes: LNode[], now: number): RootSummary[] {
     return {
       root, title: rootNode.title ?? root, first: Math.min(...ns.map((n) => n.created_at)),
       last: Math.max(...ns.map((n) => spanOf(n, now).end)), count: ns.length,
-      active: ns.some((n) => n.ended_at === null), failed: ns.some((n) => n.state === "failed" || n.state === "interrupted"),
+      active: ns.some((n) => n.ended_at === null), failed: ns.some((n) => FAILURE.has(n.state)),
     };
   }).sort((a, b) => b.last - a.last);
 }

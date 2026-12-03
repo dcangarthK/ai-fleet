@@ -50,7 +50,7 @@ export function TaskSheet({ id, onClose }: { id: string; onClose: () => void }) 
             <h2 id="sheet-title">{task?.title ?? "Loading task…"}</h2>
             {task && (
               <div className="row small quiet mt-1">
-                <StateLabel state={task.state} />
+                <StateLabel state={task.state} display={task.display} />
                 {task.display && <StatusPill display={task.display} />}
                 <span>{task.agent}{task.model ? ` (${task.model})` : ""} on {nodeName(nodes, task.node_id)}</span>
                 <span>{task.mode}</span>

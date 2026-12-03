@@ -28,8 +28,11 @@ def _profile_for(status: dict, rules: dict, model: str, kind: str) -> str | None
     if budget.model_guard("claude", model, kind, None, rules) or not budget.kind_allowed(entry, kind):
         return None
     row = next((item for item in status.get("models", []) if item.get("key") == key), {})
-    up = [a["account"] for a in row.get("accounts") or [] if a.get("state") == "ok" and a.get("account") in listed]
-    return up[0].rsplit("/", 1)[-1] if up else None
+    up = {a["account"] for a in row.get("accounts") or [] if a.get("state") == "ok" and a.get("account") in listed}
+    import task_nodes  # lazy: tasks imports this module
+    # The account key uses the owner's label when there is one, so take the profile id from the slot itself.
+    slot = next((s for s in task_nodes.placement("claude", None) if s["account"] in up), None)
+    return slot["profile"] if slot else None
 
 
 def _excluded_by_builder(rules: dict, builder: dict, agent: str, model: str) -> bool:

@@ -98,6 +98,16 @@ def context(c, kind: str, parent_id: str | None = None) -> dict:
         for key in intel.CANDIDATES:
             if intel.split_key(key)[0] == agent:
                 headroom[key] = dict(entry)
+    try:
+        status = {m["key"]: m for m in budget.status().get("models", [])}
+    except Exception:  # noqa: BLE001 - advisory, as above; admission still enforces the allowlist
+        status = {}
+    for key in intel.CANDIDATES:
+        agent, model = intel.split_key(key)
+        if key in headroom and agent in ("claude", "codex"):
+            ok = budget.accounts_ok(rules, agent, model, status)
+            if ok is not None:
+                headroom[key]["accounts_ok"] = ok
     return {"rules": rules, "allowed": admission_allowed(rules), "stats": stats, "headroom": headroom, "load": load,
             "exclude": exclusion(c, kind, parent_id), "history": intel.history(c, now - 30 * 86400)}
 

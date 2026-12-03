@@ -53,8 +53,12 @@ class ReviewerFableTests(unittest.TestCase):
         with store.db() as c:
             c.execute("DELETE FROM tasks WHERE id=?", (task_id,))
 
+    SLOTS = [{"account": FLEET, "profile": "fleet", "agent": "claude"},
+             {"account": SPARE, "profile": "spare", "agent": "claude"}]
+
     def propose(self, task_id, rules, stat):
         with mock.patch.object(budget, "current_rules", return_value=rules), \
+                mock.patch("task_nodes.placement", return_value=self.SLOTS), \
                 mock.patch.object(reviewer.budget, "status", return_value=stat):
             return reviewer.propose(task_id)
 
@@ -62,6 +66,15 @@ class ReviewerFableTests(unittest.TestCase):
         self.make("t-rv-a", "review", "claude-sonnet-5-5")
         choice = self.propose("t-rv-a", rules_with(), full_status())
         self.assertEqual((choice["agent"], choice["model"], choice["profile"]), ("claude", "claude-fable-5-2", "fleet"))
+
+    def test_profile_comes_from_the_slot_not_the_account_label(self):  # Codex MED 1
+        self.make("t-rv-g", "review", "claude-sonnet-5-5")
+        slots = [{"account": "claude/owner-max", "profile": "main", "agent": "claude"},
+                 {"account": SPARE, "profile": "spare", "agent": "claude"}]
+        with mock.patch.object(self, "SLOTS", slots):
+            choice = self.propose("t-rv-g", rules_with(["claude/owner-max"]),
+                                  full_status(fable={"claude/owner-max": "ok", SPARE: "ok"}))
+        self.assertEqual((choice["model"], choice["profile"]), ("claude-fable-5-2", "main"))
 
     def test_fable_is_skipped_when_only_spare_is_up(self):
         self.make("t-rv-b", "review", "claude-sonnet-5-5")

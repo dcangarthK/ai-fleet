@@ -259,6 +259,36 @@ class ModelGuardTests(unittest.TestCase):
             refused(self, "final_review", OPUS, "high")
 
 
+class IntelContextTests(unittest.TestCase):  # Codex MED 2: /api/intel/* rank with the allowlist's state
+    @classmethod
+    def setUpClass(cls):
+        store.init_db()
+
+    def headroom(self, fable_accounts):
+        import intel_routes
+        status = {"models": [{"key": "claude:claude-fable-*", "accounts": fable_accounts}]}
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules()), \
+                mock.patch.object(budget, "status", return_value=status), \
+                mock.patch.object(intel_routes, "account_view", return_value={}), \
+                store.db() as c:
+            return intel_routes.context(c, "review")["headroom"]
+
+    def test_fable_accounts_ok_false_when_every_allowed_account_is_limited_or_absent(self):
+        for rows in ([], [{"account": FLEET, "state": "limited"}]):
+            self.assertIs(self.headroom(rows)["claude:claude-fable-5-2"]["accounts_ok"], False)
+
+    def test_fable_accounts_ok_true_when_the_allowed_account_is_up(self):
+        self.assertIs(self.headroom([{"account": FLEET, "state": "ok"}])["claude:claude-fable-5-2"]["accounts_ok"], True)
+
+    def test_models_without_an_allowlist_get_no_accounts_ok(self):
+        self.assertNotIn("accounts_ok", self.headroom([])["claude:claude-sonnet-5-5"])
+
+    def test_estimate_template_rank_skips_fable_when_its_account_is_limited(self):
+        head = self.headroom([])
+        cands = intel.rank("review", rules=fable_rules(), stats={}, headroom=head, load={})
+        self.assertFalse([c for c in cands if "fable" in c["key"] and c["eligible"]])
+
+
 class ModelGuardHttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

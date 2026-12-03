@@ -1390,6 +1390,16 @@ def account_allowed(entry: dict, account: str | None) -> bool:
     return account is None or not accounts or account in accounts
 
 
+def accounts_ok(rules: dict, agent: str, model: str | None, status_by_key: dict) -> bool | None:
+    """For a model whose rule lists `accounts`: whether any listed account is up (status() lists only those
+    accounts, so none present means absent). None when the rule has no allowlist. One helper for every
+    ranking view (task_admission._intel_view, intel_routes.context) so they can't drift."""
+    key = match_key(rules, agent, model)
+    if not (rules["models"].get(key) or {}).get("accounts"):
+        return None
+    return any(r.get("state") == "ok" for r in (status_by_key.get(key) or {}).get("accounts") or [])
+
+
 def _fable_entry(rules: dict, text: str) -> dict:
     """The rules entry a Fable identity (a model, a rules key or a `claude:<model>` key) is governed by."""
     models = rules.get("models") or {}

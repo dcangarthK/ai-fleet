@@ -181,9 +181,9 @@ def _intel_view(rules: dict) -> tuple[dict, dict]:
         rkey = budget.match_key(rules, agent, model or None)
         m = status.get(rkey) or {}
         headroom[key] = {"limited_until": m.get("limited_until"), "used_percent": used.get(agent), "routed": True}
-        if (rules["models"].get(rkey) or {}).get("accounts"):
-            # status() lists only the rule's allowed accounts: none up and running means no usable slot
-            headroom[key]["accounts_ok"] = any(r.get("state") == "ok" for r in m.get("accounts") or [])
+        ok = budget.accounts_ok(rules, agent, model or None, status)
+        if ok is not None:  # status() lists only the rule's allowed accounts: none up means no usable slot
+            headroom[key]["accounts_ok"] = ok
         load[key] = budget.running_count(rkey) if rkey else 0
     return headroom, load
 

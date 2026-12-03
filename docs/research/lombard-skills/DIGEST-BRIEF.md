@@ -31,3 +31,19 @@ REQUIRED SECTIONS
 0 Provenance and limits; 1 What it is and where it sits; 2 Repo/file layout (table); 3 How it works end to end (step by step, cited); 4 How to make the common changes (the real files to edit, with one real cited example each); 5 Config keys/contracts (table with the line that validates or consumes each); 6 Environments, branches and deploy path (what triggers what); 7 IAM, service accounts, secrets (locations only); 8 Invariants and traps (things that break if an agent guesses; each cited); 9 Tests and local validation available; 10 In-flight work and doc/code contradictions; 11 Stale or wrong claims in lic-cursor-rules for this area (grep /Users/duncansynthesis.co.za/lombard/lic-cursor-rules/domains for the topic); 12 Open questions (UNVERIFIED list).
 
 The topic, the sources to start from and the output file name are in your task prompt.
+
+## Context budget (added round 3, binding)
+
+A session is stopped at 150,000 context tokens. Earlier sessions hit that after about 17 turns and left the
+digest half written. To finish inside the budget:
+
+- The digest file already exists with earlier findings. Read it first, once. Do not re-derive what it holds.
+- Find with Grep (`output_mode: content`, `-n`, a narrow pattern, `head_limit` 40) before you Read.
+- Read with `offset` and `limit`: at most 150 lines per call. Never read a whole file over 200 lines.
+- Never read lockfiles, generated DAGs in bulk, data files, `.env`, credentials, or Postman environments.
+- Write to the digest after every two or three sources, and commit after every section. Work that is not
+  committed is lost when the session is stopped.
+- Fill the sections in this order: 3 (end to end), 4 (common changes, exact files), 8 (invariants and traps),
+  7 (IAM), 6 (environments and deploy), 5 (config keys), 2 (layout), 9 (tests), 10, 11, 12.
+- A section you cannot source says "UNVERIFIED: not read" with the file to read. Do not leave "(pending)".
+- When the listed sources are covered and no section says "(pending)", stop. Do not polish.

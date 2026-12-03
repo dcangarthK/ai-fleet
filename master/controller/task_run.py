@@ -30,6 +30,51 @@ def _default_model_of(task: dict) -> str | None:
     return budget.default_model(task["agent"], task.get("kind"))
 
 
+# D3a: a busy runner (429 at start) is a wait, held in memory. Task id -> {"since", "retry_at"}; nothing in the
+# database changes (not_before / budget_wait stay NULL, so try_start, capacity.restart_requeued and
+# capacity._waiting never see it). After a restart the map is empty and the task tries again at once.
+BUSY_RETRY_S = 15
+BUSY_GIVE_UP_S = 3600
+BUSY_TEXT = "runner busy, retrying"
+_busy: dict[str, dict] = {}
+
+
+def _refuse_start(task: dict, error: str) -> None:
+    """Fail a task whose start was refused, and record why. transition() derives failure_reason from the text, so
+    the reason is written after it."""
+    if task_state.transition(task, {"starting"}, "failed", error=error):
+        task_state.update(task["id"], failure_reason="start_refused")
+
+
+async def _retry_queued(task_id: str) -> None:
+    try:
+        async with task_state._locks[task_id]:
+            task = task_state.get_task(task_id)
+            if task["state"] == "queued":
+                await try_start(task)
+    except Exception as exc:  # a wake-up must never raise into the loop; recover() and the next event retry
+        print(f"busy retry of {task_id} failed: {exc!r}")
+
+
+def _schedule_retry(task_id: str, delay: float) -> None:
+    """One wake-up for the busy task: nothing else polls queued tasks, so without it the task waits for an event."""
+    loop = asyncio.get_running_loop()
+    loop.call_later(delay, lambda: loop.create_task(_retry_queued(task_id)))
+
+
+def _runner_busy(task: dict) -> None:
+    """The runner answered 429 (caller holds the task lock; the task is 'starting')."""
+    now = capacity_usage.now()
+    entry = _busy.setdefault(task["id"], {"since": now})
+    if now - entry["since"] >= BUSY_GIVE_UP_S:
+        _busy.pop(task["id"], None)
+        _refuse_start(task, "could not start: runner busy for too long")
+        return
+    entry["retry_at"] = now + BUSY_RETRY_S
+    if task_state.transition(task, {"starting"}, "queued", quiet=True, error=BUSY_TEXT):
+        _schedule_retry(task["id"], BUSY_RETRY_S)
+
+
 async def start(task: dict) -> None:
     """Start (or adopt) the runner job. Caller holds the task lock and has moved it to 'starting'."""
     node = task_nodes.node_of(task)
@@ -81,9 +126,14 @@ async def start(task: dict) -> None:
         elif e.status_code == 502:
             task_state.update(task["id"], error=str(e.detail))  # stays 'starting'; recover() retries it
             return
-        else:
-            task_state.transition(task, {"starting"}, "failed", error=f"could not start: {e.detail}")
+        elif e.status_code == 429:
+            _runner_busy(task)
             return
+        else:
+            _busy.pop(task["id"], None)
+            _refuse_start(task, f"could not start: {e.detail}")
+            return
+    _busy.pop(task["id"], None)
     applied = {}
     if not support:
         applied["effort"] = None  # this runner can't pass effort to the CLI: record that, never fake it
@@ -96,7 +146,11 @@ async def start(task: dict) -> None:
 async def try_start(task: dict) -> bool:
     """Start one queued task if its stored snapshot currently admits it."""
     if task["state"] != "queued":
+        _busy.pop(task["id"], None)
         return False
+    held = _busy.get(task["id"])
+    if held and capacity_usage.now() < held["retry_at"]:
+        return False  # D3a: still waiting on a busy runner; no runner call, and the error text stays as it is
     node = task_nodes.node_of(task)
     why = task_nodes.eligible(node, task["agent"], task["model"], task["mode"], task["gate"], task["policy"],
                    engine=task.get("engine") or "ollama")

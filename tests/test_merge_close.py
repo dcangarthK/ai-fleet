@@ -370,13 +370,15 @@ class SweepClosesAndHints(GitBase):
             self.sweep()
         self.assertEqual(read.call_count, 1)
 
-    def test_at_most_300_tasks_get_hints_newest_first(self):
-        for n in range(305):
+    def test_hint_limit_is_300(self):
+        self.assertEqual(merge_close.HINT_LIMIT, 300)
+
+    def test_only_the_newest_tasks_up_to_the_limit_get_hints(self):
+        for n in range(8):
             add_task("t-gone%04d" % n, str(self.repo), updated_at=float(n))
-        self.sweep()
-        self.assertEqual(len(lineage.MERGE_HINTS), 300)
-        self.assertIn("t-gone0304", lineage.MERGE_HINTS)
-        self.assertNotIn("t-gone0000", lineage.MERGE_HINTS)
+        with mock.patch.object(merge_close, "HINT_LIMIT", 5):
+            self.sweep()
+        self.assertEqual(sorted(lineage.MERGE_HINTS), ["t-gone%04d" % n for n in range(3, 8)])
 
 
 class MergedOutcome(GitBase):

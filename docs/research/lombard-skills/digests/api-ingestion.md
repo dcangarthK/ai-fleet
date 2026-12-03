@@ -36,17 +36,30 @@ Orchestration (generated DAG; template "DO NOT EDIT", template:1-5): optional `r
 
 **Contract gate reality (verified this pass):** the DAG task `validate_contract` calls `utils.gcs_to_bq_utils.validate_api_landing_contract(rm)` (template:397-399), NOT `contract_validation.validate_bronze_contract`. `validate_api_landing_contract` (`orch/dags/utils/gcs_to_bq_utils.py:200-223`) returns True when no `bronze_contract.data_contract` is set; otherwise it downloads the contract, checks `required_fields` are a subset of contract fields (raises ValueError if not) and, when `schema_mode == contract`, builds the BigQuery schema (raises on unsupported types). It never reads landed data. Data-level enforcement is therefore (a) in-job `quarantine_missing_required`, (b) the BigQuery quarantine-ratio check, (c) the BQ load itself failing on a type mismatch in contract mode.
 
-## 4. How to make the common changes (TODO: fill onboarding steps, registries)
+## 4. How to make the common changes (PARTIAL; registries/code-level steps still TODO)
+
+New source or object, order per `api-ing/docs/06-onboarding-a-new-api-endpoint.md:18-37,533-553` and `docs/confluence/07.2-delivery-and-release-workflow.md:16-23,106-118` (docs, not code; the scripts in `res/scripts/` were NOT read, UNVERIFIED):
+1. `res/scripts/bootstrap/<source>.bootstrap.yaml` (gitignored, holds creds for sampling; template named `sage-intacct.bootstrap.template.yaml` was not found in the Glob listing, UNVERIFIED). Add a `test_endpoints` entry per object.
+2. `python3 scripts/bootstrap_api_manifest.py --bootstrap-file ... --output-manifest ...`, review manifest.
+3. `python3 scripts/setup_api_ingestion_sources.py --manifest-file ... --ingestion-configs-dir ... --contracts-dir ...` emits resource YAML + data contract.
+4. Copy resource YAMLs (+ `source_config.yaml` for a new source) to `orch/dags/api_ingestion_configs/<source>/`; contracts to `contracts/api_data_contracts/<source>/` (referenced by `bronze_contract.data_contract`, e.g. zoho invoices.yaml:24). Validate: `python3 scripts/validate_api_ingestion_configs.py --config_file <path>`; generate: `scripts/generate_api_source_ingestion_dags.py --config_file <source_config.yaml>` writes `orch/dags/<source_underscored>_api_ingestion.py` (generator:118-125). Trunk runs both on commit (`orch/.trunk/trunk.yaml:35-48`).
+5. NEW source only, in `res`: add slug to `api_data_sources` in `dev/main.tf:260-268` (and `prd/main.tf:261-266`), optional `api_sources_config` (`variables.tf:239-260`). Populate secret `<source>-api-credentials` manually (container made by Terraform; value step UNVERIFIED).
+6. Engine change (new auth/paginator/adapter): edit `api-ing/src/api_ingestion/{auth,paginators,adapters}/` registry, rebuild image, AND extend the validator allow-lists (section 8).
+Deploy order: image, contracts, orchestration; infra before a new source's first run.
 
 ## 5. Config keys/contracts (TODO: fill table)
 
 Runtime dataclass surface (models.py; earlier pass): `ResourceConfig` (287-370, `from_dict` 373-434): `scope_path, ingestion_mode, target_table_name, watermark{field,format,initial,filter_param,filter_template}, load_strategy (incremental|full), api_config, bronze_contract, bronze_table_config, limits, runtime_chunking, adaptive_export_data, adaptive_sheet_data, adaptive_transactions`. `watermark.initial` required when `filter_param` set (models.py:384-392); default initial `2020-01-01T00:00:00Z` (line 400). `api_config` (229-261): `auth_secret, auth_type, auth_param, auth_scheme, auth_grant_type, auth_scope, auth_token_params, auth_refresh_buffer_seconds (300), persist_rotated_refresh_token, base_url, endpoint, request_method, timeout_seconds (60), request_headers (Jinja, connector.py:507-533), request_params, response, pagination, resource_scoping, request_body`. `pagination` (16-53), `response` (80-134), `request_body` (57-76), `resource_scoping` (144-180), `bronze_contract` (183-212; `quarantine_threshold_pct` 5.0), `limits` (222-225; `max_response_bytes` 50 MB), `runtime_chunking` (265-283; runtime ignores it, DAG factory reads it).
 
-## 6. Environments, branches and deploy path (TODO: fill)
+## 6. Environments, branches and deploy path (PARTIAL)
+
+Per doc 07.2:16-54 (claim, matches cicd `lic-cicd-pipelines/main.tf:1323-1343` for contracts `release/.*` -> dev bucket, `main` -> prd bucket): orch, contracts, api-ing deploy `release/*` to dev and `main` to prod; `res` plans/applies both `dev/` and `prd/` roots from `main`. Orch triggers at main.tf:1427-1477 (full branch mapping not read). Terraform in this checkout: dev has 7 API sources, prd only adaptive, weatherapi, zoho-books, github-atom (`res/dev/main.tf:260-268`, `prd/main.tf:261-266`); res is IN FLIGHT.
 
 `api-ing/cloudbuild.yaml:11-34`: lint `ruff check src/`, `pytest tests/unit/`, build, push `${SHORT_SHA}` and `latest`; defaults `_REGION=africa-south1`, `_INGESTION_PROJECT=lic-dev-dmt-dp-dil` (37-39).
 
-## 7. IAM, service accounts, secrets (TODO: fill)
+## 7. IAM, service accounts, secrets (locations only)
+
+`res/modules/api_source/main.tf`: per source a raw GCS bucket (28-40), bronze dataset `bronze_<name>` (42-51), Cloud Run SA `<name>-cr-sa` (53-73), load SA `<name>-cf-sa` (75-90), secret `<name>-api-credentials` (locals.tf:6; main.tf:92-127) readable by the Cloud Run SA and the Composer SA; `secretVersionAdder` only if `persist_rotated_refresh_token`. Cloud Run job `<prefix>-<name>-api-ingest` (main.tf:129-162, image `connector:latest`, preset cpu/mem 4-20, max_retries 3, timeout 3600s). Project grants and Composer actAs in `res/source_infrastructure.tf:157-267`. Airflow variables fed from Terraform: `res/cloud_composer.tf:64-91`; pools at 284. Secret values: never read.
 
 ## 8. Invariants and traps
 
@@ -77,7 +90,9 @@ Verified this pass:
 | `contract_validation.py:72-77,93` defective | **CONFIRMED**, and worse: it is not on the DAG path | Loop downloads each of up to 3 blobs to `local_path` (73-74) then calls `DataContract(data_contract_file=...).test()` with no reference to `local_path` (75-76), so downloaded data is unused. `quarantine_threshold_pct` is a parameter (46) never read in the body. `total_records=sum(b.size for b in data_blobs)` sums bytes (93), and over all blobs, not the 3 sampled. Docstring says "Called from Airflow" (line 3) but the DAG calls `validate_api_landing_contract` (template:397-399); a grep of `gcp-data-platform` finds callers only in docs (`api-ing/docs/01-how-the-api-ingestion-pattern-works.md:102,403-413` itself says "no caller in this repo") and a comment in `record_quarantine.py:5`. No code caller found. |
 | `models.py:230` lists 4 auth types, registry has 6 | **CONFIRMED** (line is 231 in this working tree) | models.py:231 `auth_type: str  # api_key|bearer|basic|oauth2`; registry has 6 (auth/__init__.py:11-18); validator allows the 6 (validate_api_ingestion_configs.py:508-511). Comment only; no runtime effect. |
 
-(TODO: more in-flight and doc/code contradictions.)
+Other contradictions: `api-ing/docs/02-onboarding-an-api-source.md:164-175` says zoho is `load_strategy: full`, but `orch/.../zoho-books/invoices.yaml` has no `load_strategy` (defaults incremental) and a `watermark` with no `filter_param`. Docs 02:229-245 mention a generator-side `watermark.comparator` the validator would reject as unknown key if present in a resource YAML (validator:415-417). Validator is invoked with `--config_file` only.
+
+STILL UNREAD: incremental window rule detail beyond watermark.py, quarantine file-level checks, contracts repo, `res/scripts/*.py`, /lombard/docs, semarchy handover, lic-cursor-rules (section 11).
 
 ## 11. Stale or wrong claims in lic-cursor-rules (TODO)
 

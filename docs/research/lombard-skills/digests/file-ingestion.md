@@ -1,6 +1,6 @@
-# Digest: file ingestion (GCS files to BigQuery), as built. PARTIAL
+# Digest: file ingestion (GCS files to BigQuery), as built
 
-Evidence digest for an agent skill. Citations are `repo/path:line`. `FIP/` = `file-ingestion-pattern`, `CICD/` = `lic-cicd-pipelines`, `CR/` = `lic-cursor-rules`. Anything not confirmed is marked UNVERIFIED. **Stopped at the time cap: sections 0, 1, 3, 6, 7, 8, 10, 11, 12 hold real findings; sections 2, 4, 5, 9 are thin or empty.**
+Evidence digest for an agent skill. Citations are `repo/path:line`. `FIP/` = `file-ingestion-pattern`, `CICD/` = `lic-cicd-pipelines`, `CR/` = `lic-cursor-rules`. Anything not confirmed is marked UNVERIFIED. `LP/` = `lic-data-platform-resources`. All sections filled in round 3; items depending on the missing `file-ingestion-contracts` repo are marked UNVERIFIED.
 
 ## 0. Provenance and limits
 
@@ -18,14 +18,21 @@ Evidence digest for an agent skill. Citations are `repo/path:line`. `FIP/` = `fi
 - Two-repo split: `FIP` = runtime + infra (Cloud Run, logs dataset, temp/processed/staging buckets); `file-ingestion-contracts` = Eventarc triggers, source buckets, config/contract bucket, target datasets (`FIP/TERRAFORM_SYNC_GUIDE.md:46-57`, `FIP/terraform/terraform.tfvars:14`). CICD has pipelines for both (`CICD/main.tf:1822-1861,1918-1957`; the contracts one sets `TF_VAR_enable_config_sync=true`).
 - **SharePoint is NOT part of this pattern.** `grep -i sharepoint` over all of `FIP` found nothing. SharePoint ingestion is the API pattern (Microsoft Graph list items, `lic-data-api-ingestion`, DAG `sharepoint_api_ingestion.py`): `docs/2026-11-11-sharepoint-api-ingestion-handover.md:1,56`. No SharePoint-drive-file to GCS path was found. Do not route SharePoint onboarding through `FIP`.
 
-## 2. Repo/file layout (thin)
+## 2. Repo/file layout
 
 | Path | Purpose |
 | --- | --- |
 | `FIP/ingestion/main.py` | Flask routes, dedup, large-file routing, archive copy, status metadata |
 | `FIP/ingestion/config.py` | `DatasetConfig`, `SheetTarget`, `TableOptions`, `Env` |
 | `FIP/ingestion/validator.py` | `ContractLoader`, `DataFrameValidator` (polars) |
-| `FIP/ingestion/{bq_loader,reader,large_file_job,chunked_*}.py`, `cleanup/` | present, NOT read |
+| `FIP/ingestion/bq_loader.py` | `BigQueryLoader`: table create/alter-add-columns (`:134`), `row_hash` (`:187`), insert/parquet/ndjson loads (`:224-350`), log tables `ingestion_logs`/`ingestion_steps` (`:585,1062,1133,1206`), duplicate queries (`:724,837,951`), `deactivate_rows_by_sha` (`:1282`) |
+| `FIP/ingestion/large_file_job.py` | Entry point of the Cloud Run Job for large files (env-driven `main()`, `:43`); uses `chunked_ingestion.py`, `chunked_reader.py` |
+| `FIP/ingestion/reader.py` | file readers (not read) |
+| `FIP/ingestion/cleanup/{processor,functions,excel_reader,types}.py` | optional contract-driven cleanup (string/date/numeric/null/dedup/Excel metadata); only active when the contract sets `cleanup.enabled` (`main.py:279`, `cleanup/IMPLEMENTATION_SUMMARY.md:4`) |
+| `FIP/ingestion/utils/{bq_column_names,duplicate_check,enrichment,gcs_metadata,hashing}.py` | helpers (not read) |
+| `FIP/tests/` | see section 9 |
+| `FIP/scripts/` | e.g. `get_revision_url.py` (`tests/integration/README.md:175`); not read |
+| `file-ingestion-contracts/{contracts,configs,terraform}` | NOT ON DISK; layout inferred from `FIP/tests/README.md:48`, `tests/integration/README.md:35`, `CICD/main.tf:1847` (`iac_code_path = "terraform/"`) |
 | `FIP/terraform/*.tf` | Cloud Run service, large-file Cloud Run Job, buckets, log dataset, Cloud Build trigger |
 | `FIP/cloudbuild-with-integration-tests.yaml` | build, integration test, tag, deploy |
 | `FIP/dev/config.yaml`, `dev/contract.yaml`, `dev/example_*` | local/dev examples (see trap in section 8) |
@@ -42,6 +49,8 @@ Evidence digest for an agent skill. Citations are `repo/path:line`. `FIP/` = `fi
 8. Success only: server-side copy to `PROCESSED_BUCKET` as `{src_bucket}/{src_dir}/{YYYYMMDD}/{HHMMSS}/{filename}` (`:143-183,1772-1778`). Final object custom metadata `ingestion_status` = success/failure (`:1925-1928`); HTTP 200, or 207 if any sheet failed (`:1932`).
 9. Errors: timeouts return 500 so Pub/Sub retries (`:769-790`); any other exception returns 204 and is not retried (`:791-835`).
 10. Delete events: `/events:delete` finds latest successes per target and marks them DELETE; skips if the same hash was re-uploaded (`:838-1031`). The `is_active = FALSE` UPDATE is described in `FIP/README.md:266`; I did not read that code (UNVERIFIED).
+
+**Large-file path (Cloud Run Job, `large_file_job.py:43-485`).** Reads `GCS_URI`/`BUCKET`/`OBJECT_NAME`; exits 1 (writes `failure` metadata) on: processing disabled (`:62-75`), no `CONFIG_PATH` (`:84-94`), no dataset match (`:99-109`), `large_files_accepted` false (`:111-123`), over hard limit (`:125-142`), no `contract_path` (`:213-223`), no staging bucket (`:226-236`). Then: md5 duplicate check against the last SUCCESS for the destination table (`:152-196`); chunked read, validate, write NDJSON to `LOAD_STAGING_BUCKET` under `load-staging/` (`:259-293`); BQ load of those NDJSON files with schema from contract plus `file_sha256, load_datetime, execution_id, sheet_name` (`:299-325`); update sha, count rows, SUCCESS only if BQ count equals validated count (`:371-424`); log row; metadata `success` (`:470-471`). It does not copy to `PROCESSED_BUCKET` (no such reference in the file; grep of `getenv` shows none).
 
 **Schema/contract handling.** Contract YAML/JSON with `name`, `version`, `fields[name,type,mode,description]`, optional `sheet_patterns`, optional `cleanup` (`validator.py:18-90`). Missing contract version only warns (`:46-62`). Missing columns are an error (`:146-158`); matching is case-insensitive (`:142-155`); extra columns go to a JSON column `extra_columns` (`:128,165-`). Added columns: `load_datetime`, `execution_id`, `sheet_name`, `file_sha256` (`main.py:313-331`), `row_hash` (README:247), `source_bucket_path`, `ingestion_log_id` (`validator.py:129-130`).
 
@@ -94,10 +103,14 @@ Evidence digest for an agent skill. Citations are `repo/path:line`. `FIP/` = `fi
 - Load failure mid-insert: the large job counts rows after load and fails on mismatch (`large_file_job.py:397-424`) but does not delete the rows it loaded, and the failure status is not SUCCESS, so a retry loads again: possible duplicate rows. Same-file rollback code not found; UNVERIFIED (`"no BQ load or rollback yet"` comment at `large_file_job.py:212`).
 - To undo a successful load: delete the object in the source bucket; `/events:delete` marks the rows `is_active = FALSE` by `file_sha256` (`bq_loader.py:1282-1300`; `main.py:838-1031`). Deleted-then-re-uploaded files are treated as new (`main.py:1503-1510`).
 
-## 5. Config keys/contracts (partial)
+## 5. Config keys/contracts
+
+Dataset entry keys (`config.py:37-50,87-156`): see 4.1. Contract keys: 4.1 step 1. Table options consumed at `bq_loader.py:111-123` (`time_partitioning{type,field}`, `clustering_fields`); default partition `load_datetime` MONTH (`main.py:1602-1607`). Dedup keys: `allow_duplicate` (`main.py:1552`), `duplicate_window_days` (`main.py:1511`, `large_file_job.py:160`). Request flags `dry_run`, `force`, `gcs_uri` (`/ingest`), `bucket/prefix/start_date/end_date` (`/backfill`) at `main.py:439-486`. Job env: `GCS_URI|BUCKET+OBJECT_NAME`, `GENERATION`, `CONFIG_PATH`, `LOG_DATASET` (default `ingestion_logs`), `LOG_TABLE`, `DEFAULT_LOCATION`, `LARGE_FILE_PROCESSING_ENABLED` (`large_file_job.py:37-47,84,146-150,226`). `BQ_ROW_HASH_SLICE_ROWS` default 8192 (`bq_loader.py:211`).
 
 | Key | Consumed at |
 | --- | --- |
+| `large_file_processing_enabled` (TF, default true) | `variables.tf:259-263` -> env `job.tf:46` -> `large_file_job.py:37-39` |
+| `large_file_job_timeout` (default `5400s`) | `variables.tf:256` |
 | `CONFIG_PATH` (gs:// or local) | `config.py:210`; set by Terraform `run.tf:96` to `gs://<project>-file-ingestion-config/<var.config_path>` |
 | `LARGE_FILE_THRESHOLD_MB` (150), `MAX_FILE_SIZE_HARD_GB` (15), `LARGE_FILE_JOB_NAME` | `main.py:44-56,66` |
 | `PROCESSED_BUCKET`, `TEMP_BUCKET`, `LOAD_STAGING_BUCKET` | `run.tf:100-101`, `job.tf:36-38` |
@@ -109,7 +122,9 @@ Evidence digest for an agent skill. Citations are `repo/path:line`. `FIP/` = `fi
 - Pipelines (`CICD/main.tf`): dev `dev-dp-file-ingestion` branch `release/.*`, backend `lic-dev-dmt-dp-dil-state` prefix `file-ingestion-pattern` (:1779-1817); prd `prd-dp-file-ingestion` branch `main`, `lic-prd-dmt-dp-dil-state` (:1873-1913). An older `dev-dmt-file-contracts` module uses branch `dev` (:865-870), which is the "two dev triggers" hazard in CR docs (it is the contracts repo, not `FIP`; CR wording is imprecise).
 - App deploy: `FIP/terraform/cloudbuild.tf:40-62` defines a Cloud Build trigger running `cloudbuild-with-integration-tests.yaml`: build, run integration tests against the container, tag `COMMIT_SHA` and `latest`, push, `gcloud run services update` (`cloudbuild-with-integration-tests.yaml:129-163`). Infra via Terraform pipeline from CICD. Whether both trigger paths are active at once is UNVERIFIED.
 - Terraform: google provider `>= 5.40, < 6.0` (`main.tf:9-18`); modules from `git@bitbucket.org:lombardinsurance/lic-modules.git` (`gcs.tf:2`, `run.tf:76`). Bitbucket module source versus GitHub CI is a possible breakage point: UNVERIFIED.
-- Project IDs seen: `lic-dev-dmt-ingestion` (cloudbuild yaml :6) versus `lic-dev-dmt-dp-ing-0` (other docs) versus `lic-dev-dmt-dp-dil` state buckets. Which is the live file-ingestion project is UNVERIFIED.
+- Project IDs: the IaC pipelines pass `TF_VAR_ingestion_project_id=lic-dev-dmt-dp-dil` for dev (`CICD/main.tf:1849`, contracts pipeline; the pattern pipeline's equivalent at `:1805-1813`, not re-read) and `LP` consumers reference `lic_dev_dmt_dp_dil_file_ingestion_logs` in the "ingestion (dil) project" (`LP/dev/external_bigquery_consumers.tf:263-264`). So the live dev ingestion project is `lic-dev-dmt-dp-dil` on this evidence. `lic-dev-dmt-ingestion` in `cloudbuild-with-integration-tests.yaml:6` (and the integration-test trigger name) is probably legacy: UNVERIFIED.
+- Contracts pipelines: dev `dev-dp-file-contracts` branch `release/.*`, backend `lic-dev-dmt-dp-dil-state` prefix `file-ingestion-contract` (singular) (`CICD/main.tf:1831,1837,1857-1860`); prd `prd-dp-file-contracts` (`:1930`).
+- No Airflow/Composer involvement: orchestration repo has no file-ingestion hits (section 0).
 
 ## 7. IAM, service accounts, secrets
 
@@ -124,29 +139,61 @@ Evidence digest for an agent skill. Citations are `repo/path:line`. `FIP/` = `fi
 - Event handler returns 204 for most failures, so 204 does not mean loaded (`main.py:624,657,765,835`).
 - Large files need `large_files_accepted: true` (`:648`); large Excel is never supported (`:574-587`).
 - `dev/config.yaml` holds sandbox/real-looking partner patterns (`lic-sbx-dmt`, `lic-partnerships`); do not treat as a template (`dev/config.yaml:14-946`).
-- Only SUCCESS triggers the archive copy; PARTIAL_FAILURE does not (`main.py:1772-1783`).
+- Only SUCCESS triggers the archive copy; PARTIAL_FAILURE does not (`main.py:1772-1783`). The large-file job never archives (`large_file_job.py`, no PROCESSED_BUCKET use).
+- **Same-path re-upload of identical content reloads it.** If the SHA matches a prior SUCCESS but the object still exists and its latest status for that URI is SUCCESS, `is_reupload` is set and the duplicate verdict is cancelled (`main.py:1531-1553`). The SHA check therefore mainly catches the same content at a different path or after a failure state. No row-level upsert exists, so a re-upload can double rows unless the downstream layer filters on `is_active`/`file_sha256`.
+- **Duplicate rules differ by path.** Small path: SHA-256 per target and sheet, status SUCCESS/DUPLICATE, with `duplicate_window_days` (`main.py:1500-1526`). Large job: md5 equals the last success of the *destination table* (`large_file_job.py:154-171`), so a different file with identical content as the last one is skipped, and it only compares with the single latest success.
+- Schema evolution is add-only; a missing contract column in a later file is an error (`bq_loader.py:134-169`, `validator.py:146-158`).
+- `file_pattern` is case-sensitive `re.match` on the full URI (`config.py:192-196`); a pattern without `^gs://bucket/` anchors can match other buckets.
+- Large CSV is read with a fixed `,` and utf-8 (`large_file_job.py:262-266`), whatever `reader_options` says for small files (`reader_options` use by the job: UNVERIFIED, not passed there).
+- Terraform default `large_file_processing_enabled=true` but the job code defaults to false when the env is missing (`variables.tf:262`, `large_file_job.py:39`); a job deployed outside Terraform silently does nothing and exits 1.
+- Missing `ingestion_log` access makes `has_successful_ingestion` return False, i.e. "not a duplicate" (`bq_loader.py:741-758`): a permission loss leads to double loads, not failures.
+- `sheet_targets` ingest per sheet; a file can end `PARTIAL_FAILURE` with HTTP 207 (`main.py:1932`).
 
-## 9. Tests and local validation (not read)
+## 9. Tests and local validation
 
-Files exist under `FIP/tests/` (chunked reader, eventarc validation, polars pipeline, utils, integration with `run_integration_tests.py`). Local run: `CONFIG_PATH=dev/config.yaml gunicorn -b :8080 ingestion.main:app` (`README.md:322-329`). README names `tests/test_column_mapping.py` and `test_excel_structure.py` (:273-290); I did not confirm they exist.
+Files confirmed present (Glob): `tests/test_{chunked_reader,consort_cleanup_pipeline,eventarc_validation,polars_pipeline,utils_bq_column_names,utils_duplicate_check,utils_gcs_metadata,utils_hashing}.py`, `tests/integration/{run_integration_tests,event_payload,test_event_payload}.py`, fixtures `tests/integration/fixtures/{success,contract_fail}.csv`, `tests/requirements.txt`. **`tests/test_column_mapping.py` and `test_excel_structure.py`, named by `README.md:273-290`, do not exist** (Glob of `tests/**`). Test bodies not read.
+
+| What | How | Needs |
+| --- | --- | --- |
+| Polars regression (no pandas-style `df["col"]=`) | `pytest tests/test_polars_pipeline.py -v` (`tests/README.md:8`) | no GCS/BQ; skips if `dev/example_contracts/contract_csv.yaml` missing (`test_polars_pipeline.py:111-113`) |
+| Consort cleanup end-to-end | `python3 tests/test_consort_cleanup_pipeline.py` (`tests/README.md:17`) | a local xlsx under `test_files/` and the contracts repo checked out as sibling dir (`tests/README.md:47-48,55-58`); skips if contract missing (`test_consort_cleanup_pipeline.py:89-90`). README says pandas+openpyxl, though the app uses polars |
+| Deps | `pip install -r tests/requirements.txt` (`tests/README.md:70`) | |
+| Integration | build/deploy a revision, then `INTEGRATION_BUCKET=... REVISION_URL=$(python scripts/get_revision_url.py --project <p> [--region africa-south1]) python3 tests/integration/run_integration_tests.py` (`tests/integration/README.md:63,82,90,187`) | live GCP, and an integration-test entry merged into the real config (`:35-47`); Cloud Build trigger `lic-dev-dmt-ingestion-docker-integration-tests` (`:114`) |
+| Local service | `CONFIG_PATH=dev/config.yaml gunicorn -b :8080 ingestion.main:app` (`README.md:322-329`) | still calls real BigQuery/GCS unless `dry_run` |
+| Contract-only check | no standalone linter found; `ContractLoader().load(path)` then `DataFrameValidator(contract)` is what tests use (`large_file_job.py:299-300`, `test_polars_pipeline.py:116`) | |
+
+The Cloud Build pipeline runs integration tests before tagging and deploying (`cloudbuild-with-integration-tests.yaml:129-163`). There is no unit test for the large-file job or `/backfill` found by filename.
 
 ## 10. In-flight work and doc/code contradictions
 
 - No in-flight work found for `FIP` (clean checkout). Remote branches listed in `FIP/.git/packed-refs:2-14` (e.g. `feature/cleanup`, `release/1.0`) are unread.
 - README says files over 150 MB are rejected with 413 (`README.md:6,39`); code routes them to a job (204) and 413s only above 15 GB (`main.py:741-765`). Trust code.
-- README says pandas (`:152`); code uses polars (`main.py:9`, `validator.py:8`).
+- README says pandas (`:152`); code uses polars (`main.py:9`, `validator.py:8`, `bq_loader.py:187` `pl.DataFrame`). `tests/README.md:31` also lists pandas.
+- README service account `ingestion-run-sa` (`README.md:388`) versus code `<ingestion_project_id>-fi` (`terraform/service_acc.tf:2-3`; `run.tf:83`).
+- README says `tests/test_column_mapping.py` and `test_excel_structure.py` exist (`README.md:273-290`); they do not (section 9).
+- Large-file job message "not set up yet" and the README's "rejected" framing are both superseded by `variables.tf:259-263` default true.
+- `cleanup/IMPLEMENTATION_SUMMARY.md:19` lists `cleanup/logging_utils.py`; Glob of `ingestion/cleanup/` shows no such file (it has `types.py`, `functions.py`, `processor.py`, `excel_reader.py`, `__init__.py`).
 - Docs call the repo `file-ingestion-poc` (`DEPLOYMENT_GUIDE.md:4`).
+- `LP/data_lake_resources.tf:57-85` creates "temp bucket for SAM file ingestion" (plus Reinsurance Treaties and Credit Ratings variants); the strategy docs name "SAM feeds" as the file ingestion use (`docs/dp-strat-ops-technical-data-platform-strategy.md:41-49`). Whether those buckets are source buckets for this pattern: UNVERIFIED (names say temp).
 
 ## 11. Stale or wrong claims in lic-cursor-rules
 
 - `CR/.../file-ingestion.md:78-82` repeats `ingestion-run-sa`; code uses `<project>-fi` (`service_acc.tf:2-3`).
 - `:87-91` "two dev triggers on dev and release/.*" is not what CICD shows for `FIP` (single dev trigger on `release/.*`, `CICD/main.tf:1784`); the `dev` branch trigger is on the contracts repo (:870).
 - `:38-40` large-file behaviour matches code.
+- `CR/generated/claude/lombard-data-platform/registries/pipelines.generated.yaml:68-89`: "MULTIPLE TRIGGERS for file-ingestion-pattern/dev: dev-dmt-file-ingestion->'dev', dev-dp-file-ingestion->'release/.*'". `CICD/main.tf` at HEAD `82bbad3` has no `dev-dmt-file-ingestion` (grep: only `dev-dp-file-ingestion` `:1779`); the `dev` branch trigger that exists is `dev-dmt-file-contracts` (`:865`). Stale or from another CICD revision.
+- `CR/.../registries/capabilities.yaml:183-189`: threshold/hard limit/413/`large_files_accepted`/`LARGE_FILE_PROCESSING_ENABLED` claims match the code (`main.py:44-56,648,739-765`; `large_file_job.py:62`). "Dedup is by SHA-256" is true for the small path only; the large job uses md5 (`large_file_job.py:154-171`). "Bypass with force" is true for `/ingest` and `/backfill` (`main.py:447,464`).
+- `repos.yaml:123` lists Parquet and XML as supported; large path supports only csv/txt/json/ndjson (`main.py:60`); small-file support for parquet/xml: UNVERIFIED (`reader.py` not read).
+- `CR/.../registries/capabilities.yaml:193` and CR runbooks assume `file-ingestion-contracts` exists; consistent with CICD, but the repo is not on disk here.
 
 ## 12. Open questions (UNVERIFIED)
 
 1. Contents of `file-ingestion-contracts` (not on disk): real config files, bucket names, Eventarc triggers.
 2. Is `e220a7a` (origin/main) the same as local `cf0bab1`?
-3. Does a GCS-to-BQ or SharePoint-file path exist in `lic-data-orchestration`? The `gcs_to_bq_utils.py` hits are API/JDBC loads, unread.
-4. Which ingestion project is live; Bitbucket vs GitHub as canonical host.
-5. The `/events:delete` UPDATE logic, `bq_loader.py`, large-file job code, cleanup module.
+3. Orchestration: no file-ingestion code or config (grep, section 0). A GCS-to-BQ helper in orchestration, if any, is a separate (API/JDBC) path and unread.
+4. Bitbucket vs GitHub as canonical host (the clone is from Bitbucket; CICD says GitHub; modules are sourced from Bitbucket).
+5. Rollback or cleanup of rows after a failed or mismatched large-file load; `load_dataframe` append behaviour past `bq_loader.py:240`; whether config/contracts are cached per instance.
+6. Names of Terraform variables and files in `file-ingestion-contracts` for buckets and Eventarc triggers; how contract-level policy tags are declared.
+7. Request timeout of the Cloud Run service (affects `/backfill` window size).
+8. Are the SAM "temp" buckets in `LP/data_lake_resources.tf:57-85` sources for this pattern?
+9. Small-file support for parquet/xml (`reader.py`).

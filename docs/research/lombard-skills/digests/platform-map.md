@@ -8,7 +8,8 @@ Read (this session, all with line numbers):
 - `lic-data-platform-project-factory/README.md:1-150`, `dev.tf:1-58`, `data/projects/{dev,prod}/*.yaml` (grep of descriptive_name, automation, service_accounts; `dev-dmt-dp-dil.yaml:1-120`, `dev-dmt-dp-dwh.yaml:282-318`). main @ d724799.
 - `lic-data-platform-resources/README.md:26-95, 515-550`, top-level file listing. Checkout is feature/semarchy-data-load-tests (IN FLIGHT, 3 dirty files): layout below is that branch, not necessarily what main deploys.
 - `docs/` file listing (names only).
-Not read yet (see section 12): `gcp-data-platform/lic-data-platform` README/docs, `lic-cursor-rules` skill, the other pattern repos' internals (covered by other digests).
+Also read: `gcp-data-platform/lic-data-platform/README.md:1-7` (stale checkout, 2025-10), `lic-cursor-rules/domains/data-platform/skills/lombard-data-platform/canonical/SKILL.md:1-199` and `reference/platform-map.md:1-89` (claims checked in section 11), greps of `registries/`.
+Not read: pattern repos' internals (other digests), `lic-modules` source, `lic-resman`/`lic-bootstrap` (not checked out), `docs/*.md` bodies, `lic-data-platform-resources/main.tf` and `guides/`.
 
 ## 1. What it is and where it sits
 Platform = GCP projects named `lic-{dev,prd}-dmt-dp-<layer>` (team `dmt`, "dp" = data platform), created by one Terraform repo (project factory), filled with resources by a second (resources), and consumed by pattern repos (contracts, ingestion, orchestration, share, api-ingestion, file-ingestion). All Terraform is applied by Cloud Build triggers defined in `lic-cicd-pipelines`.
@@ -116,6 +117,7 @@ Terraform state locations (verified): resources `gs://lic-data-platform-resource
 - Moving a managed resource between addresses/types needs a migration path (fleet rule, 2026-12-03 incident); the factory and resources state are shared across pipelines.
 - A `release/*` branch name triggers dev deploy for six pattern repos. Any push to such a branch deploys.
 - Do not trust "dwh-bronze" as a project: only a TF_VAR (section 1).
+- Legacy triggers still exist: `dev-dmt-file-contracts` (branch `dev`, old project ids, `main.tf:865-890`); registry also lists `dev-dmt-file-ingestion` on `dev` and `lic-dev-cim-ifr-old` (`lic-cursor-rules/.../pipelines.generated.yaml:47,68,89`, not re-verified in main.tf). Pushing to branch `dev` of file-ingestion repos may deploy to old projects.
 - Resources repo checkout is a feature branch; check main before editing its layout.
 
 ## 9. Tests and local validation
@@ -128,10 +130,25 @@ Terraform state locations (verified): resources `gs://lic-data-platform-resource
 - Contradictions: dwh-bronze (section 1); deploy SA README vs trigger (section 7); resources README structure omits two root files (section 2); factory README says Bitbucket merge gating but triggers use github.
 
 ## 11. Stale or wrong claims in lic-cursor-rules
-UNVERIFIED: not read yet. File to read: `lic-cursor-rules/domains/` (grep `platform`).
+Sources: skill `lic-cursor-rules/domains/data-platform/skills/lombard-data-platform/canonical/SKILL.md` (checkout branch feature/lic-engineering-context, HEAD 2026-09-03) and `domains/data-platform/reference/platform-map.md` (`last_reviewed: 2026-09-03`, line 7). Registries (`registries/pipelines.generated.yaml`, `repos.yaml`, `naming.yaml`) only grepped, not audited.
+
+| Claim (file:line in lic-cursor-rules/domains/data-platform) | Verdict | Evidence |
+|---|---|---|
+| No `uat` in the Data Platform; two envs (`skills/.../SKILL.md:143-144`, `reference/platform-map.md:58`) | CONFIRMED for DP pattern repos | no `uat` trigger for any DP repo in `lic-cicd-pipelines/main.tf:1119-1943`. Caveat: `lic-uat-cim-ifr` (cim-ifrs17) has a uat trigger (`main.tf:944`, `branch=uat` via registry `pipelines.generated.yaml:41-43`) and `lic-uat-dmt-dp-dwh` is a TF_VAR there (`main.tf:972`): "no uat anywhere" is too strong for repos that read the DWH |
+| DP app repos deploy `release/*` to dev, `main` to prd (`SKILL.md:146-148`) | CONFIRMED | section 6 table. Two legacy dev triggers also exist (registry `pipelines.generated.yaml:68,89`: `dev-dmt-file-contracts`, `dev-dmt-file-ingestion` on branch `dev`); VERIFIED legacy trigger `dev-dmt-file-contracts` on branch `dev` for `file-ingestion-contracts` at `main.tf:865-870`, targeting OLD project ids `lic-dev-dmt-ingestion` / `lic-dev-dmt-data-lake` and state bucket `lic-dev-dmt-ingestion-state` (`main.tf:882-890`). The skill's "release/* to dev" is true for the `dev-dp-file-contracts` trigger but a push to branch `dev` also fires the legacy one |
+| `lic-data-platform-resources` dev and prd both trigger on `main`, split by `iac_code_path` (`SKILL.md:150-153`) | CONFIRMED | `main.tf:1163,1173,1196,1206` |
+| Projects dil/dlh/dwh/dwh-lnd(dev only)/orc/trf/gov/dsh, prefixes `lic-{dev,prd}-dmt-dp-*` (`platform-map.md:60-71`) | CONFIRMED | section 1 table; `dwh-lnd` has only a dev YAML |
+| `dsh` "reserved; `data_share_resources.tf` is currently empty" (`platform-map.md:69`) | CONTRADICTED | `lic-data-platform-resources/data_share_resources.tf` has 24 resource/module/locals blocks (grep count; checkout is a feature branch, so check main); factory dsh YAMLs define SA `ahcdq` (`dev-dmt-dp-dsh.yaml:133`); `lic-data-share-pattern` has dev and prd pipelines (`main.tf:1509-1575`) |
+| Bronze is created by ingestion, dbt has only silver/gold (`platform-map.md:36-37`) | UNVERIFIED here | resources modules `raw_source`/`api_source` create `bronze_<source>` datasets (`modules/raw_source/main.tf:21-24`, `modules/api_source/main.tf:42-45`), so Terraform (not only ingestion runtime) creates them; dbt dir not read. Note `modules/api_source` is NOT in resources README layout (`README.md:76-78`) |
+| `dwh` holds bronze/silver/gold datasets (`platform-map.md:64`) | PARTLY CONTRADICTED | triggers pass `TF_VAR_bronze_layer_project_id=lic-{env}-dmt-dp-dwh-bronze` (`main.tf:1378,1417`), a separate project id with no factory YAML (section 1): either the skill is stale or the id is unused; UNVERIFIED |
+| Source of truth `lic-data-platform-resources/RESOURCE_REFERENCE.md`, `guides/EXTERNAL_BIGQUERY_CONSUMERS.md` (`SKILL.md:65,74`) | CONFIRMED to exist | glob finds both, plus `guides/ANALYTICS_HUB.md` (on the checked-out feature branch) |
+| Skill says "Read-only, never `terraform apply` from a workstation, pipelines own state" (`SKILL.md:14,184`) | CONSISTENT with CI setup | state written by Cloud Build triggers, section 6 |
+| Pointers to `scripts/route_change.py`, `resolve_branch_target.py`, registries (`SKILL.md:97-107`) | UNVERIFIED | not opened |
+| Onboarded source lists (`platform-map.md:75-77`) | UNVERIFIED | other digests (contracts) own this |
 
 ## 12. Open questions (UNVERIFIED)
-- `gcp-data-platform/lic-data-platform` README/docs (stale 2025-10 checkout): not read yet.
+- `gcp-data-platform/lic-data-platform` (STALE: main @ 5dd34bf, 2025-10-16, 4 commits behind origin): only `README.md` exists (glob of README/docs/CLAUDE.md). It says the repo is organised in `dev/` and `prd/` stand-alone Terraform setups built on a Bitbucket "lic-data-platform-foundation" module (`gcp-data-platform/lic-data-platform/README.md:3-6`). Treat as legacy: no current trigger references it (section 6). Whether `dev/`/`prd/` still exist there is UNVERIFIED (not listed).
+- Resources README claims the module reads factory outputs from GCS (`README.md:99`) but its architecture box also says "Remote State" (`README.md:50`): UNVERIFIED which mechanism the code uses; code at `main.tf` not read.
 - Backend config for contracts, ingestion, orchestration, file-ingestion patterns.
 - Who creates `dwh-bronze` projects; whether prd `dwh-lnd` exists.
 - Contents of `gcs-outputs.tf` / `GCS_OUTPUTS.md` in the factory.
@@ -140,3 +157,19 @@ UNVERIFIED: not read yet. File to read: `lic-cursor-rules/domains/` (grep `platf
 
 ### Top-level L/docs (names from glob; one-line purpose inferred from file name only, not read)
 `DATA_PLATFORM_INGESTION.md` ingestion overview; `DATA_SHARE_PATTERN.md`, `DATA_SHARE_RESOURCES_BUILD_CHECKLIST.md` data share; `dp-strat-ops-{business,technical}-data-platform-strategy.md` strategy; `2026-04-23-dev-to-prod-promotion-gap.md` promotion gap; `run-gate-expansion-design.md`, `2026-05-21-run-gate-implementation-plan.md`, `2026-05-25-run-gate-build-changelog.md` run gate; `2026-05-*-adaptive-*`, `Adaptive-Silver_and_Gold-dbt-strategy.md` Adaptive Planning; `2026-05-27-sage-intacct-onboarding-guide.md`, `2026-06-17-how-we-onboarded-sage-intacct.md`, `v2-*`, `adaptive-sage-intacct-*` Sage Intacct; `2026-11-10-semarchy-mdm-inbound-api-ingestion-plan.md`, `semarchy-inbound-handover/` Semarchy; `2026-11-11-sharepoint-api-ingestion-handover.md`, `sharepoint-sim/` SharePoint; `dim-fact-catalog-*.md` catalog; `ai-tooling/` skill reuse; `superpowers/plans/` plans and an incident (2026-03-05); `*-interview-*.md` unrelated.
+
+## Routing table: task about X -> repo, directory, first file
+| Task about | Repo | Directory | First file to open |
+|---|---|---|---|
+| New/changed GCP project, API, budget, project IAM, automation SA | lic-data-platform-project-factory | `data/projects/{dev,prod}/`, `data/budgets/` | `data/projects/dev/dev-dmt-dp-<layer>.yaml` (edit the prd twin too) |
+| Why a project exists / what a layer is for | lic-data-platform-project-factory | `data/projects/` | YAML header comment + `descriptive_name` (line 9) |
+| Dataset, bucket, topic, Composer, Dataplex, per-source SA | lic-data-platform-resources | root `*_resources.tf`, `source_infrastructure.tf`, `modules/` | `<layer>_resources.tf`; env wiring in `dev/main.tf`, `prd/main.tf` |
+| Grant an app/group BigQuery access | lic-data-platform-resources | `dev/`, `prd/`, `guides/` | `dev/external_bigquery_consumers.tf`, `guides/EXTERNAL_BIGQUERY_CONSUMERS.md` |
+| Data share destinations | lic-data-platform-resources | `dev/`, `prd/` | `data_share_destinations.tf` |
+| Which branch deploys where; trigger or TF_VAR change | lic-cicd-pipelines | root | `main.tf:1119-1943` (data platform block) |
+| Terraform state location | per README / trigger | n/a | resources `README.md:524-547`; patterns: `terraform_backend_config` in `lic-cicd-pipelines/main.tf` |
+| Analytics Hub | lic-data-analytics-hub | `dev/`, `prd/` | see `analytics-hub.md` digest |
+| Contracts, DB ingestion, orchestration, API ingestion, data share pattern, file ingestion | the matching repo | `terraform/`, `src/`, `dags/` | that repo's digest (`release/*` -> dev, `main` -> prd) |
+| Platform strategy or history | L/docs | top level | `dp-strat-ops-technical-data-platform-strategy.md`; `2026-04-23-dev-to-prod-promotion-gap.md` (not read) |
+| Legacy Terraform layout | gcp-data-platform/lic-data-platform (STALE 2025-10) | `dev/`, `prd/` | `README.md` (do not edit from it) |
+| Existing skill claims | lic-cursor-rules | `domains/data-platform/` | `skills/lombard-data-platform/canonical/SKILL.md` (section 11 lists what is wrong) |

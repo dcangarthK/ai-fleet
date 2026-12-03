@@ -1144,6 +1144,75 @@ class PipelineTests(HandoffBase):
         self.assertFalse(self.pipeline(p)["budget"].get("pending_fix"))
 
 
+class FableAccountTests(HandoffBase):
+    """A model rule's `accounts` allowlist (owner 2026-12-03): Fable runs only on the listed account. This
+    harness labels the fleet profile owner-max, so the allowlist names claude/owner-max."""
+    FLEET_ACCOUNT, SPARE_ACCOUNT = "claude/owner-max", "claude/spare"
+
+    def fable_rules(self, accounts=("claude/owner-max",)):
+        body = rules()
+        body["models"]["claude:claude-fable-*"]["accounts"] = list(accounts)
+        self.put_rules(body)
+        return body
+
+    def review(self, model=FABLE, **kw):
+        return self.ok(**({"agent": "claude", "model": model, "kind": "review", "mode": "read-only",
+                           "worktree": False} | kw))
+
+    def test_fable_review_admits_without_override_on_the_listed_account(self):  # criteria 1, 2
+        self.fable_rules()
+        first = self.review()
+        self.assertEqual((first["state"], first["account"]), ("working", self.FLEET_ACCOUNT))
+        second = self.review()  # Fable's cap is 2 per account
+        self.assertEqual(second["account"], self.FLEET_ACCOUNT)
+        third = self.review()  # the fleet account is full: it waits there, never on spare
+        self.assertEqual((third["state"], third["account"]), ("queued", self.FLEET_ACCOUNT))
+
+    def test_fable_pinned_to_an_excluded_profile_is_400_naming_the_allowed_accounts(self):  # criterion 5
+        self.fable_rules()
+        r = self.c.post("/api/tasks", json={"prompt": "x", "repo": "/repo", "agent": "claude", "model": FABLE,
+                                            "kind": "review", "profile": "spare", "mode": "read-only",
+                                            "worktree": False}, headers=W)
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn(self.FLEET_ACCOUNT, r.text)
+
+    def test_fable_review_is_refused_without_accounts(self):  # criterion 6
+        self.fable_rules(accounts=())
+        r = self.c.post("/api/tasks", json={"prompt": "x", "repo": "/repo", "agent": "claude", "model": FABLE,
+                                            "kind": "review", "mode": "read-only", "worktree": False}, headers=W)
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("fable runs only on accounts listed", r.text)
+
+    def test_limit_handoff_never_offers_spare_to_fable_but_still_offers_other_models(self):  # criterion 4
+        body = self.fable_rules()
+        body["limits"]["allow_cross_vendor"] = False
+        body["limits"]["fallbacks"] = {"claude:claude-fable-*": [f"claude:{SONNET}"]}
+        self.put_rules(body)
+        task = self.review()
+        slots = handoff.candidate_slots(tasks.get_task(task["id"]), budget.current_rules())
+        fable = [s for s in slots if s["model"] == FABLE]
+        self.assertTrue(all(s["account"] == self.FLEET_ACCOUNT for s in fable), slots)
+        self.assertFalse([s for s in fable if s["account"] == self.SPARE_ACCOUNT])
+        self.assertTrue([s for s in slots if s["model"] == SONNET and s["account"] == self.SPARE_ACCOUNT], slots)
+
+    def test_resources_list_fable_on_the_listed_account_only(self):  # criteria 8, 12
+        self.fable_rules()
+        rows = [r for r in handoff.resources(view=True) if r["model"] == "claude:claude-fable-*"]
+        self.assertEqual({r["account"] for r in rows}, {self.FLEET_ACCOUNT})
+
+    def test_rank_slots_never_offers_fable_on_spare_and_never_for_a_build(self):  # criteria 4, 10
+        self.fable_rules()
+        review = [s for s in handoff.rank_slots("review") if s["key"] == "claude:claude-fable-*"]
+        self.assertTrue(review)
+        self.assertEqual({s["account"] for s in review}, {self.FLEET_ACCOUNT})
+        self.assertFalse([s for s in handoff.rank_slots("build") if "fable" in s["key"]])
+
+    def test_fleet_status_budget_view_lists_only_the_allowed_account(self):  # criterion 12
+        self.fable_rules()
+        row = next(m for m in budget.status()["models"] if m["key"] == "claude:claude-fable-*")
+        self.assertEqual({a["account"] for a in row["accounts"]}, {self.FLEET_ACCOUNT})
+
+
 class StaticChecks(unittest.TestCase):
     def test_gate_runs_the_handoff_tests(self):
         from pathlib import Path

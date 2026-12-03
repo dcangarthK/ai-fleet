@@ -39,7 +39,9 @@ DEFAULT_RULES = {
         "claude:claude-opus-*": {"tier": "premium", "max_concurrent": 1,
                                  "kinds": ["build", "final_review", "security_review", "review", "re_review", "test", "lead"]},
         "claude:claude-fable-*": {"tier": "premium", "max_concurrent": 2,
-                                  "kinds": ["review", "re_review", "final_review", "security_review"]},
+                                  "kinds": ["review", "re_review", "final_review", "security_review"],
+                                  # Fable runs only on the fleet account, never on spare (owner 2026-12-03).
+                                  "accounts": ["claude@master/fleet"]},
         # Drafts belong on the cheap tier (CLAUDE.md, Paid-model budget) and KIND_DEFAULT_MODEL already sends
         # an unnamed `draft`/`check` to Haiku.  Refusing them outright here is not safe while `draft` is also
         # the fallback kind for a task that names none: it would refuse every kind-less Claude task.  See
@@ -93,7 +95,7 @@ FALLBACK_ENTRY = {"tier": "standard", "max_concurrent": 2, "kinds": ["*"]}
 
 TOP_KEYS = set(DEFAULT_RULES)
 MODEL_FIELDS = {"tier", "max_concurrent", "kinds", "default_effort", "daily_tokens_soft", "daily_tokens_hard",
-                "max_cost_usd", "max_cost_usd_by_kind"}
+                "max_cost_usd", "max_cost_usd_by_kind", "accounts"}
 
 
 class GuardDetail(dict):
@@ -207,6 +209,18 @@ def _abs_repo(path) -> bool:
     return isinstance(path, str) and os.path.isabs(path) and ".." not in path.replace("\\", "/").split("/")
 
 
+def _validate_accounts(key: str, accounts) -> None:
+    """A model rule's optional account allowlist: exact account keys of the rule's own agent, no globs."""
+    if accounts is None:
+        return
+    agent = key.split(":", 1)[0]
+    if not isinstance(accounts, list) or not all(
+            valid_hold_key(a) and not (set(a) & set("*?")) and a.split("/", 1)[0].split("@")[0] == agent
+            for a in accounts):
+        raise ValueError(f"models.{key}.accounts must list exact {agent} account keys "
+                         "(agent/label or agent@node/profile, no globs)")
+
+
 def validate_rules(body) -> dict:
     """Check every field of a rules body; raise ValueError naming the first problem. Returns the body."""
     if not isinstance(body, dict):
@@ -240,6 +254,7 @@ def validate_rules(body) -> dict:
                 raise ValueError(f"models.{key}.{field} must be a non-negative integer or null")
         if entry.get("max_cost_usd") is not None and not _number(entry["max_cost_usd"], 0):
             raise ValueError(f"models.{key}.max_cost_usd must be a positive number or null")
+        _validate_accounts(key, entry.get("accounts"))
         by_kind = entry.get("max_cost_usd_by_kind")
         if by_kind is not None:
             if not isinstance(by_kind, dict) or any(k not in KINDS or not _number(v, 0) for k, v in by_kind.items()):
@@ -1187,6 +1202,8 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
         while an ordinary limit retains its historical first-limit reason."""
         chosen, first_limit, first_watch = None, (None, None, None, False), (None, None, None, False)
         for account in accounts(of_agent):
+            if not account_allowed(of_entry, account):
+                continue  # the model's rule lists the accounts it may run on
             until, why = blocked_by(rules, snapshot(account), of_agent, of_key, of_ident)
             # Fresh provider usage near the window limit reserves the remaining headroom before dispatch.
             near = near_limit_until(rules, account, of_agent, now) if usage.is_live() else None
@@ -1224,7 +1241,7 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
     resolved = model or (node_default_model(agent, node_id) if paid else None)
     key = match_key(rules, agent, resolved)
     # The guard runs first for every kind (check and draft included), on the identity the caller named.
-    guard = model_guard(agent, resolved, kind, effort) or model_guard(agent, key, kind, effort)
+    guard = model_guard(agent, resolved, kind, effort, rules) or model_guard(agent, key, kind, effort, rules)
     if guard and not override:
         raise Refusal(400, guard, refused_by="model_guard")
     if kind == "check" and paid and not (guard and override):  # the owner override admits a guarded check
@@ -1257,6 +1274,8 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
     decision = {"agent": agent, "model": model, "key": key, "identity": identity(agent, resolved), "routed_from": drafted_from,
                 "routed_why": f"owner override: {guard}" if guard else ("draft kind -> haiku" if drafted_from else None),
                 "wait": None, "reason": None, "account": accounts(agent)[0]}
+    if paid and key and entry.get("accounts") and not [a for a in accounts(agent) if account_allowed(entry, a)]:
+        raise Refusal(409, f"{label(key)} runs only on {', '.join(entry['accounts'])}; none is available")
     if paid and key:  # "unlisted": "allow" means the rules don't govern a named model that has no rule
         placed, (until, why, wait_account, watched) = place(agent, key, decision["identity"], entry)
         if placed:
@@ -1279,7 +1298,8 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
                     if rule0_blocks(f_agent, f_resolved, kind) or rule0_blocks(f_agent, f_key, kind):
                         continue  # rule 0: never reroute a build, fix or test onto Fable
                     # The model guard skips a refused identity (the effort is reset below, so ignore it here).
-                    if model_guard(f_agent, f_resolved, kind, None) or model_guard(f_agent, f_key, kind, None):
+                    if model_guard(f_agent, f_resolved, kind, None, rules) or \
+                            model_guard(f_agent, f_key, kind, None, rules):
                         continue
                     if f_key and not kind_allowed(rules["models"][f_key], kind, origin_kind):
                         continue
@@ -1360,16 +1380,35 @@ OPUS_KINDS = {"final_review", "security_review", "review", "re_review", "lead"}
 OPUS_DEFAULT_EFFORT = {"final_review": "medium", "security_review": "medium", "review": "low", "re_review": "low",
                        "lead": "low"}
 OPUS_BLOCKED_EFFORT = {"high", "xhigh", "max"}
-FABLE_RULE = "fable is paid: refused (owner override only)"
+FABLE_RULE = "fable runs only on accounts listed in its rule's accounts (none listed): refused (owner override only)"
 
 
-def model_guard(agent: str | None, model_or_key: str | None, kind: str, effort: str | None) -> str | None:
-    """The rule a Claude identity breaks, or None. Ignores the stored rules."""
+def account_allowed(entry: dict, account: str | None) -> bool:
+    """Whether a model rule's `accounts` allowlist admits this account. No list (or an empty one) admits every
+    account; with no account known (a single fleet-wide state) there is nothing to filter."""
+    accounts = entry.get("accounts")
+    return account is None or not accounts or account in accounts
+
+
+def _fable_entry(rules: dict, text: str) -> dict:
+    """The rules entry a Fable identity (a model, a rules key or a `claude:<model>` key) is governed by."""
+    models = rules.get("models") or {}
+    if text in models:
+        return models[text]
+    model = text.partition(":")[2] if text.startswith("claude:") else text
+    return models.get(match_key(rules, "claude", model)) or {}
+
+
+def model_guard(agent: str | None, model_or_key: str | None, kind: str, effort: str | None,
+                rules: dict | None = None) -> str | None:
+    """The rule a Claude identity breaks, or None. Fable is refused unless the rules entry it matches lists
+    `accounts` (the stored rules are read when `rules` is not passed); the other checks ignore the rules."""
     if agent != "claude":
         return None
     text = (model_or_key or "").lower()
     if "fable" in text:
-        return FABLE_RULE
+        entry = _fable_entry(rules if rules is not None else current_rules(), model_or_key or "")
+        return None if entry.get("accounts") else FABLE_RULE
     if "opus" in text:
         if (effort or "").lower() in OPUS_BLOCKED_EFFORT:
             return f"opus at {effort} effort is refused (owner override only)"
@@ -1439,6 +1478,8 @@ def status(now: float | None = None, only_keys: set | None = None) -> dict:
         status_name = "limited" if until else ("soft" if soft is not None and used >= soft else "ok")
         rows = []
         for account in sorted(accounts_by_agent.get(agent) or {}):
+            if not account_allowed(entry, account):
+                continue
             if account not in per_account:
                 per_account[account] = limit_snapshot(rules, now, account)
             a_until, a_scope = limit_for(rules, per_account[account], agent, None, key)

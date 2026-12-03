@@ -12,16 +12,17 @@ from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 
 CANDIDATES = ["local:fast", "local:coder", "claude:claude-haiku-5-5", "claude:claude-sonnet-5-5",
-              "claude:claude-opus-5-5", "codex"]  # never Fable: it is paid (docs/SPEC-token-gaps-2026-11-17.md G1)
+              "claude:claude-fable-5-2", "claude:claude-opus-5-5", "codex"]
+# Fable is a candidate for review kinds only, and only while its rule lists accounts (budget.model_guard).
 
 KIND_PREFERENCE = {
     "build": ["claude:claude-sonnet-5-5", "codex"],
     "fix": ["claude:claude-sonnet-5-5", "codex"],
     "test": ["claude:claude-sonnet-5-5", "claude:claude-haiku-5-5"],
-    "review": ["claude:claude-sonnet-5-5", "claude:claude-haiku-5-5"],
+    "review": ["claude:claude-sonnet-5-5", "claude:claude-fable-5-2", "claude:claude-haiku-5-5"],
     "re_review": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
-    "final_review": ["codex", "claude:claude-opus-5-5"],
-    "security_review": ["codex", "claude:claude-opus-5-5"],
+    "final_review": ["codex", "claude:claude-fable-5-2", "claude:claude-opus-5-5"],
+    "security_review": ["codex", "claude:claude-fable-5-2", "claude:claude-opus-5-5"],
     "merge": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
     "benchmark": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
     "check": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
@@ -75,10 +76,10 @@ def _kind_ok(entry: dict, kind: str) -> bool:
 
 # ---------- R1 ranking ----------
 
-def _guard(agent: str, model: str | None, key: str, kind: str) -> str | None:
+def _guard(agent: str, model: str | None, key: str, kind: str, rules: dict | None = None) -> str | None:
     """The hard model guard admission applies (budget.model_guard, no budget_override), so rank and admit agree."""
     import budget
-    return budget.model_guard(agent, model, kind, None) or budget.model_guard(agent, key, kind, None)
+    return budget.model_guard(agent, model, kind, None, rules) or budget.model_guard(agent, key, kind, None, rules)
 
 
 def rank(kind: str, *, rules: dict, stats: dict, headroom: dict, load: dict, prompt_bytes: int = 0,
@@ -98,9 +99,12 @@ def rank(kind: str, *, rules: dict, stats: dict, headroom: dict, load: dict, pro
         ok_by_rules = allowed(key, kind) if allowed else (entry is None or _kind_ok(entry, kind))
         if not ok_by_rules:
             no.append(f"{kind} not allowed for {key} by rules")
-        guard = _guard(agent, model, key, kind)
+        guard = _guard(agent, model, key, kind, rules)
         if guard:
             no.append(guard)
+        listed = (entry or {}).get("accounts") if "fable" in (model or "") else None
+        if listed and head.get("accounts_ok") is False:  # set by the caller from the allowed accounts' state
+            no.append("every account Fable may run on (" + ", ".join(listed) + ") is limited or absent")
         if agent == "claude" and "fable" in (model or "") and kind in FABLE_NEVER:
             no.append(f"rule 0: Fable never does {kind}")
         if agent == "codex" and kind not in CODEX_KINDS:

@@ -6,7 +6,7 @@ from store import db
 
 
 CODEX_MODEL = "gpt-5.6-terra"
-CLAUDE_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5")
+CLAUDE_MODELS = ("claude-sonnet-5-5", "claude-fable-5-2", "claude-opus-5-5", "claude-haiku-5-5")
 
 
 def _limited(status: dict, rules: dict, agent: str, model: str) -> bool:
@@ -15,6 +15,21 @@ def _limited(status: dict, rules: dict, agent: str, model: str) -> bool:
         return True
     row = next((item for item in status.get("models", []) if item.get("key") == key), {})
     return row.get("state") == "limited" or bool(row.get("limited_until"))
+
+
+def _profile_for(status: dict, rules: dict, model: str, kind: str) -> str | None:
+    """The runner profile to review `model` on, or None when it can't run a review now. A model whose rule lists
+    `accounts` (Fable) runs only on the first listed account that is up, so its profile is that account's."""
+    key = budget.match_key(rules, "claude", model)
+    entry = rules["models"].get(key) or {}
+    listed = entry.get("accounts")
+    if not listed and "fable" not in model:
+        return "fleet"  # every other model runs on the fleet profile, as before
+    if budget.model_guard("claude", model, kind, None, rules) or not budget.kind_allowed(entry, kind):
+        return None
+    row = next((item for item in status.get("models", []) if item.get("key") == key), {})
+    up = [a["account"] for a in row.get("accounts") or [] if a.get("state") == "ok" and a.get("account") in listed]
+    return up[0].rsplit("/", 1)[-1] if up else None
 
 
 def _excluded_by_builder(rules: dict, builder: dict, agent: str, model: str) -> bool:
@@ -29,7 +44,7 @@ def _excluded_by_builder(rules: dict, builder: dict, agent: str, model: str) -> 
 
 
 def propose(task_id: str) -> dict:
-    """Choose an independent paid reviewer; Fable is intentionally never a candidate."""
+    """Choose an independent paid reviewer. Fable is a candidate only on the accounts its rule lists."""
     with db() as c:
         task = c.execute("SELECT id, kind, agent, model, parent_id, review_of FROM tasks WHERE id=?", (task_id,)).fetchone()
         if not task:
@@ -52,6 +67,9 @@ def propose(task_id: str) -> dict:
     for model in CLAUDE_MODELS:
         if _excluded_by_builder(rules, builder, "claude", model) or _limited(status, rules, "claude", model):
             continue
-        return {"agent": "claude", "model": model, "profile": "fleet",
-                "reason": "Claude reviewer has live headroom and differs from the builder; Fable is excluded"}
-    raise HTTPException(409, "no independent non-Fable reviewer has live budget headroom")
+        profile = _profile_for(status, rules, model, kind)
+        if profile is None:
+            continue
+        return {"agent": "claude", "model": model, "profile": profile,
+                "reason": "Claude reviewer has live headroom and differs from the builder"}
+    raise HTTPException(409, "no independent reviewer has live budget headroom")

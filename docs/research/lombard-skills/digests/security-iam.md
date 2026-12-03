@@ -60,9 +60,14 @@ Eight data-platform projects per env: data lake `dlh`, ingestion `dil`, orchestr
 ## 4. How to make the common changes
 ## 5. Config keys/contracts
 ## 6. Environments, branches and deploy path
+
+Partial (stopped at time cap). README says developers never run Terraform locally; init/plan/apply run in Cloud Build after merge to `main` (`CI/README.md:19,49`). Pipelines are `lic-cicd-module-iac-pipeline` module blocks, each with a `service_account` and `branch` (`CI/main.tf:34-48`, `:94-108`). Bootstrap SA `lic-prd-bootstrap-0` runs the management, project-factory (repo name `lic-project-factory`), bootstrap pipelines (`CI/main.tf:19,47,194`). `lic-dev-resman-pf-0` is the dev data-platform deploy SA (`R/dev/main.tf:25,274`); `lic-prd-resman-dppf-0` the prd one (`PF/prd.tf:51`). The CI/ pipeline blocks for `lic-data-platform-resources` and PF were NOT located before the stop: UNVERIFIED which pipeline applies them.
 ## 7. IAM, service accounts, secrets (locations only)
 ## 8. Invariants and traps
 ## 9. Tests and local validation
 ## 10. In-flight work and doc/code contradictions
 ## 11. Stale or wrong claims in lic-cursor-rules
 ## 12. Open questions (UNVERIFIED)
+
+Sections 4, 5, 7, 8, 9, 10, 11 are NOT written; run stopped at cap. Still to do: `CI/main.tf` data-platform pipeline blocks; `R/data_share_resources.tf:591` (`google_bigquery_dataset_access`) and `R/modules/data_share_destination`; `R/prd/external_bigquery_consumers.tf`; `R/README.md`, `RESOURCE_REFERENCE.md`; `CR/domains/data-platform` IAM claims; `lic-modules` `bigquery-dataset` `iam` (authoritative?) source, not on disk.
+Leads found: key `"finance_si_data_studio_read "` has a trailing space (`R/dev/external_bigquery_consumers.tf:327`), so renaming it recreates bindings; `PF/data/projects/dev/dev-dmt-dp-dwh.yaml:211` references a prd dbt SA; `R/data_warehouse_resources.tf:163-164` warns against a parallel `dataset_iam_member` beside the authoritative `iam` map; `R/data_governance_resources.tf:83-84` says the per-tag binding replaces the whole member list; INT64 salt secret ignores `secret_data` changes (`:359-361`).

@@ -2,7 +2,8 @@
 
 Source: `docs/TOKEN-AUDIT-SPARE-2026-11-17.md`. Owner decisions (17 Nov):
 
-- **Fable is paid.** Never use it, on any kind, unless the owner overrides.
+- **Fable is paid.** Never use it, on any kind, unless the owner overrides. Superseded 2026-12-03 by
+  `docs/SPEC-fable-account.md`: Fable runs review kinds on the accounts its rule lists (fleet account only).
 - **Opus at high effort** is blocked unless the owner temporarily overrides.
 - **Opus at low or medium effort** stays allowed for final review, green light and orchestration.
 - **Orchestration** runs on code logic plus the cheapest model that can do it: Sonnet by default, Opus at low effort at most.
@@ -20,14 +21,16 @@ The owner override is the existing `budget_override` task field. It is admin sco
 
 **Behaviour.** The guard is hard-coded, like rule 0, so editing the rules on the Budget page cannot switch it off. It applies to `spawn_task`, `run_pipeline`/batch, handoff, fallbacks and reroutes.
 
-1. **Fable on any kind is refused**, unless `budget_override` is set. The error names the rule:
-   `"fable is paid: refused (owner override only)"`.
+1. **Fable is refused unless its rule lists `accounts`** (superseded 2026-12-03 by `docs/SPEC-fable-account.md`;
+   was: refused on any kind), unless `budget_override` is set. The error names the rule:
+   `"fable runs only on accounts listed in its rule's accounts (none listed): refused (owner override only)"`.
 2. **Opus with effort `high`, `xhigh` or `max` is refused**, unless `budget_override` is set.
 3. **Opus with no effort given** gets an effort set by kind, never `high`:
    - `medium` for final_review and security_review;
    - `low` for review, re_review and lead.
 4. **Opus is allowed only for these kinds:** final_review, security_review, review, re_review and lead (orchestration). Opus on build, fix, test, merge, draft, check or benchmark is refused unless overridden. This would have stopped the $11.33 SharePoint chain.
-5. **The intel controller never proposes Fable.** Remove it from `CANDIDATES`.
+5. **The intel controller never proposes Fable.** Remove it from `CANDIDATES`. (Superseded 2026-12-03: Fable is a
+   review candidate again, eligible only while an account its rule lists is up; `docs/SPEC-fable-account.md`.)
    - In `KIND_PREFERENCE`, Opus stays only for final_review and security_review, as the fallback after Codex.
    - `lead` becomes `["claude:claude-sonnet-5-5", "claude:claude-opus-5-5"]`. Opus is admitted at `low`.
 6. **Fallbacks:**

@@ -575,7 +575,8 @@ class BudgetApiTests(unittest.TestCase):
 
     def test_completing_the_limited_task_itself_keeps_the_limit(self):
         limited = self.limited_codex()
-        r = self.c.post(f"/api/tasks/{limited['id']}/complete", headers=W)
+        r = self.c.post(f"/api/tasks/{limited['id']}/complete", headers=W,
+                        json={"accept_partial": True, "reason": "closing the limited task"})
         self.assertEqual(r.json()["state"], "done")
         self.held()
         self.settle_all()

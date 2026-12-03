@@ -59,6 +59,8 @@ class RunnerCleanup(Base):
 
 class ControllerCleanup(unittest.TestCase):
     def setUp(self):
+        import store
+        store.init_db()  # cleanup records cleaned_at on the task row
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(os.path.realpath(self.tmp.name)) / "repo"
         make_repo(self.repo)

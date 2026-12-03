@@ -6,6 +6,7 @@ import json
 import time
 
 import budget
+import lineage
 from lineage import (
     FAILURE_STATES,
     RUNNING,
@@ -52,6 +53,9 @@ def task_view(row, ctx: "DisplayContext | None" = None) -> dict:
     t["cost_source"] = latest_source or (
         t["usage"].get("cost_source") if isinstance(t["usage"], dict) else None) or None
     derive_reason(t)
+    hint = lineage.MERGE_HINTS.get(t["id"])
+    if hint:
+        t["merge_hint"] = hint
     t["display"] = live_display(t, ctx=ctx)
     return t
 
@@ -131,7 +135,7 @@ def live_display(t: dict, now: float | None = None, ctx: DisplayContext | None =
     successful attempt (row 5), a retry child (row 6) and the account's current limit state (rows 9-10).
     Pass one `ctx` for a batch of rows."""
     now = time.time() if now is None else now
-    shown = display_status(t, now=now)
+    shown = display_status(t, now=now, merge_hint=lineage.MERGE_HINTS.get(t.get("id")))
     state = t.get("state")
     ctx = ctx or DisplayContext(now)
     # Row 1 wins for every state: a finished attempt of a merged work item reads Merged too. A running attempt
@@ -140,7 +144,7 @@ def live_display(t: dict, now: float | None = None, ctx: DisplayContext | None =
         merged = ctx.root_outcome(t["id"])
         if merged and merged.get("kind") == "merged":
             return outcome_display(merged)
-    if state not in ("failed", "interrupted", "blocked"):
+    if state not in ("failed", "interrupted", "blocked", "capped"):
         return shown  # running, review, done, awaiting_approval, cancelled: no failure to rescue
     if t.get("resolution"):
         return shown
@@ -215,7 +219,7 @@ def moved_to(task: dict) -> str | None:
 
 WORK_COLUMNS = ("id,parent_id,link,title,agent,model,state,failure_reason,resets_at,resolution,outcome,hidden,"
                 "created_at,updated_at,started_at,ended_at,runs,gate,gate_result,exit_code,error,kind,account_label,"
-                "launch_extra,node_id,account,budget_identity,"
+                "launch_extra,node_id,account,budget_identity,review_of,"
                 # The end of the output is where a usage-limit message sits (same slice derive_reason uses).
                 "CASE WHEN failure_reason IS NULL AND state IN ('failed','blocked','interrupted','cancelled') "
                 "THEN substr(result,-4000) END AS result")

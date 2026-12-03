@@ -24,10 +24,10 @@ from store import db
 NOW = 1_800_000_000.0
 
 
-def ds(**kw):
+def ds(merge_hint=None, **kw):
     base = {"id": "t-1", "state": "failed", "agent": "claude", "failure_reason": None, "resets_at": None,
             "resolution": None, "ended_at": NOW - 10}
-    return lineage.display_status(base | kw, now=NOW)
+    return lineage.display_status(base | kw, now=NOW, merge_hint=merge_hint)
 
 
 class MatrixTests(unittest.TestCase):

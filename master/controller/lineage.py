@@ -12,9 +12,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 LINKS = ("retry", "resume", "review", "fix", "merge", "check")
 # "stalled": the controller stopped a dead or idle run (docs/SPEC-stall-reroute.md 12.5, 12.6)
 REASONS = ("limit", "gate_failed", "denied", "error", "interrupted", "cancelled", "stalled", "loop",
-           "auth", "credit", "provider_error", "cost_cap", "project_config")  # the last five: opencode runs (docs/SPEC-opencode-builder.md A6)
+           "auth", "credit", "provider_error", "cost_cap", "project_config",  # opencode runs (docs/SPEC-opencode-builder.md A6)
+           "start_refused")  # the runner refused to start the task (docs/SPEC-dashboard-fixes.md D3b)
 OPENCODE_REASON_RE = re.compile(r"^opencode_(auth|credit|provider_error|cost_cap|project_config)\b")
-RESOLUTION_KINDS = ("resolved_by", "dismissed", "done_elsewhere", "handed_off")
+RESOLUTION_KINDS = ("resolved_by", "dismissed", "done_elsewhere", "handed_off", "accepted_partial")
 # Set by the controller during a limit handoff (docs/SPEC-limit-handoff.md 4.3): `handing_off` is the claim,
 # `handed_off` the result. Neither can be overwritten by /resolve, and a handed-off task can't be resumed.
 HANDOFF_KINDS = ("handing_off", "handed_off")
@@ -23,6 +24,12 @@ FAILURE_STATES = {"failed", "blocked", "interrupted", "cancelled"}
 RUNNING = {"queued": "Queued", "starting": "Starting", "working": "Working"}
 # A successful attempt linked like this continues the work of the attempt it follows.
 CHAIN_LINKS = {"retry", "resume", "fix"}
+# A `review` task of these kinds only reads code; its finished state is not "ready to merge".
+READ_ONLY_REVIEW_KINDS = ("review", "re_review", "final_review", "security_review", "check")
+# Findings of merge_close's sweep, task id -> "merged" | "merged_unproven" | "no_branch". In memory only. The sweep
+# replaces the whole dict (`lineage.MERGE_HINTS = hints`), so read it through the module at call time, never copy it.
+MERGE_HINTS: dict[str, str] = {}
+START_REFUSED_PREFIX = re.compile(r"^\s*could not start:\s*", re.IGNORECASE)
 COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 
@@ -92,6 +99,8 @@ def failure_reason(task: dict, job: dict | None = None, state: str | None = None
         return "denied"
     if task.get("failure_reason") == "loop":
         return "loop"  # set by the runner's loop cut (Part G 5)
+    if task.get("failure_reason") == "start_refused":
+        return "start_refused"  # written by the start path; the runner's text stays in `error`
     if task.get("failure_reason") == "stalled":
         # Only ever set explicitly by the stall stop (Part E 12.6); a resumed run clears it.
         return "stalled"
@@ -158,11 +167,13 @@ def clock(ts: float, tz: datetime.tzinfo | None = None) -> str:
 LIKELY_RESET_SECONDS = 5 * 3600  # Claude's usage windows are 5 hours
 
 
-def display_status(task: dict, tz: datetime.tzinfo | None = None, now: float | None = None) -> dict:
+def display_status(task: dict, tz: datetime.tzinfo | None = None, now: float | None = None,
+                   merge_hint: str | None = None) -> dict:
     """{"tone", "label"} for a task row: what to show a person.
 
     `tz` only affects the reset clock time; `now` (default: the current time) decides whether a limit pause
-    is still in the future, so the function stays pure and testable.
+    is still in the future, so the function stays pure and testable. `merge_hint` is the sweep's finding for this task
+    (MERGE_HINTS); it only matters for `review` and `gate_failed` tasks that have no resolution.
     """
     now = time.time() if now is None else now
     state = task.get("state")
@@ -185,6 +196,10 @@ def display_status(task: dict, tz: datetime.tzinfo | None = None, now: float | N
         return {"tone": "resolved", "label": f"Handed off → {to}"}
     if kind == "handing_off":
         return {"tone": "running", "label": "Handing off"}
+    if kind == "accepted_partial":
+        return {"tone": "resolved", "label": "Accepted as partial"}
+    if state == "capped":
+        return {"tone": "attention", "label": "Capped, needs a decision"}
     reason = task.get("failure_reason")
     if state == "blocked":
         return {"tone": "attention", "label": "Blocked: needs approval"}
@@ -201,12 +216,23 @@ def display_status(task: dict, tz: datetime.tzinfo | None = None, now: float | N
             return {"tone": "paused", "label": "Paused: usage limit"}
         if state == "interrupted" or reason == "interrupted":
             return {"tone": "attention", "label": "Interrupted"}
+        if reason == "start_refused":
+            first = START_REFUSED_PREFIX.sub("", str(task.get("error") or "")).strip().split("\n")[0].strip()[:80]
+            return {"tone": "attention", "label": f"Could not start: {first}" if first else "Could not start"}
+        if reason == "gate_failed" and merge_hint == "merged":
+            return {"tone": "attention", "label": "Merged after failure: check"}
         label = {"gate_failed": "Failed: gate", "error": "Failed: error", "denied": "Failed: denied",
                  "stalled": "Failed: stalled", "loop": "Failed: loop",
                  "auth": "Failed: Zen sign-in", "credit": "Failed: Zen credit", "provider_error": "Failed: provider",
                  "cost_cap": "Failed: cost cap", "project_config": "Failed: repo has OpenCode config"}.get(reason, "Failed")
         return {"tone": "attention", "label": label}
     if state == "review":
+        if task.get("kind") in READ_ONLY_REVIEW_KINDS or task.get("review_of"):
+            return {"tone": "resolved", "label": "Review finished"}
+        if merge_hint == "merged_unproven":
+            return {"tone": "attention", "label": "Merged? check"}
+        if merge_hint == "no_branch":
+            return {"tone": "attention", "label": "Branch gone: check"}
         return {"tone": "ok", "label": "Ready for review"}
     if state == "done":
         return {"tone": "ok", "label": "Done"}
@@ -230,7 +256,7 @@ def resolution_targets(success: dict, items: dict[str, dict]) -> list[str]:
         chain.add(current["id"])
     out = []
     for item in items.values():
-        if item["id"] == success["id"] or item.get("state") not in ("failed", "interrupted", "blocked"):
+        if item["id"] == success["id"] or item.get("state") not in ("failed", "interrupted", "blocked", "capped"):
             continue
         if _json(item.get("resolution")):
             continue

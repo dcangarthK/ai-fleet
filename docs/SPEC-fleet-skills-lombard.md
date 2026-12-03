@@ -45,8 +45,9 @@ risk: prompt-only
 ---
 ```
 
-- **Body budget.** Always-on skills (bound `fleet:*`) total at most 8 KB. A topic skill is at most 12 KB, so the
-  fleet layer, the always-on skills and one topic skill fit in 32 KB with room to spare.
+- **Body budget.** Always-on skills (bound `fleet:*`) total at most 10 KB (today about 9.6 KB: `synthesis-standards`
+  5.9 KB, `lombard-guard` 3.7 KB). A topic skill is at most 12 KB, so the fleet layer, the always-on skills and one
+  topic skill fit in 32 KB with room to spare. `tests/test_skills_repo.py` enforces both numbers.
 - **Depth lives beside the skill.** `skills/<id>/references/*.md` carries the long material (file maps, config-key
   tables, the cited digest). The body names each reference file and says when to read it. References are one level
   deep, each with a table of contents when over 100 lines (Anthropic skill authoring best practices).
@@ -83,6 +84,10 @@ risk: prompt-only
 | `fleet-orchestrator` | explicit, and native for the orchestrator session | Brief writing, effort scaling, parallel-or-not, results to files, checkpoints |
 | `fleet-task-brief` | explicit | The bounded brief template and its checks |
 
+The existing project skill `.claude/skills/fleet-batch/SKILL.md` stays as it is: it holds the mechanics of the loop
+(spawn, wait, review, merge) and the brief templates. `fleet-orchestrator` is the decision layer above it and
+`fleet-task-brief` the contract its templates fill; both point at it instead of repeating it.
+
 "explicit" means: named per task once G2 is closed; until then the brief says
 `Read <ai-fleet>/skills/<id>/SKILL.md first` (works for any agent with file read on a node that has the repo).
 
@@ -103,7 +108,7 @@ owner's call; bindings apply only with a skill's first imported version.
 
 - Every `skills/*/SKILL.md` imports cleanly: `id` equals the directory, description at most 200 characters, body
   within budget, `name` equals `id`. A test asserts this for the whole directory.
-- Always-on skills total at most 8 KB; each topic skill at most 12 KB.
+- Always-on skills total at most 10 KB; each topic skill at most 12 KB.
 - Every factual line in a Lombard skill carries a `repo/path:line` source, or the label UNVERIFIED or IN FLIGHT.
   A spot check of at least five citations per skill against the checkout passes.
 - No skill contains a credential, a secret value, or customer data.

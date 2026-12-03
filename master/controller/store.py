@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS limit_resets (
 CREATE TABLE IF NOT EXISTS plan_items (
     work_item TEXT PRIMARY KEY, next_steps TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'open',
     updated_at REAL NOT NULL, revision INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS plan_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, work_item TEXT, at REAL, by TEXT, text TEXT, supersedes INTEGER);
+CREATE INDEX IF NOT EXISTS plan_decisions_item ON plan_decisions (work_item);
+CREATE UNIQUE INDEX IF NOT EXISTS plan_decisions_supersedes ON plan_decisions (supersedes) WHERE supersedes IS NOT NULL;
 CREATE TABLE IF NOT EXISTS plan_state (
     id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS decisions (
@@ -135,7 +139,9 @@ MIGRATIONS = {
               # detail, nudged_at, escalated, waiting, overrun_at}
               "stall": "TEXT",
               # Part G 4: a queued task that failed on a limit waits until this time (the limit's reset)
-              "not_before": "REAL"},
+              "not_before": "REAL",
+              # work-item linkage (docs/SPEC-controller-intelligence.md C3): nullable; task admission writes it
+              "work_item": "TEXT"},
     # the run's budget identity and, for a usage-limit failure, when it resets: the breaker's evidence, which
     # later cancelling, completing or resuming of the task cannot erase; `account` is whose limit it was
     # (null on older rows, which then hold every account of the agent)
@@ -144,7 +150,8 @@ MIGRATIONS = {
     "call_usage": {"outcome": "TEXT", "logprob_min": "REAL", "logprob_mean": "REAL"},
     "pipelines": {"require_trusted": "INTEGER DEFAULT 1", "trusted_roles": "TEXT DEFAULT '[]'", "bypass": "INTEGER DEFAULT 0",
                   "budget": "TEXT DEFAULT '{}'"},
-    "plan_items": {"revision": "INTEGER NOT NULL DEFAULT 1"},
+    # contract: JSON object (docs/SPEC-controller-intelligence.md C4); null when none was stored
+    "plan_items": {"revision": "INTEGER NOT NULL DEFAULT 1", "contract": "TEXT"},
     "eval_runs": {"engine": "TEXT DEFAULT 'ollama'"},
     "leader": {"plan_revision": "INTEGER DEFAULT 0", "halted": "INTEGER NOT NULL DEFAULT 0"},
 }

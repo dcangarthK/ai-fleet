@@ -149,7 +149,7 @@ def report_activity(body: ActivityIn, request: Request) -> dict:
         raise HTTPException(400, f"status must be one of {list(ACTIVITY_STATUSES)}")
     if body.kind is not None and body.kind not in ACTIVITY_KINDS:
         raise HTTPException(400, f"kind must be one of {sorted(ACTIVITY_KINDS)}")
-    if body.account_label is not None and body.account_label not in known_labels():
+    if body.account_label is not None and body.account_label not in known_labels() | set(known_accounts()):
         raise HTTPException(400, f"unknown account label {body.account_label}")
     if body.model is not None and not MODEL_RE.fullmatch(body.model):
         raise HTTPException(400, "model must be a model name")

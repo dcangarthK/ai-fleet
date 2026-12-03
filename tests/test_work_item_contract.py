@@ -194,9 +194,10 @@ class ViewTests(ContractBase):
     def test_contract_view_has_keys_decisions_and_total(self):
         self.put(contract=CONTRACT)
         did = self.decide("one").json()["decisions"][0]["id"]
-        self.decide("two", supersedes=did)
+        second = self.decide("two", supersedes=did).json()["decisions"][0]["id"]
         view = leader.contract_view("w-1")
-        self.assertEqual((view["goal"], view["decisions"], view["decisions_total"]), ("Ship the thing", [{"id": 2, "text": "two"}], 2))
+        self.assertEqual((view["goal"], view["decisions"], view["decisions_total"]),
+                         ("Ship the thing", [{"id": second, "text": "two"}], 2))
 
     def test_contract_view_without_contract_has_empty_parts(self):
         self.put()
@@ -225,12 +226,19 @@ class ContractBlockTests(unittest.TestCase):
 
     def test_block_has_expected_lines(self):
         block = briefs.contract_block(self.VIEW | {"work_item": "w-1"})
-        self.assertEqual(block.splitlines(), ["Work item: w-1", "Goal: Ship it", "Decisions in force:", "- use A (d1)",
-                                              "- use B (d2)", "Read first: a.md, b.md", "Do not touch: x.py"])
+        self.assertEqual(block.splitlines(), ["Work item: w-1", "Goal: Ship it", "Target branch: main",
+                                              "Decisions in force:", "- use A (d1)", "- use B (d2)",
+                                              "Read first: a.md, b.md", "Do not touch: x.py"])
 
-    def test_target_branch_line_when_single_repo(self):
-        block = briefs.contract_block(self.VIEW | {"work_item": "w-1"}, repo="/r")
-        self.assertIn("Target branch: main", block.splitlines())
+    def test_target_branch_line_for_the_named_repo(self):
+        view = self.VIEW | {"work_item": "w-1", "repos": [{"repo": "/r", "target_branch": "main"},
+                                                          {"repo": "/s", "target_branch": "dev"}]}
+        self.assertIn("Target branch: dev", briefs.contract_block(view, repo="/s/").splitlines())
+
+    def test_no_target_branch_line_when_repo_ambiguous(self):
+        view = self.VIEW | {"work_item": "w-1", "repos": [{"repo": "/r", "target_branch": "main"},
+                                                          {"repo": "/s", "target_branch": "dev"}]}
+        self.assertNotIn("Target branch", briefs.contract_block(view))
 
     def test_empty_parts_are_left_out(self):
         block = briefs.contract_block({"work_item": "w-1", "goal": "g", "decisions": [], "decisions_total": 0})

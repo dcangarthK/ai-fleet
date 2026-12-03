@@ -6,6 +6,7 @@ import { ErrorBanner } from "../bits";
 import { describeRequest } from "../../lib/request";
 import { FOLLOW_KINDS, followUpBody, followUpError } from "../../lib/spawn";
 import { isCommitHash, type DetailAttempt } from "../../lib/work";
+import { acceptPartialBody, completeControl, REASON_MAX } from "../../lib/complete";
 import { SpawnPreview } from "./SpawnPreview";
 
 const LIVE = new Set(["queued", "awaiting_approval", "starting", "working", "blocked"]);
@@ -40,9 +41,22 @@ export function Actions({ root, attempt, repo }: { root: string; attempt: Detail
       await run(() => post(`/api/tasks/${attempt.id}/cancel`));
     }
   }
+  const cc = completeControl(attempt.state);
+  const [partialOpen, setPartialOpen] = useState(false);
+  const [partialReason, setPartialReason] = useState("");
   async function complete() {
+    if (cc.needsReason) { setPartialOpen((v) => !v); return; }
     if (await confirm({ title: "Mark complete?", message: `${attempt.id} is closed as done.`, confirmLabel: "Complete" })) {
       await run(() => post(`/api/tasks/${attempt.id}/complete`));
+    }
+  }
+  async function acceptPartial() {
+    const r = acceptPartialBody(partialReason);
+    if ("error" in r) { setErr(r.error); return; }
+    setErr(null);
+    const path = `/api/tasks/${attempt.id}/complete`;
+    if (await confirm({ title: "Accept as partial?", message: describeRequest("POST", path, r.body), confirmLabel: "Accept as partial" })) {
+      if ((await run(() => post(path, r.body))) !== undefined) { setPartialOpen(false); setPartialReason(""); }
     }
   }
   const waiting = attempt.state === "blocked" || attempt.state === "awaiting_approval";
@@ -94,7 +108,7 @@ export function Actions({ root, attempt, repo }: { root: string; attempt: Detail
         <Input aria-label="Message to the agent" placeholder="Message this attempt" value={text} disabled={!RESUMABLE.has(attempt.state)} onChange={(e) => setText(e.target.value)} />
         <Button disabled={busy || !text.trim() || !RESUMABLE.has(attempt.state)} onClick={send}>Send</Button>
         <Button variant="danger" disabled={busy || !live} onClick={cancel}>Cancel</Button>
-        <Button disabled={busy || live} onClick={complete}>Complete</Button>
+        <Button aria-expanded={cc.needsReason ? partialOpen : undefined} disabled={busy || cc.disabled} onClick={complete}>{cc.label}</Button>
         {waiting && <Button variant="primary" disabled={busy} onClick={approve}>Approve</Button>}
         {waiting && <Button variant="danger" disabled={busy} onClick={reject}>Reject</Button>}
         <Button aria-expanded={resolving} disabled={busy} onClick={() => setResolving((v) => !v)}>Resolve</Button>
@@ -102,6 +116,12 @@ export function Actions({ root, attempt, repo }: { root: string; attempt: Detail
         <Button variant="danger" disabled={busy || live} onClick={cleanup}>Clean up</Button>
         <Button aria-expanded={follow} onClick={() => setFollow((v) => !v)}>Spawn follow-up</Button>
       </div>
+      {partialOpen && cc.needsReason && (
+        <div className="row">
+          <Field label="Why is this good enough?" error={err}>{(p) => <Input {...p} maxLength={REASON_MAX} value={partialReason} onChange={(e) => setPartialReason(e.target.value)} />}</Field>
+          <Button variant="primary" disabled={busy} onClick={acceptPartial}>Accept as partial</Button>
+        </div>
+      )}
       {resolving && (
         <div className="row">
           <Field label="Resolution">{(p) => <Select {...p} value={resKind} onChange={(e) => setResKind(e.target.value)}>{["dismissed", "done_elsewhere"].map((k) => <option key={k}>{k}</option>)}</Select>}</Field>

@@ -47,7 +47,7 @@ class UiApiTests(LiveBase):
     def setUp(self):
         super().setUp()
         with db() as c:
-            c.execute("DELETE FROM tasks WHERE id IN (?,?)", (ROOT, CHILD))
+            c.execute("DELETE FROM tasks WHERE id IN (?,?,?)", (ROOT, CHILD, "t-dd55ee66"))
             c.execute("DELETE FROM roles WHERE name='zzrole'")
         put_task(ROOT, title="Greeting revamp", created=time.time() - 10, result="root result")
         put_task(CHILD, parent=ROOT, title="Fix attempt", state="failed", kind="fix", stage="fix-1",

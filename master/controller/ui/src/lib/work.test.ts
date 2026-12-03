@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { citesIn, deriveChain, filterWork, findWorkRoot, normStage, parseFindings, parseVerdict, splitCitations, splitDiff, type DetailAttempt } from "./work";
+import { citesIn, deriveChain, filterWork, gateRounds, gateText, findWorkRoot, normStage, parseFindings, parseVerdict, splitCitations, splitDiff, type DetailAttempt } from "./work";
 import type { WorkItem } from "./lineage";
 
 const att = (o: Partial<DetailAttempt>): DetailAttempt => ({
@@ -22,6 +22,34 @@ describe("work", () => {
   it("marks failed gate", () => {
     const c = deriveChain({ attempts: [att({ stage: "build", gate: { passed: false, tail: "" } })], chain: null });
     expect(c.find((s) => s.name === "gate")?.detail).toBe("failed, 1 of 3");
+  });
+  it("gated build plus gateless review reads passed, round 1, never running", () => {
+    const c = deriveChain({ attempts: [att({ id: "b", stage: "build", gate: { passed: true, tail: "" } }), att({ id: "r", stage: "review", state: "review", gate: null })], chain: null });
+    expect(c.find((s) => s.name === "gate")?.detail).toBe("passed, round 1");
+  });
+  it("attempts without a real gate result show no gate stage and say No gate", () => {
+    expect(gateRounds([att({ gate: null })]).rounds).toBe(0);
+    expect(gateText(gateRounds([att({ gate: null })])).text).toBe("No gate");
+    expect(deriveChain({ attempts: [att({ stage: "build" })], chain: null }).some((s) => s.name === "gate")).toBe(false);
+  });
+  it("not_run counts as a round, reads Gate did not run, bad tone", () => {
+    const g = gateRounds([att({ gate: { passed: false, state: "not_run", tail: "" } })]);
+    expect(g.rounds).toBe(1);
+    expect(gateText(g)).toEqual({ text: "Gate did not run", tone: "bad" });
+    const c = deriveChain({ attempts: [att({ stage: "build", gate: { passed: false, state: "not_run", tail: "" } })], chain: null });
+    expect(c.find((s) => s.name === "gate")).toMatchObject({ detail: "did not run", status: "bad" });
+  });
+  it("a planned gate stage with zero rounds on finished work is not shown", () => {
+    const plan = [{ stage: "build", agent: "x" }, { stage: "gate", agent: "x" }];
+    expect(deriveChain({ attempts: [att({ stage: "build", state: "done" })], chain: plan }).some((s) => s.name === "gate")).toBe(false);
+  });
+  it("a planned gate stage stays while an attempt is still active", () => {
+    const plan = [{ stage: "build", agent: "x" }, { stage: "gate", agent: "x" }];
+    expect(deriveChain({ attempts: [att({ stage: "build", state: "working" })], chain: plan }).some((s) => s.name === "gate")).toBe(true);
+  });
+  it("a capped attempt is a bad stage", () => {
+    const c = deriveChain({ attempts: [att({ stage: "build", state: "capped" })], chain: null });
+    expect(c[0].status).toBe("bad");
   });
   it("parses findings and cites", () => {
     const f = parseFindings("HIGH: bad thing [L12]\n  more detail\nLOW: nit");

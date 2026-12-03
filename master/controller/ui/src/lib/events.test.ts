@@ -1,8 +1,47 @@
 import { describe, expect, it } from "vitest";
 import type { FleetEvent } from "./api";
 import { EVENTS_URL, newestFirst } from "./data";
+import { collapseEvents, describeEvent } from "./events";
 
 const ev = (id: number): FleetEvent => ({ id, ts: id, task_id: null, type: "t", data: null });
+
+describe("event sentences", () => {
+  it.each([
+    ["service.alert", { node: "m1", service: "ollama", reason: "down" }, /ollama/],
+    ["service.heal", { node: "m1", service: "ollama" }, /ollama/],
+    ["node.disk_low", { node: "m1", state: "started" }, /disk/i],
+    ["budget.rules_invalid", { error: "bad json" }, /rules/i],
+    ["budget.limit_reset", { account: "spare" }, /spare/],
+  ])("%s reads as a sentence", (type, data, re) => {
+    const text = describeEvent(type, data);
+    expect(text).toMatch(re);
+    expect(text).not.toBe(type);
+  });
+  it("unknown types read as words", () => {
+    expect(describeEvent("foo.bar_baz", { node: "n1" })).toBe("Foo bar baz (n1)");
+    expect(describeEvent("foo.bar_baz", null)).toBe("Foo bar baz");
+  });
+  it("still describes known task events", () => {
+    expect(describeEvent("task.failed", { title: "X" })).toBe("“X” failed");
+  });
+});
+
+describe("collapseEvents", () => {
+  const e = (id: number, type: string, task_id: string | null = null): FleetEvent => ({ id, ts: id, task_id, type, data: null });
+  it("collapses five identical consecutive rows into one with a count", () => {
+    const rows = collapseEvents([1, 2, 3, 4, 5].map((i) => e(i, "service.alert")));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].count).toBe(5);
+    expect(rows[0].event.id).toBe(1);
+  });
+  it("keeps different types and subjects apart", () => {
+    const rows = collapseEvents([e(4, "a"), e(3, "a", "t-1"), e(2, "b"), e(1, "a")]);
+    expect(rows.map((r) => r.count)).toEqual([1, 1, 1, 1]);
+  });
+  it("only collapses consecutive rows", () => {
+    expect(collapseEvents([e(3, "a"), e(2, "b"), e(1, "a")])).toHaveLength(3);
+  });
+});
 
 describe("events feed", () => {
   it("asks for the newest events, without after", () => {

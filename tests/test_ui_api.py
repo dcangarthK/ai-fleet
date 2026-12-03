@@ -230,6 +230,36 @@ class UiApiTests(LiveBase):
         self.assertEqual([a["id"] for a in body["attempts"]], [ROOT])
         self.assertTrue(body["truncated"])
 
+    def test_gate_summary_is_none_for_no_gate_and_skipped(self):
+        for state in ("no_gate", "skipped"):
+            with self.subTest(state=state):
+                self.assertIsNone(ui_api._gate_summary({"state": state, "output_tail": ""}))
+
+    def test_gate_summary_not_run_is_a_failed_state(self):
+        got = ui_api._gate_summary({"state": "not_run", "output_tail": "no report"})
+        self.assertEqual((got["passed"], got["state"]), (False, "not_run"))
+        self.assertIn("no report", got["tail"])
+
+    def test_gate_summary_keeps_passed_and_failed_shapes(self):
+        self.assertTrue(ui_api._gate_summary({"state": "passed", "output_tail": ""})["passed"])
+        self.assertIs(ui_api._gate_summary({"passed": False, "output": "x"})["passed"], False)
+
+    def test_work_gateless_review_after_gated_build_has_no_gate(self):
+        put_task("t-dd55ee66", parent=ROOT, state="review", kind="review", stage="review-1", link="review",
+                 gate_result='{"state": "no_gate", "output_tail": ""}')
+        attempts = {a["id"]: a for a in self.c.get(f"/api/work/{ROOT}").json()["attempts"]}
+        self.assertIsNone(attempts["t-dd55ee66"]["gate"])
+
+    def test_work_skipped_gate_has_no_gate(self):
+        put_task(ROOT, title="Greeting revamp", gate_result='{"state": "skipped", "output_tail": ""}')
+        attempts = {a["id"]: a for a in self.c.get(f"/api/work/{ROOT}").json()["attempts"]}
+        self.assertIsNone(attempts[ROOT]["gate"])
+
+    def test_work_not_run_gate_reports_state(self):
+        put_task(ROOT, title="Greeting revamp", gate_result='{"state": "not_run", "output_tail": ""}')
+        attempts = {a["id"]: a for a in self.c.get(f"/api/work/{ROOT}").json()["attempts"]}
+        self.assertEqual(attempts[ROOT]["gate"]["state"], "not_run")
+
     def test_ask_503_when_fast_unavailable(self):
         async def down(role, system, user):
             raise ConnectionError("no gateway")

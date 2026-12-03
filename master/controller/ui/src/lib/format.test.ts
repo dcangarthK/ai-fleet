@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FleetNode, Task } from "./api";
 import { errorText } from "./api";
-import { ago, canonicalRef, duration, inTab, isTrustedModel, nodeSignal, trustReason, pctText, taskActions } from "./format";
+import { ago, canonicalRef, duration, inTab, isTrustedModel, needsYou, nodeSignal, STATE, stateLabelOf, trustReason, pctText, taskActions } from "./format";
 
 describe("grounding formatting", () => {
   it("formats rates", () => {
@@ -81,6 +81,27 @@ describe("format", () => {
     const a = taskActions(task({ state: "review", branch: "fleet/t" }));
     expect(a).toMatchObject({ approve: false, cancel: false, complete: true, cleanup: true, message: true, diff: true });
     expect(taskActions(task({ state: "awaiting_approval" })).approve).toBe(true);
+  });
+
+  it("capped is a first-class state", () => {
+    expect(STATE.capped.label).toBe("Capped");
+    expect(inTab(task({ state: "capped" }), "problems")).toBe(true);
+    expect(needsYou(task({ state: "capped" }))).toBe(true);
+    expect(needsYou(task({ state: "capped", resolution: { kind: "dismissed", at: 1 } }))).toBe(false);
+    const a = taskActions(task({ state: "capped" }));
+    expect(a).toMatchObject({ complete: true, resolve: true, message: true });
+  });
+
+  it("complete is off on done and cancelled", () => {
+    expect(taskActions(task({ state: "done" })).complete).toBe(false);
+    expect(taskActions(task({ state: "cancelled" })).complete).toBe(false);
+  });
+
+  it("shows the server label for a review task", () => {
+    const display = { tone: "resolved" as const, label: "Review finished" };
+    expect(stateLabelOf(task({ state: "review", display }))).toBe("Review finished");
+    expect(stateLabelOf(task({ state: "capped", display: { tone: "attention", label: "Capped, needs a decision" } }))).toBe("Capped, needs a decision");
+    expect(stateLabelOf(task({ state: "working" }))).toBe("Working");
   });
 
   it("errorText", () => {

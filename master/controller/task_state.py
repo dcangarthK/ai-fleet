@@ -138,6 +138,18 @@ def auto_resolve(task_id: str) -> None:
         emit(target, "task.resolved", {"title": items[target]["title"], "kind": "resolved_by", "by_task": task_id})
 
 
+SUPERSEDABLE = ("failed", "interrupted", "blocked", "capped")  # dashboard spec D3d: what `supersedes` may name
+
+
+def mark_superseded(c, target: str, task_id: str, title: str, at: float) -> bool:
+    """Dashboard spec D3d: inside the caller's transaction, resolve `target` as resolved_by the task being created,
+    only while it is still supersedable and unresolved. Returns whether it was written; the caller emits the event."""
+    blob = json.dumps({"kind": "resolved_by", "task_id": task_id, "title": title, "at": at})
+    marks = ",".join("?" * len(SUPERSEDABLE))
+    return c.execute(f"UPDATE tasks SET resolution=?, updated_at=? WHERE id=? AND resolution IS NULL "
+                     f"AND state IN ({marks})", (blob, at, target, *SUPERSEDABLE)).rowcount == 1
+
+
 def close_run(task: dict, end: float) -> dict:
     """Fields that add the current run's duration to agent_seconds and mark the run closed."""
     start = task.get("run_started_at")

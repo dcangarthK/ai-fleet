@@ -1,4 +1,5 @@
-"""Model guard at admission (docs/SPEC-token-gaps-2026-11-17.md G1): Fable and Opus effort/kind.
+"""Model guard at admission (docs/SPEC-token-gaps-2026-11-17.md G1): Fable accounts and rule 0. Opus is not
+guarded (owner 2026-12-04): any kind, any effort, governed only by its rules entry.
 Run: uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest -v tests/test_model_guard.py
 """
 import copy
@@ -14,7 +15,7 @@ import controller  # noqa: E402
 import intel  # noqa: E402
 import store  # noqa: E402
 
-FABLE, OPUS = "claude-fable-5-2", "claude-opus-5-5"
+FABLE, OPUS, HAIKU = "claude-fable-5-2", "claude-opus-5-5", "claude-haiku-5-5"
 KINDS = ["build", "fix", "test", "review", "re_review", "final_review", "security_review", "merge", "benchmark",
          "draft", "check", "lead"]
 
@@ -133,42 +134,73 @@ class ModelGuardTests(unittest.TestCase):
         for kind in ("final_review", "security_review"):
             self.assertEqual(admit(kind, OPUS)["effort"], "medium")
 
-    def test_opus_high_effort_refused_unless_override(self):
-        for effort in ("high", "xhigh", "max"):
-            refused(self, "final_review", OPUS, effort)
-        d = admit("final_review", OPUS, "high", override=True)
-        self.assertEqual(d["effort"], "high")
-        self.assertTrue(d["routed_why"].startswith("owner override: "))
+    def test_opus_explicit_high_xhigh_max_effort_is_kept_without_override(self):
+        for kind in ("final_review", "security_review", "build"):
+            for effort in ("high", "xhigh", "max"):
+                with self.subTest(kind=kind, effort=effort):
+                    d = admit(kind, OPUS, effort)
+                    self.assertEqual(d["effort"], effort)
+                    self.assertIsNone(d["routed_why"])
 
-    def test_opus_build_refused_unless_override(self):
-        refused(self, "build", OPUS, "medium")
-        for kind in ("fix", "test", "merge", "benchmark"):
-            refused(self, kind, OPUS, "low")
-        d = admit("build", OPUS, "medium", override=True)
-        self.assertEqual(d["model"], OPUS)
-        self.assertIn("owner override", d["routed_why"])
+    def test_opus_runs_every_kind_but_check_and_draft_without_override(self):
+        for kind in ("build", "fix", "test", "merge", "benchmark", "review", "re_review", "final_review",
+                     "security_review", "lead"):
+            with self.subTest(kind=kind):
+                d = admit(kind, OPUS, "medium")
+                self.assertEqual((d["model"], d["effort"], d["routed_why"]), (OPUS, "medium", None))
 
-    def test_opus_check_and_draft_refused_by_guard_and_override_admits(self):
-        for kind in ("check", "draft"):
-            refused(self, kind, OPUS, "low")
+    def test_opus_build_fix_test_without_effort_resolve_to_medium(self):
+        for kind in ("build", "fix", "test"):
+            self.assertEqual(admit(kind, OPUS)["effort"], "medium")
+
+    def test_opus_other_kinds_without_effort_resolve_to_low(self):
+        for kind in ("merge", "benchmark", "review"):
+            self.assertEqual(admit(kind, OPUS)["effort"], "low")
+
+    def test_opus_kind_permission_comes_only_from_its_rules_entry(self):
+        rules = copy.deepcopy(budget.DEFAULT_RULES)
+        self.assertEqual(rules["models"]["claude:claude-opus-*"]["kinds"], ["*"])
+        self.assertNotIn("accounts", rules["models"]["claude:claude-opus-*"])
+        rules["models"]["claude:claude-opus-*"]["kinds"] = ["review"]
+        with mock.patch.object(budget, "current_rules", return_value=rules):
+            with self.assertRaises(budget.Refusal) as caught:
+                admit("build", OPUS, "medium")
+            self.assertIsNone(caught.exception.refused_by)
+            self.assertIn("reserved for [review]", caught.exception.message)
+            self.assertEqual(admit("review", OPUS)["model"], OPUS)
+
+    def test_opus_check_is_refused_as_a_paid_check_not_by_the_guard(self):
+        with self.assertRaises(budget.Refusal) as caught:
+            admit("check", OPUS, "low")
+        self.assertIn("checks never run on paid models", caught.exception.message)
+        self.assertIsNone(caught.exception.refused_by)
+
+    def test_opus_draft_downgrades_to_haiku_and_override_keeps_opus(self):
+        d = admit("draft", OPUS, "low")
+        self.assertEqual((d["model"], d["routed_from"]), (HAIKU, f"claude:{OPUS}"))
         d = admit("draft", OPUS, "low", override=True)
         self.assertEqual(d["model"], OPUS)
-        self.assertIn("owner override", d["routed_why"])
         self.assertIsNone(d["routed_from"])
 
-    def test_check_with_opus_or_fable_is_refused_by_guard_first(self):
+    def test_check_with_fable_is_refused_by_guard_first(self):
         with mock.patch.object(budget, "current_rules", return_value=fable_rules(None)):
-            for model in (OPUS, FABLE):
-                refused(self, "check", model, "low")
+            refused(self, "check", FABLE, "low")
 
     def test_opus_lead_and_reviews_default_to_low(self):
         for kind in ("lead", "review", "re_review"):
             self.assertEqual(admit(kind, OPUS)["effort"], "low")
 
     def test_refusal_detail_carries_refused_by(self):
-        r = refused(self, "build", OPUS)
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules(None)):
+            r = refused(self, "review", FABLE)
         self.assertEqual(r.detail["refused_by"], "model_guard")
         self.assertIn("error", r.detail)
+
+    def test_model_guard_never_refuses_opus(self):
+        for kind in KINDS:
+            for effort in (None, "low", "medium", "high", "xhigh", "max"):
+                self.assertIsNone(budget.model_guard("claude", OPUS, kind, effort), (kind, effort))
+                self.assertIsNone(budget.model_guard("claude", "claude:claude-opus-*", kind, effort), (kind, effort))
 
     def test_sonnet_and_haiku_untouched(self):
         d = admit("build", "claude-sonnet-5-5")
@@ -203,13 +235,17 @@ class ModelGuardTests(unittest.TestCase):
                 if budget.model_guard(agent, model, kind, None) or budget.model_guard(agent, c["key"], kind, None):
                     self.assertFalse(c["eligible"], (kind, c["key"]))
 
-    def test_auto_draft_with_permissive_rules_and_cheap_tiers_down_never_opus_or_fable(self):
+    def test_auto_draft_with_permissive_rules_and_cheap_tiers_down_never_fable_and_opus_not_first(self):
         rules = {"models": {"*": {"tier": "standard", "kinds": ["*"]}}, "limits": {"near_limit_percent": 85}}
         head = {"claude:claude-haiku-5-5": {"used_percent": 99}, "claude:claude-sonnet-5-5": {"used_percent": 99}}
         cands = intel.rank("draft", rules=rules, stats={}, headroom=head, load={})
         for c in cands:
-            if "opus" in c["key"] or "fable" in c["key"]:
+            if "fable" in c["key"]:
                 self.assertFalse(c["eligible"], c["key"])
+        # Opus is eligible now, but KIND_PREFERENCE (cheapest first) is unchanged: with the cheap tiers up,
+        # auto never starts with it.
+        up = intel.rank("draft", rules=rules, stats={}, headroom={}, load={})
+        self.assertNotIn("opus", up[0]["key"])
 
     def test_default_codex_fallback_is_opus(self):
         self.assertEqual(budget.DEFAULT_RULES["limits"]["fallbacks"]["codex"], ["claude:claude-opus-5-5"])
@@ -221,15 +257,19 @@ class ModelGuardTests(unittest.TestCase):
                                   side_effect=lambda r, s, agent, key, ident: (9e12, "codex limited")
                                   if agent == "codex" else real(r, s, agent, key, ident)))
 
-    def test_codex_limit_falls_back_to_opus_at_medium(self):
+    def test_codex_limit_falls_back_to_opus_keeping_explicit_effort_else_medium(self):
         rules = copy.deepcopy(budget.DEFAULT_RULES)
         rules["limits"]["on_limit"] = "fallback"
         a, b = self._codex_limited(rules)
         with a, b:
             d = budget.admit(agent="codex", model=None, kind="security_review", effort="high", override=False)
         self.assertEqual((d["agent"], d["model"]), ("claude", OPUS))
-        self.assertEqual(d["effort"], "medium")
+        self.assertEqual(d["effort"], "high")  # an explicit effort is honoured on Opus
         self.assertEqual(d["routed_from"], "codex")
+        a, b = self._codex_limited(rules)
+        with a, b:
+            d = budget.admit(agent="codex", model=None, kind="security_review", effort=None, override=False)
+        self.assertEqual((d["model"], d["effort"]), (OPUS, "medium"))
 
     def test_fallback_onto_a_refused_identity_is_skipped(self):
         rules = copy.deepcopy(budget.DEFAULT_RULES)
@@ -240,23 +280,25 @@ class ModelGuardTests(unittest.TestCase):
         with a, b:
             d = budget.admit(agent="codex", model=None, kind="security_review", effort=None, override=False)
         self.assertEqual(d["model"], OPUS)
-        # A build is not allowed on Opus, so Codex stays queued rather than rerouting.
+        # Opus now runs a build, so it is the fallback (Fable stays skipped: rule 0 and the guard).
         a, b = self._codex_limited(rules)
         with a, b:
             d = budget.admit(agent="codex", model=None, kind="build", effort=None, override=False)
-        self.assertEqual(d["agent"], "codex")
-        self.assertEqual(d["wait"], "limit")
+        self.assertEqual((d["model"], d["effort"]), (OPUS, "medium"))
+        # Restricting Opus through its rules entry keeps Codex queued.
+        rules["models"]["claude:claude-opus-*"]["kinds"] = ["review"]
+        a, b = self._codex_limited(rules)
+        with a, b:
+            d = budget.admit(agent="codex", model=None, kind="build", effort=None, override=False)
+        self.assertEqual((d["agent"], d["wait"]), ("codex", "limit"))
 
-    def test_guard_ignores_rules_that_list_fable_and_opus_kinds(self):
+    def test_guard_ignores_rules_that_list_fable_kinds(self):
         rules = copy.deepcopy(budget.DEFAULT_RULES)
         rules["models"]["claude:claude-fable-*"]["kinds"] = ["*"]
         rules["models"]["claude:claude-fable-*"].pop("accounts")
-        rules["models"]["claude:claude-opus-*"]["kinds"] = ["*"]
         with mock.patch.object(budget, "current_rules", return_value=rules):
             for kind in ("build", "review", "final_review"):
                 refused(self, kind, FABLE)
-            refused(self, "build", OPUS)
-            refused(self, "final_review", OPUS, "high")
 
 
 class IntelContextTests(unittest.TestCase):  # Codex MED 2: /api/intel/* rank with the allowlist's state
@@ -304,19 +346,27 @@ class ModelGuardHttpTests(unittest.TestCase):
         cls.ctx.__exit__(None, None, None)
 
     def test_spawn_refusal_is_400_with_refused_by(self):
-        r = self.c.post("/api/tasks", json={"prompt": "x", "agent": "claude", "model": OPUS, "kind": "build",
-                                            "effort": "medium", "mode": "read-only", "worktree": False}, headers=W)
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules(None)):
+            r = self.c.post("/api/tasks", json={"prompt": "x", "agent": "claude", "model": FABLE, "kind": "review",
+                                                "effort": "medium", "mode": "read-only", "worktree": False}, headers=W)
         self.assertEqual(r.status_code, 400, r.text)
         detail = r.json()["detail"]
         self.assertEqual(detail["refused_by"], "model_guard")
-        self.assertIn("opus does not run build", detail["error"])
+        self.assertIn("fable runs only on accounts", detail["error"])
+
+    def test_opus_build_at_high_is_admitted_without_override(self):
+        r = self.c.post("/api/tasks", json={"prompt": "x", "agent": "claude", "model": OPUS, "kind": "build",
+                                            "effort": "high", "mode": "read-only", "worktree": False}, headers=W)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["effort"], "high")
 
     def test_override_admission_persists_routed_why_event(self):
         import json
         import store
-        r = self.c.post("/api/tasks", json={"prompt": "x", "agent": "claude", "model": OPUS, "kind": "build",
-                                            "effort": "medium", "mode": "read-only", "worktree": False,
-                                            "budget_override": "owner test"}, headers=W)
+        with mock.patch.object(budget, "current_rules", return_value=fable_rules(None)):
+            r = self.c.post("/api/tasks", json={"prompt": "x", "agent": "claude", "model": FABLE, "kind": "review",
+                                                "effort": "medium", "mode": "read-only", "worktree": False,
+                                                "budget_override": "owner test"}, headers=W)
         self.assertEqual(r.status_code, 200, r.text)
         tid = r.json()["id"]
         with store.db() as c:
@@ -350,8 +400,8 @@ class ModelGuardHandoffTests(unittest.TestCase):
                 mock.patch.object(budget, "node_default_model", return_value="gpt-5.6-terra"), \
                 mock.patch.object(budget, "rule0_blocks", return_value=None):
             out = handoff.candidate_slots(task, rules, now=0)
-        # Only the source's own Codex target may remain; the Fable and Opus fallbacks are skipped.
-        self.assertEqual([(c["agent"], c["model"]) for c in out], [("codex", None)])
+        # The Fable fallback is skipped (guard); Opus is no longer guarded, so it stays after the source's Codex.
+        self.assertEqual([(c["agent"], c["model"]) for c in out], [("codex", None), ("claude", OPUS)])
 
 
 

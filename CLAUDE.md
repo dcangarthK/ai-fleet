@@ -73,7 +73,7 @@ machines and alerts.
 **Who does what (cheapest capable first):**
 | Work | Default | Escalate to |
 |---|---|---|
-| Builds, fix rounds | Sonnet | Opus/Codex only for hard or security-critical builds |
+| Builds, fix rounds | Sonnet | Opus (admitted for every kind, at any effort; cost is the only reason to prefer Sonnet) or Codex for hard or security-critical builds |
 | Bounded builds/fixes (CRUD, refactors, test scaffolding, boilerplate) | DeepSeek via `opencode` (cheap tier, 2 at a time) | Sonnet when it fails twice |
 | Merges, benchmark runs, commits, mechanical edits | Sonnet (or Haiku) | never Codex |
 | Review of a round | one reviewer, different from the builder: Fable or Sonnet (Opus when the owner names it) | Codex for security-sensitive or design changes |
@@ -84,7 +84,9 @@ machines and alerts.
 **Rules:**
 0. **Fable never builds, fixes or tests.** It's an expensive model, so it gives guidance only: it reviews plans,
    specs and diffs, and gives the final review and green light. Builds, fixes, merges and test runs go to the
-   smaller models (Sonnet, Haiku, local), or to Opus where the owner names it as the builder.
+   smaller models (Sonnet, Haiku, local) or to Opus. Opus is admitted for every kind, at any effort, on any
+   account (owner 2026-12-04); the Budget page rules govern it like any other model, and cheapest capable first
+   stays the routing intent.
    **Fable runs only on the accounts listed in Fable's model rule** (`accounts` on the Budget page). Today that
    is `claude@master/fleet` only; spare (`claude/spare`) must never be listed, since Fable isn't on it. With no
    list Fable is refused everywhere. Don't pin `profile` on a Fable spawn: the controller places it (owner,

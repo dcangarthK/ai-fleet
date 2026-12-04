@@ -505,7 +505,7 @@ class PinningTests(LiveBase):
 
     def test_test_kind_exists_and_fable_may_not_test(self):
         self.assertIn("test", budget.KINDS)
-        self.assertIn("test", budget.DEFAULT_RULES["models"]["claude:claude-opus-*"]["kinds"])
+        self.assertTrue(budget.kind_allowed(budget.DEFAULT_RULES["models"]["claude:claude-opus-*"], "test", None))
         self.assertNotIn("test", budget.DEFAULT_RULES["models"]["claude:claude-fable-*"]["kinds"])
 
     def test_a_test_task_is_not_a_builder_in_the_work_item(self):

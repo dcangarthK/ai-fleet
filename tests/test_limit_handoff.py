@@ -36,8 +36,9 @@ def _later_today(zone=None):
 
 CLAUDE_LIMIT = f"You've hit your 5-hour limit · resets {_later_today('Africa/Johannesburg')} (Africa/Johannesburg)"
 AUTH_FAIL = "Invalid API key · Please run /login"
-# Model guard (docs/SPEC-token-gaps-2026-11-17.md G1): Fable is refused and Opus may not build, so this suite's
-# pipeline walks use three allowed models: a builder (Sonnet), a third model (Haiku) and a reviewer (Opus).
+# Model guard (docs/SPEC-token-gaps-2026-11-17.md G1): Fable is refused (no accounts allowlist in these rules), so
+# this suite's pipeline walks use a builder (Sonnet), a third model (Haiku) and a reviewer (Opus). Opus is not
+# guarded (owner 2026-12-04); these roles are kept so the handoff tests stay about handoff.
 BUILD_M, THIRD_M, REVIEW_M = "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"
 # The real names, imported by other suites.
 OPUS, SONNET, FABLE = "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"
@@ -48,7 +49,7 @@ PROFILES = {"claude": [{"id": "fleet", "label": "owner-max", "ready": True},
 
 def rules(**changes):
     """The default rules with the builder model (Sonnet here) limited to one run per account, as Opus was before
-    the model guard moved builds off Opus: these suites test concurrency and handoff between accounts."""
+    this suite used Opus as its builder: these suites test concurrency and handoff between accounts."""
     body = _budget_rules(**changes)
     body["models"]["claude:claude-sonnet-*"]["max_concurrent"] = 1
     return body

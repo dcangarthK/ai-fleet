@@ -124,10 +124,7 @@ class StallBase(HandoffBase):
                 "SELECT data FROM events WHERE task_id=? AND type=? ORDER BY id", (task_id, kind))]
 
     def build(self, model=OPUS, **kw):
-        """These suites exercise stall handling on the owner's builder identity (Opus, one run per account), which
-        the model guard refuses to build unless the owner overrides, so the test is the owner here."""
-        if "opus" in (model or ""):
-            kw.setdefault("budget_override", "test: model guard (G1)")
+        """These suites exercise stall handling on the owner's builder identity (Opus, one run per account)."""
         return super().build(model=model, **kw)
 
     def running(self, model=OPUS, **kw):
@@ -458,7 +455,7 @@ class ResponseTests(StallBase):
         body = rules()
         for key in body["models"]:
             if key != "claude:claude-sonnet-*":
-                body["models"][key]["kinds"] = ["review"]  # only Sonnet may build (the model guard bars Opus)
+                body["models"][key]["kinds"] = ["review"]  # only Sonnet may build (restricted through the rules)
         body["models"]["claude:claude-sonnet-*"]["max_concurrent"] = 1
         self.put_rules(body)
         t = self.running(model=SONNET)
@@ -691,7 +688,7 @@ class RankTests(StallBase):
         self.assertEqual(ranked[:2], [(SONNET, "fleet"), (SONNET, "spare")])
         self.assertLess(ranked.index((SONNET, "spare")), ranked.index((HAIKU, "fleet")))
         self.assertNotIn(FABLE, [m for m, _ in ranked])
-        self.assertNotIn(OPUS, [m for m, _ in ranked])  # the model guard (G1): Opus does not build
+        self.assertIn(OPUS, [m for m, _ in ranked])  # Opus builds now (owner 2026-12-04), ranked by tier and load
 
     def test_rule_zero_is_hard_coded(self):
         body = rules()
@@ -813,7 +810,7 @@ class PipelineStallTests(StallBase):
         self.assertFalse(any("usage limit" in (h.get("note") or "") for h in current["history"]))
 
     def start_pipeline(self, reviewer_model, builder_model=SONNET):
-        # Opus may not build (model guard, G1), so the pipeline builder is Sonnet unless a test names another.
+        # The pipeline builder is Sonnet (the cheaper tier) unless a test names another.
         body = {"title": "Stall pipeline", "spec": "Build the greeting", "repo": "/repo", "gate": "pytest",
                 "mode": "auto-edit", "builder": {"agent": "claude", "model": builder_model}, "max_rounds": 3,
                 "reviewers": [{"kind": "agent", "agent": "claude", "model": reviewer_model}]}

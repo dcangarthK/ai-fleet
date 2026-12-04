@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { WorkItem } from "./lineage";
 import { ApiError, get, post, type CatalogModel, type Fleet, type FleetEvent, type Me, type Task, type UsageResponse } from "./api";
+import { TASK_TABS } from "./format";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -11,6 +12,27 @@ export const queryClient = new QueryClient({
 
 export const useFleet = () => useQuery({ queryKey: ["fleet"], queryFn: () => get<Fleet>("/api/fleet") });
 export const useTasks = () => useQuery({ queryKey: ["tasks"], queryFn: () => get<Task[]>("/api/tasks?limit=300") });
+/** `GET /api/counts`: totals over the whole table, so a badge never depends on how many rows were loaded. */
+export interface Counts {
+  total: number;
+  by_state: Record<string, number>;
+  needs_you: number;
+  review: { finished: number; ready: number; merged_check: number };
+  /** The same totals without hidden check tasks (absent on a controller that predates it). */
+  visible?: { total: number; by_state: Record<string, number>; review: { finished: number; ready: number; merged_check: number } };
+}
+export const useCounts = () => useQuery({ queryKey: ["counts"], queryFn: () => get<Counts>("/api/counts") });
+
+/** A Tasks tab's badge from the server counts; undefined when the tab depends on display tone or counts are not loaded. */
+export function tabCount(counts: Counts | undefined, tab: string, showChecks = true): number | undefined {
+  const states = TASK_TABS[tab]?.states;
+  // With "show checks" off the list leaves hidden tasks out, so the badge uses the counts that leave them out too.
+  const c = showChecks ? counts : counts?.visible;
+  if (!c) return undefined;
+  if (tab === "all") return c.total;
+  if (!states) return undefined;
+  return states.reduce((n, s) => n + (c.by_state[s] ?? 0), 0);
+}
 export const useWork = (includeHidden: boolean) =>
   useQuery({ queryKey: ["work", includeHidden], queryFn: () => get<WorkItem[]>(`/api/work?limit=100&include_hidden=${includeHidden ? 1 : 0}`) });
 export const useTask = (id: string | undefined) =>

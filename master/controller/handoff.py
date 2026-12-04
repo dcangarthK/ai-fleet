@@ -670,7 +670,8 @@ async def _run_one(task_id: str, now: float) -> None:
             _set_schedule(task_id, state="skipped", reason=f"task is {task['state']}"
                           + (" and resolved" if task.get("resolution") else ""))
             return
-        verdict = tasks.continuation(task, now=now)  # budget and node policy, as for every continuation
+        # Budget and node policy, as for every continuation; a scheduled resume is not a new admission (C10a).
+        verdict = tasks.continuation(task, now=now, resume=True)
         if verdict["outcome"] == "refuse":
             _leave(task, f"admission refused: {verdict['reason']}")
             return
@@ -704,7 +705,7 @@ async def _run_one(task_id: str, now: float) -> None:
                 _set_schedule(task_id, state="skipped", reason=f"task is {task['state']}")
                 return
             try:
-                await tasks.resume(task, RESUME_TEXT, [])
+                await tasks.resume(task, RESUME_TEXT, [], scheduled=True)
             except tasks.NotAdmitted as exc:  # lost a race for the slot since the check above: try again shortly
                 if exc.verdict["outcome"] == "defer" and exc.verdict["wait"] != "limit":
                     _set_schedule(task_id, at=exc.verdict.get("until") or now + DEFER_RETRY,

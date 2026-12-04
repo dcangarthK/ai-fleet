@@ -459,6 +459,39 @@ def placement(agent: str, wanted: str | None) -> list[dict]:
     return [s for n in nodes for s in node_slots(n, agent, flags) if usable(s)]
 
 
+def _under(path: str, root: str) -> bool:
+    root = root.rstrip("/") or "/"
+    return path == root or path.startswith(root if root == "/" else root + "/")
+
+
+def _outside_roots(repo: str, roots) -> bool:
+    """True only when the node lists usable roots and the repo is under none of them. A root this controller can't
+    read the same way the node does (relative, `~`) makes the answer unknown, so it never refuses."""
+    if not isinstance(roots, list) or not roots:
+        return False
+    if any(not isinstance(r, str) or not os.path.isabs(r) for r in roots):
+        return False
+    paths = {os.path.normpath(repo), os.path.realpath(repo)}
+    tops = {form(r) for r in roots for form in (os.path.normpath, os.path.realpath)}
+    return not any(_under(p, top) for p in paths for top in tops)
+
+
+def roots_refusal(repo: str, agent: str, wanted: str | None) -> str | None:
+    """Dashboard spec D3c, best effort: why a repo can't run on any node the task could use, or None. Refuses only
+    when every candidate node (the pinned one, or each approved, online node with the agent) reports a non-empty
+    `allowed_roots` and the repo is under none of them. No candidate node is never a reason to refuse here."""
+    rows = [n for n in node_rows() if n["status"] == "approved" and n.get("runner")]
+    if wanted:
+        nodes = [n for n in rows if n["id"] == wanted or n.get("name") == wanted]
+    else:
+        nodes = [n for n in rows if runner_offline(n) is None
+                 and (agent not in task_state.AGENTS or (n["runner"].get("agents") or {}).get(agent))]
+    if not nodes or not all(_outside_roots(repo, n["runner"].get("allowed_roots")) for n in nodes):
+        return None
+    names = ", ".join(n.get("name") or n["id"] for n in nodes)
+    return f"repo {repo} is outside the allowed roots of {names}"
+
+
 def accounts_of(slots: list[dict], agent: str) -> list[str]:
     return list(dict.fromkeys(s["account"] for s in slots if s["agent"] == agent))
 

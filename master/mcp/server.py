@@ -289,6 +289,17 @@ def _trim_on(full: bool) -> bool:
 MAP_CAP = 20 * 1024
 
 
+LEFT_PREFIX = "Left for you: "  # handoff.planned_action's label for a left schedule
+
+
+def _planned_view(planned: dict) -> dict:
+    """C10b: a left resume carries its reason as a field, not only inside the label."""
+    if planned.get("action") != "left" or "reason" in planned:
+        return planned
+    label = planned.get("label") or ""
+    return {**planned, "reason": label[len(LEFT_PREFIX):] if label.startswith(LEFT_PREFIX) else label}
+
+
 def trim_task(t: dict) -> dict:
     """The orchestrator's view of a task: state, verdict line, findings (HIGH/MED/LOW blocks, each to the next
     blank line) and gate summary (Ran/OK/FAILED lines plus failing test names). Fallbacks so nothing is silently
@@ -325,6 +336,8 @@ def trim_task(t: dict) -> dict:
     keep = ("id", "title", "state", "agent", "node_id", "exit_code", "error", "kind", "branch", "planned",
             "budget_wait")
     out = {k: t[k] for k in keep if k in t}
+    if isinstance(out.get("planned"), dict):
+        out["planned"] = _planned_view(out["planned"])
     if t.get("denials"):
         out["denials"] = sorted({d.get("tool_name") or d.get("tool") or "?" if isinstance(d, dict) else str(d)
                                  for d in t["denials"]})
@@ -493,7 +506,9 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
                gate: str = "", model: str = "", node: str = "", parent_id: str = "", worktree: bool = True,
                role: str = "", kind: str = "", effort: str = "", budget_override: str = "", link: str = "",
                profile: str = "", stage: str = "", independence: str = "", independence_reason: str = "",
-               brief: dict | None = None, paths: list[str] | None = None) -> str:
+               brief: dict | None = None, paths: list[str] | None = None, work_item: str = "",
+               allow_duplicate: bool = False, duplicate_reason: str = "", dry_run: bool = False,
+               supersedes: str = "") -> str:
     """Start a task for an agent on the fleet; returns at once; wait_tasks blocks until it settles.
     agent: 'codex' or 'claude' (coding agents), 'opencode' (DeepSeek via OpenCode Zen: kind build/fix only,
     auto-edit/full; kind map: read-only survey, needs paths, docs/OPENCODE.md), or 'ollama' (one-shot answer; needs model).
@@ -506,8 +521,15 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
     mode: read-only, supervised, auto-edit (default), full (needs user approval).
     gate: test profile name, e.g. 'pytest'.
     Optional: node, effort (low|medium|high), profile (e.g. 'spare'), parent_id with link, stage, independence='waived' with independence_reason.
-    budget_override is refused."""
+    budget_override is refused.
+    work_item: the plan item this serves (put_plan it first); its contract and decisions go into the brief, and a
+    second spawn with the same work_item, repo, kind and role while the first is active is refused (409) unless
+    allow_duplicate=True with duplicate_reason. dry_run=True runs only those checks and creates nothing.
+    supersedes: a failed/interrupted/blocked/capped task this one replaces (e.g. resubmitted against the right repo)."""
     body = {"agent": agent, "prompt": prompt, "mode": mode, "worktree": worktree}
+    for k, v in {"allow_duplicate": allow_duplicate, "dry_run": dry_run}.items():
+        if v:
+            body[k] = True
     if brief is not None:
         body["brief"] = brief
     if paths:
@@ -515,7 +537,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
     for k, v in {"title": title, "repo": repo, "gate": gate, "model": model, "node": node,
                  "parent_id": parent_id, "role": role, "kind": kind, "effort": effort,
                  "budget_override": budget_override, "link": link, "profile": profile, "stage": stage,
-                 "independence": independence, "independence_reason": independence_reason}.items():
+                 "independence": independence, "independence_reason": independence_reason,
+                 "work_item": work_item, "duplicate_reason": duplicate_reason, "supersedes": supersedes}.items():
         if v:
             body[k] = v
     # A model-less ordinary review delegates reviewer selection to the controller.  A parent is the builder task
@@ -528,7 +551,7 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
         except (TypeError, ValueError):
             pass  # controller admission still reports the authoritative error
     out = _controller("POST", "/api/tasks", body, scope="operate")
-    return _trim_row(out, True)
+    return out if dry_run else _trim_row(out, True)  # a dry run's answer is not a task row
 
 
 @mcp.tool()
@@ -599,16 +622,77 @@ def wait_tasks(ids: list[str], timeout_seconds: int = 600, any_of: bool = False,
     """Block until the tasks settle (review/failed/blocked/interrupted/done/cancelled), or until any one does
     with any_of=True. One long-poll the controller wakes on task events: nothing prints or loops while you
     wait. Returns each task's state, verdict line, findings and gate summary; full=True returns the result text
-    (first 2000 chars) instead. Max timeout 1800s."""
-    params = f"ids={','.join(_q(i) for i in ids)}&timeout={timeout_seconds}&mode={'any' if any_of else 'all'}"
+    (first 2000 chars) instead. Max timeout 1800s.
+    A failed task with a resume scheduled (planned.action "wait") is not settled yet: the wait goes on until the
+    resume runs or is left (planned.action "left", with its reason), waking on the task's events."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        cursor = _event_cursor()  # before reading state, so an event in between still wakes the wait below
+        remaining = max(1, int(deadline - time.monotonic()))
+        params = f"ids={','.join(_q(i) for i in ids)}&timeout={remaining}&mode={'any' if any_of else 'all'}"
+        try:
+            r = httpx.get(f"{CONTROLLER}/api/tasks/wait?{params}", headers=_headers(), timeout=remaining + 30)
+        except httpx.HTTPError as e:
+            return f"controller unreachable ({e.__class__.__name__})"
+        data = r.json()
+        listed = data.get("tasks") if isinstance(data.get("tasks"), list) else None
+        records = [_full_record(t) for t in listed] if listed is not None else None
+        pending = records is not None and not data.get("timed_out") and not _wait_done(records, any_of)
+        if pending and cursor is not None and time.monotonic() < deadline \
+                and _await_task_event(ids, cursor, deadline - time.monotonic()):
+            continue
+        if pending:
+            data["timed_out"] = True  # only scheduled resumes were left when the time ran out
+        if _trim_on(full) and records is not None:
+            data["tasks"] = [trim_task(t) for t in records]
+        return json.dumps(data, indent=2)
+
+
+EVENT_READ_SECONDS = 25  # the controller's SSE stream sends a keepalive every 15 s
+
+
+def _resume_scheduled(t: dict) -> bool:
+    planned = t.get("planned")
+    return t.get("state") not in ACTIVE_STATES and isinstance(planned, dict) and planned.get("action") == "wait"
+
+
+def _wait_done(records: list[dict], any_of: bool) -> bool:
+    """The wait's condition with scheduled resumes counted as still pending."""
+    settled = [t for t in records if t.get("state") not in ACTIVE_STATES and not _resume_scheduled(t)]
+    return bool(settled) if any_of else len(settled) == len(records)
+
+
+def _event_cursor() -> int | None:
+    """The newest event id (0 when there is none), or None when the controller can't say."""
     try:
-        r = httpx.get(f"{CONTROLLER}/api/tasks/wait?{params}", headers=_headers(), timeout=timeout_seconds + 30)
-    except httpx.HTTPError as e:
-        return f"controller unreachable ({e.__class__.__name__})"
-    data = r.json()
-    if _trim_on(full) and isinstance(data.get("tasks"), list):
-        data["tasks"] = [trim_task(_full_record(t)) for t in data["tasks"]]
-    return json.dumps(data, indent=2)
+        rows = json.loads(_controller("GET", "/api/events/list?limit=1"))
+    except ValueError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    return int(rows[0].get("id") or 0) if rows and isinstance(rows[0], dict) else 0
+
+
+def _await_task_event(ids: list[str], cursor: int, seconds: float) -> bool:
+    """Block on the controller's event stream until an event for one of `ids` arrives (True) or `seconds` pass
+    (False). False too when the stream fails: the caller then returns what it has instead of spinning."""
+    wanted, deadline = set(ids), time.monotonic() + max(0.0, seconds)
+    try:
+        with httpx.stream("GET", f"{CONTROLLER}/api/events?after={int(cursor)}", headers=_headers(),
+                          timeout=httpx.Timeout(10, read=EVENT_READ_SECONDS)) as stream:
+            for line in stream.iter_lines():
+                if line.startswith("data: "):
+                    try:
+                        event = json.loads(line[len("data: "):])
+                    except ValueError:
+                        event = None
+                    if isinstance(event, dict) and event.get("task_id") in wanted:
+                        return True
+                if time.monotonic() >= deadline:
+                    return False
+    except httpx.HTTPError:
+        return False
+    return False
 
 
 @mcp.tool()

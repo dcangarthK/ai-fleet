@@ -149,12 +149,12 @@ class ModelGuardTests(unittest.TestCase):
                 d = admit(kind, OPUS, "medium")
                 self.assertEqual((d["model"], d["effort"], d["routed_why"]), (OPUS, "medium", None))
 
-    def test_opus_build_fix_test_without_effort_resolve_to_medium(self):
+    def test_opus_build_fix_test_without_effort_resolve_to_low(self):  # owner 2026-12-04
         for kind in ("build", "fix", "test"):
-            self.assertEqual(admit(kind, OPUS)["effort"], "medium")
+            self.assertEqual(admit(kind, OPUS)["effort"], "low")
 
     def test_opus_other_kinds_without_effort_resolve_to_low(self):
-        for kind in ("merge", "benchmark", "review"):
+        for kind in ("merge", "benchmark"):
             self.assertEqual(admit(kind, OPUS)["effort"], "low")
 
     def test_opus_kind_permission_comes_only_from_its_rules_entry(self):
@@ -186,9 +186,11 @@ class ModelGuardTests(unittest.TestCase):
         with mock.patch.object(budget, "current_rules", return_value=fable_rules(None)):
             refused(self, "check", FABLE, "low")
 
-    def test_opus_lead_and_reviews_default_to_low(self):
-        for kind in ("lead", "review", "re_review"):
-            self.assertEqual(admit(kind, OPUS)["effort"], "low")
+    def test_opus_lead_defaults_to_low_and_reviews_to_medium(self):  # owner 2026-12-04
+        self.assertEqual(admit("lead", OPUS)["effort"], "low")
+        for kind in ("review", "final_review", "security_review"):
+            self.assertEqual(admit(kind, OPUS)["effort"], "medium")
+        self.assertEqual(admit("re_review", OPUS)["effort"], "low")  # delta only (budget rule 5)
 
     def test_refusal_detail_carries_refused_by(self):
         with mock.patch.object(budget, "current_rules", return_value=fable_rules(None)):
@@ -284,7 +286,7 @@ class ModelGuardTests(unittest.TestCase):
         a, b = self._codex_limited(rules)
         with a, b:
             d = budget.admit(agent="codex", model=None, kind="build", effort=None, override=False)
-        self.assertEqual((d["model"], d["effort"]), (OPUS, "medium"))
+        self.assertEqual((d["model"], d["effort"]), (OPUS, "low"))
         # Restricting Opus through its rules entry keeps Codex queued.
         rules["models"]["claude:claude-opus-*"]["kinds"] = ["review"]
         a, b = self._codex_limited(rules)

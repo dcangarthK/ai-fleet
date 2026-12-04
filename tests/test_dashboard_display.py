@@ -24,10 +24,10 @@ from store import db
 NOW = 1_800_000_000.0
 
 
-def ds(**kw):
+def ds(merge_hint=None, **kw):
     base = {"id": "t-1", "state": "failed", "agent": "claude", "failure_reason": None, "resets_at": None,
             "resolution": None, "ended_at": NOW - 10}
-    return lineage.display_status(base | kw, now=NOW)
+    return lineage.display_status(base | kw, now=NOW, merge_hint=merge_hint)
 
 
 class MatrixTests(unittest.TestCase):
@@ -54,6 +54,82 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(ds(state="review"), {"tone": "ok", "label": "Ready for review"})
         self.assertEqual(ds(state="done"), {"tone": "ok", "label": "Done"})
         self.assertEqual(ds(state="queued"), {"tone": "running", "label": "Queued"})
+
+
+class CappedAndReviewLabels(unittest.TestCase):
+    """Dashboard D2, D3b, D4c (pure part): AC 4, 10, 15."""
+
+    def test_unresolved_capped_needs_a_decision(self):
+        self.assertEqual(ds(state="capped"), {"tone": "attention", "label": "Capped, needs a decision"})
+
+    def test_capped_handed_off_keeps_the_resolution_label(self):
+        self.assertEqual(ds(state="capped", resolution={"kind": "handed_off", "task_id": "t-new"}),
+                         {"tone": "resolved", "label": "Handed off → t-new"})
+
+    def test_capped_accepted_as_partial(self):
+        self.assertEqual(ds(state="capped", resolution={"kind": "accepted_partial", "reason": "ok"}),
+                         {"tone": "resolved", "label": "Accepted as partial"})
+
+    def test_accepted_partial_reads_the_same_on_a_done_task(self):
+        self.assertEqual(ds(state="done", resolution={"kind": "accepted_partial"}),
+                         {"tone": "resolved", "label": "Accepted as partial"})
+
+    def test_start_refused_shows_the_runner_reason(self):
+        self.assertEqual(ds(failure_reason="start_refused", error="could not start: path not allowed"),
+                         {"tone": "attention", "label": "Could not start: path not allowed"})
+
+    def test_start_refused_uses_the_first_line_and_at_most_80_characters(self):
+        shown = ds(failure_reason="start_refused", error="Could not start: " + "x" * 200 + "\nsecond line")["label"]
+        self.assertEqual(shown, "Could not start: " + "x" * 80)
+
+    def test_start_refused_without_text_still_reads_could_not_start(self):
+        self.assertEqual(ds(failure_reason="start_refused", error=None)["label"].startswith("Could not start"), True)
+
+    def test_read_only_review_reads_review_finished(self):
+        for kind in ("review", "re_review", "final_review", "security_review", "check"):
+            with self.subTest(kind=kind):
+                self.assertEqual(ds(state="review", kind=kind), {"tone": "resolved", "label": "Review finished"})
+
+    def test_task_with_review_of_reads_review_finished(self):
+        self.assertEqual(ds(state="review", kind="build", review_of="t-9"),
+                         {"tone": "resolved", "label": "Review finished"})
+
+    def test_build_with_unmerged_commits_is_ready_for_review(self):
+        self.assertEqual(ds(state="review", kind="build"), {"tone": "ok", "label": "Ready for review"})
+
+    def test_merged_unproven_hint(self):
+        self.assertEqual(ds(state="review", kind="build", merge_hint="merged_unproven"),
+                         {"tone": "attention", "label": "Merged? check"})
+
+    def test_no_branch_hint(self):
+        self.assertEqual(ds(state="review", kind="build", merge_hint="no_branch"),
+                         {"tone": "attention", "label": "Branch gone: check"})
+
+    def test_resolution_beats_the_hint(self):
+        self.assertEqual(ds(state="review", kind="build", merge_hint="no_branch", resolution={"kind": "dismissed"}),
+                         {"tone": "muted", "label": "Dismissed"})
+
+    def test_read_only_kind_beats_the_hint(self):
+        self.assertEqual(ds(state="review", kind="review", merge_hint="no_branch")["label"], "Review finished")
+
+    def test_gate_failed_with_merged_branch(self):
+        self.assertEqual(ds(failure_reason="gate_failed", merge_hint="merged"),
+                         {"tone": "attention", "label": "Merged after failure: check"})
+
+    def test_gate_failed_without_hint_stays_failed_gate(self):
+        self.assertEqual(ds(failure_reason="gate_failed")["label"], "Failed: gate")
+
+    def test_resolved_gate_failed_ignores_the_merged_hint(self):
+        self.assertEqual(ds(failure_reason="gate_failed", merge_hint="merged", resolution={"kind": "dismissed"})["label"],
+                         "Dismissed")
+
+    def test_merge_hints_starts_as_a_dict_on_the_module(self):
+        self.assertIsInstance(lineage.MERGE_HINTS, dict)
+
+    def test_resolution_targets_treat_capped_like_failed(self):
+        items = {"t-a": {"id": "t-a", "state": "capped", "link": "build", "parent_id": None, "resolution": None},
+                 "t-b": {"id": "t-b", "state": "review", "link": "retry", "parent_id": "t-a", "resolution": None}}
+        self.assertEqual(lineage.resolution_targets(items["t-b"], items), ["t-a"])
 
 
 class DisplayBase(unittest.TestCase):
@@ -181,6 +257,79 @@ class FixtureWorkItems(DisplayBase):
         t = self.put(resolution={"kind": "dismissed"}, hidden=1)
         self.assertEqual(self.api_task(t), {"tone": "muted", "label": "Dismissed"})
         self.assertEqual(self.list_task(t), {"tone": "muted", "label": "Dismissed"})
+
+    def test_unresolved_capped_reads_needs_a_decision_everywhere(self):
+        t = self.put(state="capped", failure_reason=None, exit_code=0)
+        self.same_everywhere(t, t, "Capped, needs a decision", "attention")
+
+    def test_capped_with_a_retry_child_reads_retried(self):
+        root = self.put(state="capped", failure_reason=None, exit_code=0)
+        child = self.put(parent_id=root, link="retry", state="working", failure_reason=None, exit_code=None)
+        self.same_everywhere(root, root, f"Retried as {child}", "resolved")
+
+    def test_capped_with_a_later_success_reads_superseded(self):
+        root = self.put(state="capped", failure_reason=None, exit_code=0, link="build")
+        later = self.put(parent_id=root, link="retry", state="review", failure_reason=None, exit_code=0)
+        self.same_everywhere(root, root, f"Superseded by {later}", "muted")
+
+    def test_resolve_on_a_capped_task_is_200(self):
+        t = self.put(state="capped", failure_reason=None, exit_code=0)
+        r = self.c.post(f"/api/tasks/{t}/resolve", json={"kind": "dismissed"}, headers=W)
+        self.assertEqual(r.status_code, 200)
+
+    def test_outcome_merged_on_a_capped_root_moves_it_to_done(self):
+        t = self.put(state="capped", failure_reason=None, exit_code=0)
+        r = self.c.post(f"/api/tasks/{t}/outcome", json={"kind": "merged", "commit": "ec2ab20"}, headers=W)
+        self.assertEqual((r.status_code, r.json()["state"]), (200, "done"))
+
+    def test_start_refused_row_reads_could_not_start(self):
+        t = self.put(failure_reason="start_refused", error="could not start: path not allowed")
+        self.same_everywhere(t, t, "Could not start: path not allowed", "attention")
+
+    def test_review_kind_in_review_reads_review_finished_on_every_surface(self):
+        t = self.put(state="review", kind="review", failure_reason=None, exit_code=0)
+        self.same_everywhere(t, t, "Review finished", "resolved")
+
+    def test_task_with_review_of_reads_review_finished_through_the_work_view(self):
+        root = self.put(state="review", kind="build", failure_reason=None, exit_code=0)
+        rev = self.put(parent_id=root, link="review", state="review", kind="build", review_of=root,
+                       failure_reason=None, exit_code=0)
+        self.assertEqual(self.work(root)[1][rev], {"tone": "resolved", "label": "Review finished"})
+
+    def test_build_in_review_reads_ready_for_review(self):
+        t = self.put(state="review", kind="build", failure_reason=None, exit_code=0)
+        self.same_everywhere(t, t, "Ready for review", "ok")
+
+    def test_merge_hint_is_on_the_row_and_changes_the_label(self):
+        t = self.put(state="review", kind="build", failure_reason=None, exit_code=0)
+        lineage.MERGE_HINTS = {t: "merged_unproven"}
+        try:
+            self.assertEqual(self.c.get(f"/api/tasks/{t}").json()["merge_hint"], "merged_unproven")
+            self.assertEqual(self.api_task(t), {"tone": "attention", "label": "Merged? check"})
+            self.assertEqual(self.work(t)[1][t], {"tone": "attention", "label": "Merged? check"})
+        finally:
+            lineage.MERGE_HINTS = {}
+
+    def test_row_without_a_hint_has_no_merge_hint_key(self):
+        t = self.put(state="review", kind="build", failure_reason=None, exit_code=0)
+        self.assertNotIn("merge_hint", self.c.get(f"/api/tasks/{t}").json())
+
+    def test_gate_failed_task_with_merged_hint(self):
+        t = self.put(failure_reason="gate_failed")
+        lineage.MERGE_HINTS = {t: "merged"}
+        try:
+            self.assertEqual(self.c.get(f"/api/tasks/{t}").json()["merge_hint"], "merged")
+            self.same_everywhere(t, t, "Merged after failure: check", "attention")
+        finally:
+            lineage.MERGE_HINTS = {}
+
+    def test_review_task_with_a_resolution_keeps_it_whatever_the_hint(self):
+        t = self.put(state="review", kind="build", failure_reason=None, exit_code=0, resolution={"kind": "dismissed"})
+        lineage.MERGE_HINTS = {t: "no_branch"}
+        try:
+            self.assertEqual(self.api_task(t), {"tone": "muted", "label": "Dismissed"})
+        finally:
+            lineage.MERGE_HINTS = {}
 
     def test_live_stage_label_comes_from_display_not_state(self):
         root = self.put(state="done", failure_reason=None, exit_code=0)

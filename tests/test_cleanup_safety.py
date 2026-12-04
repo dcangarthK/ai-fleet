@@ -59,6 +59,8 @@ class RunnerCleanup(Base):
 
 class ControllerCleanup(unittest.TestCase):
     def setUp(self):
+        import store
+        store.init_db()  # cleanup records cleaned_at on the task row
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(os.path.realpath(self.tmp.name)) / "repo"
         make_repo(self.repo)
@@ -181,6 +183,38 @@ class ControllerCleanup(unittest.TestCase):
         out = asyncio.run(tasks.cleanup("t-2"))
         self.assertTrue(out["branch_kept"])
         self.assertTrue(self.branch_exists())
+
+    def test_cleanup_returns_the_task_view_with_job_and_top_level_branch_keys(self):
+        git(self.repo, "branch", "fleet/t-2")
+        out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertEqual(out["job"], {"id": "t-2"})
+        self.assertEqual(out["state"], "done")  # the task view, not the runner's answer
+        self.assertIs(out["branch_kept"], False)
+
+    def test_cleanup_reason_is_at_top_level_and_not_inside_job(self):
+        out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertEqual(out["reason"], "branch already deleted")
+        self.assertNotIn("reason", out["job"])
+
+    def test_cleanup_sets_cleaned_at_and_emits_one_event_when_run_twice(self):
+        from store import db
+        events = []
+        tasks.emit = lambda *a, **k: events.append(a[1])
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE id='t-clean'")
+            c.execute("INSERT INTO tasks (id,title,agent,prompt,mode,state,created_at,updated_at) "
+                      "VALUES ('t-clean','t','claude','p','auto-edit','done',1,1)")
+
+        def stored_cleaned_at():
+            with db() as c:
+                return c.execute("SELECT cleaned_at FROM tasks WHERE id='t-clean'").fetchone()[0]
+
+        task_state.get_task = lambda _id: {"id": "t-clean", "state": "done", "title": "t", "repo": str(self.repo),
+                                           "branch": "fleet/t-clean", "cleaned_at": stored_cleaned_at()}
+        asyncio.run(tasks.cleanup("t-clean"))
+        self.assertIsNotNone(stored_cleaned_at())
+        asyncio.run(tasks.cleanup("t-clean"))
+        self.assertEqual(events.count("task.cleaned_up"), 1)
 
     def test_force_keeps_old_behaviour(self):
         git(self.repo, "branch", "fleet/t-2")

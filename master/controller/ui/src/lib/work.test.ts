@@ -39,6 +39,10 @@ describe("work", () => {
     const c = deriveChain({ attempts: [att({ stage: "build", gate: { passed: false, state: "not_run", tail: "" } })], chain: null });
     expect(c.find((s) => s.name === "gate")).toMatchObject({ detail: "did not run", status: "bad" });
   });
+  it.each([["timed_out", "timed out"], ["error", "error"]])("%s gate reads %s in the chain, not plain failed", (state, text) => {
+    const c = deriveChain({ attempts: [att({ stage: "build", gate: { passed: false, state, tail: "" } as never })], chain: null });
+    expect(c.find((s) => s.name === "gate")).toMatchObject({ detail: text, status: "bad" });
+  });
   it("a planned gate stage with zero rounds on finished work is not shown", () => {
     const plan = [{ stage: "build", agent: "x" }, { stage: "gate", agent: "x" }];
     expect(deriveChain({ attempts: [att({ stage: "build", state: "done" })], chain: plan }).some((s) => s.name === "gate")).toBe(false);

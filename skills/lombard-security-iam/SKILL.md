@@ -10,6 +10,7 @@ risk: prompt-only
 
 Use this for Terraform-declared security in `lic-data-platform-project-factory`, `lic-data-platform-resources`, and `lic-cicd-pipelines`. All paths are relative to `~/lombard`.
 PF facts are from clean `main` at `d724799`; R facts are IN FLIGHT from `feature/semarchy-data-load-tests` with three dirty files. Verify R against `main` before relying on it. See `references/evidence.md` section 0.
+Short names: `PF` = `lic-data-platform-project-factory`, `R` = `lic-data-platform-resources`, `CI` = `lic-cicd-pipelines`, `CR` = `lic-cursor-rules` (`CR/...` = `CR/domains/data-platform/reference/`).
 
 ## Stop rules
 

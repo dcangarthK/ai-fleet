@@ -3,8 +3,10 @@
 Run: uv run --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest -v tests/test_dashboard_display.py
 """
 import json
+import threading
 import time
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -369,8 +371,11 @@ class FixtureWorkItems(DisplayBase):
         self.assertEqual(self.first_run(root, child), {"tone": "ok", "label": "Merged · ec2ab20"})
 
     def test_starting_reads_starting(self):
-        t = self.put(state="starting", failure_reason=None, exit_code=None)
-        self.same_everywhere(t, t, "Starting", "running")
+        # The controller's recovery poll starts any queued/starting row it finds; keep this fixture mid-start so
+        # the reads below see the state under test, not 'Working' because a poll round won the race.
+        with patch.object(task_run, "start", new=AsyncMock()):
+            t = self.put(state="starting", failure_reason=None, exit_code=None)
+            self.same_everywhere(t, t, "Starting", "running")
 
     def test_cancelled_pipeline_strip_is_not_red(self):
         import live
@@ -383,6 +388,11 @@ class FixtureWorkItems(DisplayBase):
 
 class BatchTests(DisplayBase):
     def test_query_count_does_not_grow_with_rows(self):
+        # The controller's background loops share this process and query through the same modules while a
+        # measurement is running (e.g. a poll round's singular SELECT). Count only the measuring thread's
+        # statements: the measurement is list_tasks' own work, not whatever a poll tick happens to run beside it.
+        owner = threading.get_ident()
+
         def queries(n):
             ids = [self.put() for _ in range(n)]
             count = {"n": 0}
@@ -394,7 +404,12 @@ class BatchTests(DisplayBase):
 
                 def __enter__(self):
                     conn = self.cm.__enter__()
-                    conn.set_trace_callback(lambda sql: count.__setitem__("n", count["n"] + 1))
+
+                    def trace(sql):
+                        if threading.get_ident() == owner:
+                            count["n"] += 1
+
+                    conn.set_trace_callback(trace)
                     return conn
 
                 def __exit__(self, *a):

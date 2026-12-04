@@ -124,7 +124,7 @@ class OneHelperTests(LimitBase):
             if key != self.FABLE_KEY:  # /api/resources lists no Fable row unless a node/rule enables it (2026-12-02)
                 self.assertAlmostEqual(self.resource_until(FLEET_ACCOUNT, key), until, delta=1)
         self.assertIsNotNone(self.live_until(FLEET_ACCOUNT))
-        # Opus may review but not build (model guard), and Fable is refused outright.
+        # Opus may review (Opus is not guarded), and Fable is refused outright.
         self.assertEqual(self.admission(FLEET_ACCOUNT, "claude", OPUS, "review"), "limit")
         self.assertIsNone(self.admission(SPARE_ACCOUNT, "claude", OPUS, "review"))
 

@@ -37,7 +37,7 @@ DEFAULT_RULES = {
                   "default_effort": {"final_review": "high", "security_review": "high", "build": "high", "*": "medium"},
                   "daily_tokens_soft": 2000000, "daily_tokens_hard": None},
         "claude:claude-opus-*": {"tier": "premium", "max_concurrent": 1,
-                                 "kinds": ["build", "final_review", "security_review", "review", "re_review", "test", "lead"]},
+                                 "kinds": ["*"]},
         "claude:claude-fable-*": {"tier": "premium", "max_concurrent": 2,
                                   "kinds": ["review", "re_review", "final_review", "security_review"],
                                   # Fable runs only on the fleet account, never on spare (owner 2026-12-03).
@@ -1297,7 +1297,7 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
                     f_resolved = f_model or node_default_model(f_agent, node_id)
                     if rule0_blocks(f_agent, f_resolved, kind) or rule0_blocks(f_agent, f_key, kind):
                         continue  # rule 0: never reroute a build, fix or test onto Fable
-                    # The model guard skips a refused identity (the effort is reset below, so ignore it here).
+                    # The model guard skips a refused identity (Fable without accounts).
                     if model_guard(f_agent, f_resolved, kind, None, rules) or \
                             model_guard(f_agent, f_key, kind, None, rules):
                         continue
@@ -1317,14 +1317,12 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
                                 until=until, not_before=until if watched else None)
         if decision["key"]:
             maybe_soft_notice(rules, decision["key"], now)
-    on_opus = _is_opus(decision["agent"], decision["model"]) or _is_opus(decision["agent"], decision["key"])
-    if on_opus and not override and (not effort or effort.lower() in OPUS_BLOCKED_EFFORT):
-        # Opus never gets an unset or high effort by default: by kind (also after a reroute from another model).
+    if not effort and (_is_opus(decision["agent"], decision["model"]) or _is_opus(decision["agent"], decision["key"])):
+        # No effort named: Opus gets a moderate default by kind, never an implicit high (also after a reroute).
+        # An explicit effort is honoured as given.
         decision["effort"] = OPUS_DEFAULT_EFFORT.get(kind, "low")
     else:
         decision["effort"] = resolve_effort(rules, decision["key"], kind, effort, failures)
-        if on_opus and not effort and decision["effort"] in OPUS_BLOCKED_EFFORT:
-            decision["effort"] = OPUS_DEFAULT_EFFORT.get(kind, "medium")
     if kind in REVIEW_KINDS:
         decision["review_exec"] = rules["review_exec"]
     return decision
@@ -1375,11 +1373,10 @@ def on_task_stall(rules: dict, kind: str | None) -> str:
 RULE0_KINDS = {"build", "fix", "test"}
 
 # Model guard (docs/SPEC-token-gaps-2026-11-17.md G1), hard-coded like rule 0: the Budget page cannot switch it off.
-# Only the owner's per-task budget_override passes it.
-OPUS_KINDS = {"final_review", "security_review", "review", "re_review", "lead"}
+# Only the owner's per-task budget_override passes it. It now guards Fable only; Opus is governed by its rules entry (owner 2026-12-04). The effort below is only the
+# default for an Opus task that names none, not a refusal.
 OPUS_DEFAULT_EFFORT = {"final_review": "medium", "security_review": "medium", "review": "low", "re_review": "low",
-                       "lead": "low"}
-OPUS_BLOCKED_EFFORT = {"high", "xhigh", "max"}
+                       "lead": "low", "build": "medium", "fix": "medium", "test": "medium"}
 FABLE_RULE = "fable runs only on accounts listed in its rule's accounts (none listed): refused (owner override only)"
 
 
@@ -1412,18 +1409,13 @@ def _fable_entry(rules: dict, text: str) -> dict:
 def model_guard(agent: str | None, model_or_key: str | None, kind: str, effort: str | None,
                 rules: dict | None = None) -> str | None:
     """The rule a Claude identity breaks, or None. Fable is refused unless the rules entry it matches lists
-    `accounts` (the stored rules are read when `rules` is not passed); the other checks ignore the rules."""
+    `accounts` (the stored rules are read when `rules` is not passed). Opus is never refused here."""
     if agent != "claude":
         return None
     text = (model_or_key or "").lower()
     if "fable" in text:
         entry = _fable_entry(rules if rules is not None else current_rules(), model_or_key or "")
         return None if entry.get("accounts") else FABLE_RULE
-    if "opus" in text:
-        if (effort or "").lower() in OPUS_BLOCKED_EFFORT:
-            return f"opus at {effort} effort is refused (owner override only)"
-        if kind not in OPUS_KINDS:
-            return f"opus does not run {kind} tasks: refused (owner override only)"
     return None
 
 

@@ -603,12 +603,74 @@ def refuse_if_moved(task: dict) -> None:
         raise HTTPException(409, moved)
 
 
-def continuation(task: dict, *, effort: str | None = None, now: float | None = None) -> dict:
+RESUME_GRANT_SECONDS = 120  # how long a scheduled resume's admission covers the resume() call that follows it
+# Task id -> monotonic expiry. handoff._run_one admits with resume=True, then calls resume(), which admits again
+# without the flag (handoff.py may change only that one call site): the grant lets that second check see the same
+# scheduled resume. One use; the C10a conditions are checked again then.
+_RESUME_GRANTS: dict[str, float] = {}
+
+
+def _first_run(task_id: str) -> dict | None:
+    """The account and identity the task's first recorded run ran on (agent_usage), or None."""
+    with db() as c:
+        row = c.execute("SELECT account, identity FROM agent_usage WHERE task_id=? ORDER BY run, id LIMIT 1",
+                        (task_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def resume_not_new_admission(task: dict) -> bool:
+    """C10a (docs/SPEC-controller-intelligence.md): a scheduled resume of this task continues work already
+    admitted, so the model guard's refusal does not apply, when the task resumes the same session on the same
+    account and model its first run used and the model's rule still allows its kind. Everything else (limits,
+    slots, the daily hard budget, rule 0, the node's policy) is still checked."""
+    agent, kind = task.get("agent"), task.get("kind") or "draft"
+    if agent not in budget.PAID_AGENTS or not task.get("session_id") or not task.get("account"):
+        return False
+    first = _first_run(task["id"])
+    ident = budget.identity(agent, task.get("model"))
+    if not first or first["account"] != budget.task_account(task) or first["identity"] != ident:
+        return False
+    if task.get("budget_identity") and task["budget_identity"] != ident:
+        return False
+    rules = budget.current_rules()
+    key = budget.match_key(rules, agent, task.get("model"))
+    if key is None or kind == "check" or budget.rule0_blocks(agent, task.get("model"), kind) \
+            or budget.rule0_blocks(agent, key, kind):
+        return False
+    return budget.kind_allowed(budget.entry_for(rules, key, agent), kind)
+
+
+def _guard_refusal(task: dict, verdict: dict) -> bool:
+    """Whether admission refused only on the model guard (the paid-model rule an automatic continuation hit on
+    2026-12-04: "fable is paid: refused (owner override only)", now budget.FABLE_RULE)."""
+    if verdict["outcome"] != "refuse" or task.get("agent") != "claude":
+        return False
+    rules = budget.current_rules()
+    key = budget.match_key(rules, "claude", task.get("model"))
+    guard = budget.model_guard("claude", task.get("model"), task.get("kind") or "draft", None, rules) \
+        or budget.model_guard("claude", key, task.get("kind") or "draft", None, rules)
+    return bool(guard) and verdict["reason"] == guard
+
+
+def _resume_granted(task_id: str) -> bool:
+    expiry = _RESUME_GRANTS.pop(task_id, None)
+    return expiry is not None and expiry > time.monotonic()
+
+
+def continuation(task: dict, *, effort: str | None = None, now: float | None = None, resume: bool = False) -> dict:
     """The one admission for more work on an existing task (a message, an approval, an automatic tool approval,
     a scheduled resume, a pipeline fix round): the budget (kinds, the account's limit, concurrency, hard budget)
-    and the node's policy. {"outcome": "admit"|"defer"|"refuse", "until", "reason", "wait"}."""
+    and the node's policy. {"outcome": "admit"|"defer"|"refuse", "until", "reason", "wait"}.
+    resume=True (a scheduled limit resume, C10a): the model guard is skipped when resume_not_new_admission holds."""
     now = time.time() if now is None else now
+    granted = _resume_granted(task["id"])
     verdict = budget.admission(task, now, effort=effort)
+    if (resume or granted) and _guard_refusal(task, verdict) and resume_not_new_admission(task):
+        # The guard yields only to an override, which admit() also lets past the kind check: that was re-checked
+        # above. Limits, slots and the hard budget are never lifted by it.
+        verdict = budget.admission({**task, "budget_override": "scheduled resume (C10a)"}, now, effort=effort)
+        if resume and verdict["outcome"] == "admit":
+            _RESUME_GRANTS[task["id"]] = time.monotonic() + RESUME_GRANT_SECONDS
     if verdict["outcome"] != "admit":
         return verdict
     try:

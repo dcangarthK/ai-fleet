@@ -173,6 +173,10 @@ def job_fields(job: dict, task: dict | None = None) -> dict:
 
 # ---------- polling runners ----------
 
+# Runner gate states for a gate that ended without a pass/fail verdict (docs/SPEC-controller-intelligence.md C10c/d).
+GATE_ENDED_BADLY = ("timed_out", "error")
+
+
 def outcome(task: dict, job: dict) -> str:
     """Map a runner job onto a task state."""
     state = job.get("state")
@@ -195,6 +199,8 @@ def outcome(task: dict, job: dict) -> str:
     gate = (job.get("gate") or {}).get("state")
     if gate in ("pending", "running"):
         return "working"
+    if gate in GATE_ENDED_BADLY:
+        return "review"  # C10d: the work is on the branch; the gate's own state says why it has no verdict
     return "review" if gate == "passed" else "failed"  # a requested gate must actually pass
 
 
@@ -206,7 +212,7 @@ def gate_field(job: dict, task: dict | None) -> str | None:
     if task is None:
         return None
     current = task.get("gate_result")
-    if isinstance(current, dict) and current.get("state") in ("passed", "failed"):
+    if isinstance(current, dict) and current.get("state") in ("passed", "failed", *GATE_ENDED_BADLY):
         return json.dumps(current)
     if not task.get("gate"):
         return json.dumps({"state": "no_gate", "reason": "the task named no gate command"})

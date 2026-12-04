@@ -328,6 +328,8 @@ def trim_task(t: dict) -> dict:
     if t.get("denials"):
         out["denials"] = sorted({d.get("tool_name") or d.get("tool") or "?" if isinstance(d, dict) else str(d)
                                  for d in t["denials"]})
+    if t.get("state") == "capped" and not verdict:
+        verdict = "capped: no verdict"  # a cap is not an approval: say so instead of an empty line
     out |= {"verdict": verdict, "findings": ["\n".join(b) for b in findings], "gate": gate}
     # A failed task that the controller already handed off is not yours to respawn: show where its work went,
     # so the orchestrator follows that task instead of starting a duplicate (docs/TOKEN-AUDIT-2026-11-16.md 2.2).
@@ -392,9 +394,23 @@ def fleet_status(full: bool = False) -> str:
 
 
 @mcp.tool()
-def get_plan() -> str:
-    """Read the durable controller plan. Available to the owner and the operate-scoped leader session."""
-    return _controller("GET", "/api/plan", scope="operate")
+def get_plan(work_item: str = "") -> str:
+    """Read the durable controller plan, each item with its contract. With work_item: that one item's contract,
+    decisions in force (oldest first) and decisions_total: enough to resume after compaction. Available to the
+    owner and the operate-scoped leader session."""
+    path = f"/api/plan/{_q(work_item)}" if work_item else "/api/plan"
+    return _controller("GET", path, scope="operate")
+
+
+@mcp.tool()
+def record_decision(work_item: str, text: str, supersedes: int | None = None) -> str:
+    """Append a decision (1 to 500 characters) to a work item's append-only log. supersedes: the id of an earlier
+    decision of the same work item that this one replaces (ids start at 1; a decision can be superseded once).
+    Decisions in force go into the brief of every task spawned with that work_item."""
+    body: dict = {"text": text}
+    if supersedes is not None:
+        body["supersedes"] = supersedes
+    return _controller("POST", f"/api/plan/{_q(work_item)}/decisions", body, scope="operate")
 
 
 @mcp.tool()
@@ -603,9 +619,11 @@ def batch_report(ids: list[str]) -> str:
 
 
 @mcp.tool()
-def list_tasks(state: str = "", parent_id: str = "") -> str:
-    """List tasks, newest first. state: comma-separated filter, e.g. 'working,blocked'."""
-    params = "&".join(f"{k}={_q(v)}" for k, v in {"state": state, "parent_id": parent_id}.items() if v)
+def list_tasks(state: str = "", parent_id: str = "", work_item: str = "") -> str:
+    """List tasks, newest first. state: comma-separated filter, e.g. 'working,blocked'. work_item: only the
+    tasks of that plan work item."""
+    params = "&".join(f"{k}={_q(v)}" for k, v in
+                      {"state": state, "parent_id": parent_id, "work_item": work_item}.items() if v)
     return _controller("GET", f"/api/tasks?{params}")
 
 
@@ -650,9 +668,12 @@ def cancel_task(task_id: str, full: bool = False) -> str:
 
 
 @mcp.tool()
-def complete_task(task_id: str, full: bool = False) -> str:
-    """Mark a reviewed task as done (accepted). Returns a trimmed row; full=True for the raw row."""
-    return _trim_row(_controller("POST", f"/api/tasks/{_q(task_id)}/complete"), not full)
+def complete_task(task_id: str, accept_partial: bool = False, reason: str = "", full: bool = False) -> str:
+    """Mark a reviewed task as done (accepted). A capped, failed, blocked or interrupted task is refused unless
+    accept_partial=True with a reason (what you checked and why partial work is enough). Returns a trimmed row;
+    full=True for the raw row."""
+    body = {"accept_partial": True, "reason": reason} if accept_partial else None
+    return _trim_row(_controller("POST", f"/api/tasks/{_q(task_id)}/complete", body), not full)
 
 
 @mcp.tool()

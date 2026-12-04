@@ -11,6 +11,7 @@ uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m un
   tests/test_limit_reroute.py tests/test_admission_limit.py \
   tests/test_usage_watcher.py tests/test_capacity.py tests/test_networking_n2.py tests/test_relay_routing.py tests/test_cleanup_safety.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_leader.py tests/test_orchestrator_hygiene.py tests/test_briefs_reviewer.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_work_item_contract.py
 python3 -m unittest tests/test_batch.py
 python3 -m unittest nodes/worker/test_quiet_bash_g2.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_task_start.py
@@ -24,6 +25,7 @@ uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m un
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_ui_api.py
 python3 nodes/build.py --check
 bash -n nodes/onboard.sh master/setup.sh
+python3 -m unittest tests/test_iac_guard.py
 # Console UI (docs/SPEC-ui-revamp.md 7): typecheck and unit tests.
 ( cd master/controller/ui && { [ -d node_modules ] || npm ci --prefer-offline --no-audit --no-fund; } && npm run -s typecheck && npx vitest run --reporter=dot )
 echo "gate passed"

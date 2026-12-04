@@ -17,6 +17,16 @@ describe("Work detail gate line", () => {
   it("says passed for a passed gate", () => {
     expect(renderToStaticMarkup(<GateSummary gate={gateRounds([att("done", { passed: true, tail: "" })])} />)).toContain("Latest: passed");
   });
+  it("says timed out for a timed_out gate, not did not finish", () => {
+    const h = renderToStaticMarkup(<GateSummary gate={gateRounds([att("failed", { passed: false, state: "timed_out", tail: "" })])} />);
+    expect(h).toContain("timed out");
+    expect(h).not.toContain("did not finish");
+  });
+  it("names an error gate as an error", () => {
+    const h = renderToStaticMarkup(<GateSummary gate={gateRounds([att("failed", { passed: false, state: "error", tail: "" })])} />);
+    expect(h).toContain("Latest: error");
+    expect(h).not.toContain("did not finish");
+  });
   it("says did not run for not_run", () => {
     expect(renderToStaticMarkup(<GateSummary gate={gateRounds([att("failed", { passed: false, state: "not_run", tail: "" })])} />)).toContain("did not run");
   });

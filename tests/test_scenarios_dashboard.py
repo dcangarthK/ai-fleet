@@ -88,6 +88,40 @@ class CappedIsVisibleAndActionable(Base):
         self.assertNotIn(tid, [t["id"] for t in self.needs_you()["tasks"]])
 
 
+class GateStatesPassThrough(unittest.TestCase):
+    """Final review finding: the work detail API keeps timed_out and error (spec C10d)."""
+
+    def test_timed_out_and_error_keep_their_state(self):
+        import ui_api
+        for state in ("timed_out", "error"):
+            g = ui_api._gate_summary({"state": state, "output": "boom"})
+            self.assertEqual((g["state"], g["passed"], g["tail"]), (state, False, "boom"))
+
+
+class SupersededCappedIsNotNeedsYou(Base):
+    """Final review finding: a capped task with a recorded resolution needs nothing from the owner."""
+
+    def test_superseded_capped_is_absent_and_count_matches(self):
+        root = self.put(state="done", kind="build")
+        capped_open = self.put(state="capped", parent_id=root, link="retry", ended_at=time.time())
+        capped_done = self.put(state="capped", parent_id=root, link="retry", ended_at=time.time(),
+                               resolution={"kind": "resolved_by", "task_id": "t-later"})
+        body = self.needs_you()
+        ids = [t["id"] for t in body["tasks"]]
+        self.assertIn(capped_open, ids)
+        self.assertNotIn(capped_done, ids)
+        counts = self.c.get("/api/counts").json()
+        self.assertEqual((body["count"], counts["needs_you"]), (len(ids), len(ids)))
+
+    def test_capped_with_a_later_successful_attempt_is_absent(self):
+        root = self.put(state="done", kind="build", created_at=time.time() - 100)
+        capped = self.put(state="capped", parent_id=root, link="fix", created_at=time.time() - 50, ended_at=time.time())
+        self.put(state="done", parent_id=capped, link="fix", created_at=time.time())
+        self.assertEqual(self.c.get(f"/api/tasks/{capped}").json()["display"]["label"].split(" by ")[0], "Superseded")
+        self.assertNotIn(capped, [t["id"] for t in self.needs_you()["tasks"]])
+        self.assertEqual(self.c.get("/api/counts").json()["needs_you"], self.needs_you()["count"])
+
+
 class RunnerStartBase(Base):
     """Tasks that go through the real start path; only the runner's answer is scripted."""
 

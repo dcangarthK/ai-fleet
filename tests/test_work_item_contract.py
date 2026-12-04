@@ -106,6 +106,13 @@ class ContractTests(ContractBase):
         self.put(contract={"repos": [{"repo": "/abs/repo/"}]})
         self.assertEqual(self.c.get("/api/plan/w-1", headers=OP).json()["contract"]["repos"], [{"repo": "/abs/repo"}])
 
+    def test_root_repo_path_keeps_its_separator(self):
+        for root in ("/", "C:\\"):
+            with self.subTest(root=root):
+                self.clean()
+                self.put(contract={"repos": [{"repo": root}]})
+                self.assertEqual(self.c.get("/api/plan/w-1", headers=OP).json()["contract"]["repos"], [{"repo": root}])
+
 
 class DecisionTests(ContractBase):
     def setUp(self):
@@ -258,6 +265,16 @@ class ContractBlockTests(unittest.TestCase):
         block = briefs.contract_block(self.VIEW | {"work_item": "w-1", "decisions": decisions, "decisions_total": 40})
         self.assertIn("(d40)", block)
         self.assertNotIn("(d1)", block)
+
+    def test_multibyte_fields_and_decisions_fit_cap_decode_and_keep_trailer(self):
+        wide = "😀"  # 4 bytes per character
+        view = {"work_item": "w-1", "goal": wide * 300, "repos": [{"repo": "/r", "target_branch": wide * 200}],
+                "sources_of_truth": [wide * 100] * 20, "excluded": [wide * 100] * 20,
+                "decisions": [{"id": i, "text": wide * 150} for i in range(1, 6)], "decisions_total": 5}
+        raw = briefs.contract_block(view).encode()
+        self.assertLessEqual(len(raw), 1024)
+        text = raw.decode("utf-8")  # raises if a character was cut in half
+        self.assertRegex(text.splitlines()[-1], r'^\(\+\d+ older decisions: get_plan\("w-1"\)\)$')
 
     def test_huge_goal_still_within_cap(self):
         block = briefs.contract_block({"work_item": "w", "goal": "g" * 5000, "decisions": [], "decisions_total": 0})

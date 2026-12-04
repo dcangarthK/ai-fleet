@@ -63,14 +63,26 @@ def _sections(diff):
     return sections
 
 
+def _add_unique(values, value):  # values: dict used as an ordered set
+    values.setdefault(value, None)
+
+
+def _first_other(values, current):
+    """First of `values` (in order) that is not `current`, else None."""
+    return next((v for v in values if v != current), None)
+
+
 def classify(diff):
     """Warn about `.tf` changes in `diff` that likely need a Terraform state migration."""
     sections = [(path, lines) for path, lines in _sections(diff) if path and path.endswith(".tf")]
     if not sections:
         return []
 
-    added_resources = []  # (type, name)
-    added_modules = []  # name
+    # Added declarations indexed in one pass; dicts keep unique values in first-seen order, so
+    # "first value that differs" is found within the first two keys.
+    types_by_name = {}  # resource name -> types added under it
+    names_by_type = {}  # resource type -> names added under it
+    added_modules = {}  # module names added (dict: unique, insertion-ordered)
     moved_added = False
     removed_block_added = False
     for _p, lines in sections:
@@ -80,11 +92,12 @@ def classify(diff):
             body = line[1:]
             match = _RESOURCE.match(body)
             if match:
-                added_resources.append((match.group(1), match.group(2)))
+                _add_unique(types_by_name.setdefault(match.group(2), {}), match.group(1))
+                _add_unique(names_by_type.setdefault(match.group(1), {}), match.group(2))
                 continue
             match = _MODULE.match(body)
             if match:
-                added_modules.append(match.group(1))
+                _add_unique(added_modules, match.group(1))
                 continue
             if _MOVED.match(body):
                 moved_added = True
@@ -102,12 +115,12 @@ def classify(diff):
             match = _RESOURCE.match(body)
             if match:
                 rtype, rname = match.group(1), match.group(2)
-                swap = next(((t, n) for t, n in added_resources if n == rname and t != rtype), None)
+                swap = _first_other(types_by_name.get(rname, ()), rtype)
                 if swap:
                     warning = ("type_swap", 'resource "%s" "%s" -> resource "%s" "%s"'
-                               % (rtype, rname, swap[0], swap[1]))
+                               % (rtype, rname, swap, rname))
                 elif not moved_added:
-                    move = next((n for t, n in added_resources if t == rtype and n != rname), None)
+                    move = _first_other(names_by_type.get(rtype, ()), rname)
                     if move:
                         warning = ("address_move", 'resource "%s" "%s" -> "%s"' % (rtype, rname, move))
                     elif not removed_block_added:
@@ -117,7 +130,7 @@ def classify(diff):
                 if match:
                     name = match.group(1)
                     if not moved_added:
-                        move = next((n for n in added_modules if n != name), None)
+                        move = _first_other(added_modules, name)
                         if move:
                             warning = ("address_move", 'module "%s" -> "%s"' % (name, move))
             if warning is None:

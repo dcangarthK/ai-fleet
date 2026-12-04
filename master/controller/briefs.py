@@ -54,6 +54,7 @@ def validate(value: Any, kind: str) -> dict:
 
 CONTRACT_BLOCK_BYTES = 1024
 _FIELD_CAP = 250  # chars of one comma-separated list (sources, exclusions) in the block
+_FIELD_BYTES = 300  # UTF-8 bytes of one free-text field in the block before the budget shrinks it
 
 
 def _line(text: object) -> str:
@@ -85,24 +86,44 @@ def contract_block(view: dict, repo: str | None = None) -> str:
     decisions = [d for d in view.get("decisions") or [] if isinstance(d, dict)]
     if not (goal or branch or decisions or sources or excluded):
         return ""
-    head = [f"Work item: {work_item}"]
-    if goal:
-        head.append(f"Goal: {goal[:300]}")
-    if branch:
-        head.append(f"Target branch: {branch}")
-    tail = ([f"Read first: {sources}"] if sources else []) + ([f"Do not touch: {excluded}"] if excluded else [])
-
-    def build(kept: list[dict]) -> str:
-        lines = head + (["Decisions in force:"] + [f"- {_line(d.get('text'))} (d{d.get('id')})" for d in kept] if kept else [])
-        lines += tail
+    def build(kept: list[dict], cap: int) -> str:
+        """Render with every free-text field cut to `cap` UTF-8 bytes; the trailer line is always kept."""
+        head = [f"Work item: {work_item}"]
+        if goal:
+            head.append(f"Goal: {_clip(goal, cap)}")
+        if branch:
+            head.append(f"Target branch: {_clip(branch, cap)}")
+        lines = head
+        if kept:
+            lines = lines + ["Decisions in force:"] + [f"- {_clip(_line(d.get('text')), cap)} (d{d.get('id')})" for d in kept]
+        if sources:
+            lines.append(f"Read first: {_clip(sources, cap)}")
+        if excluded:
+            lines.append(f"Do not touch: {_clip(excluded, cap)}")
         if len(kept) < len(decisions):
             lines.append(f'(+{len(decisions) - len(kept)} older decisions: get_plan("{work_item}"))')
         return "\n".join(lines)
 
+    def fits(kept: list[dict], cap: int) -> bool:
+        return len(build(kept, cap).encode()) <= CONTRACT_BLOCK_BYTES
+
     kept = list(decisions)
-    while kept and len(build(kept).encode()) > CONTRACT_BLOCK_BYTES:
+    while kept and not fits(kept, _FIELD_BYTES):
         kept = kept[1:]
-    return build(kept).encode()[:CONTRACT_BLOCK_BYTES].decode("utf-8", "ignore")
+    cap = _FIELD_BYTES
+    while cap > 0 and not fits(kept, cap):
+        cap //= 2
+    return build(kept, cap)
+
+
+def _clip(text: str, limit: int) -> str:
+    """`text` cut to at most `limit` UTF-8 bytes on a character boundary, with a trailing ellipsis when cut."""
+    raw = text.encode()
+    if len(raw) <= limit:
+        return text
+    if limit < 4:
+        return raw[:limit].decode("utf-8", "ignore")
+    return raw[:limit - 3].decode("utf-8", "ignore") + "…"
 
 
 def render(value: dict, kind: str) -> str:

@@ -101,6 +101,13 @@ class Classify(unittest.TestCase):
         w = G.classify(text)
         self.assertEqual(kinds(w), ["resource_removed"])
 
+    def test_twenty_thousand_removed_and_added_declarations_give_one_finding_each(self):
+        count = 20000
+        before = "".join('resource "t_old" "r%d" {\n}\n' % i for i in range(count))
+        after = "".join('resource "t_new" "r%d" {\n}\n' % i for i in range(count))
+        w = G.classify(diff("infra/big.tf", before, after))
+        self.assertEqual(len(w), count)
+
     def test_empty_diff_is_quiet(self):
         self.assertEqual(G.classify(""), [])
 

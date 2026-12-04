@@ -59,13 +59,23 @@ def _text(value: Any, name: str, limit: int = CONTRACT_TEXT_MAX) -> str:
     return value
 
 
+def _strip_separator(path: str) -> str:
+    """Drop trailing separators but keep a root ("/" or a drive root such as "C:\\") absolute."""
+    stripped = path.rstrip("/\\")
+    if not stripped:
+        return path[:1]
+    if len(stripped) == 2 and stripped[1] == ":" and stripped[0].isalpha():
+        return path[:3]
+    return stripped
+
+
 def _repo_entry(entry: Any) -> dict:
     if not isinstance(entry, dict) or set(entry) - {"repo", "target_branch"} or "repo" not in entry:
         raise HTTPException(400, "contract.repos entries need `repo` and may have `target_branch`, nothing else")
     path = _text(entry["repo"], "repos.repo")
     if not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()):
         raise HTTPException(400, f"contract repo {path!r} must be an absolute path")
-    out = {"repo": path.rstrip("/\\") or path[:1]}
+    out = {"repo": _strip_separator(path)}
     if "target_branch" in entry:
         branch = entry["target_branch"]
         if not isinstance(branch, str) or not 1 <= len(branch) <= 200:

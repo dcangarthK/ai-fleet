@@ -48,6 +48,12 @@ class Scenario(unittest.TestCase):
     def setUp(self):
         reset_limits()
         self.item = f"greeter-{time.time_ns()}"
+        self.addCleanup(self.drop_item_tasks)
+
+    def drop_item_tasks(self):
+        """Leave the shared node free for the next story: a still-working task from one story would queue the next."""
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE work_item=?", (self.item,))
 
     # ---- the orchestrator's moves ----
     def put_plan(self, contract):
@@ -107,7 +113,8 @@ class Scenario(unittest.TestCase):
 
     def test_capped_is_not_done_until_accepted_as_partial(self):
         self.put_plan({"goal": "Greet users"})
-        task_id = self.spawn().json()["id"]
+        # No worktree: a capped build with one is auto-continued (task_run.auto_continue), i.e. "Handed off".
+        task_id = self.spawn(worktree=False).json()["id"]
         self.assertEqual(self.runner_finishes(task_id, state="capped", exit_code=None, gate=None)["state"], "capped")
         refused = self.c.post(f"/api/tasks/{task_id}/complete", headers=W)
         self.assertEqual(refused.status_code, 409)

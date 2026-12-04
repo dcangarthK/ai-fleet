@@ -670,7 +670,8 @@ async def _run_one(task_id: str, now: float) -> None:
             _set_schedule(task_id, state="skipped", reason=f"task is {task['state']}"
                           + (" and resolved" if task.get("resolution") else ""))
             return
-        verdict = tasks.continuation(task, now=now)  # budget and node policy, as for every continuation
+        # Budget and node policy, as for every continuation; a scheduled resume is not a new admission (C10a).
+        verdict = tasks.continuation(task, now=now, resume=True)
         if verdict["outcome"] == "refuse":
             _leave(task, f"admission refused: {verdict['reason']}")
             return

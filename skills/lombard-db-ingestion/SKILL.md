@@ -14,7 +14,7 @@ One Composer DAG per source, one Dataproc PySpark job per table: Avro to GCS raw
 
 1. The `lombard-guard` rules apply (no commit, no push, no secrets, no apply). Digest "commit" and "merge" steps are owner steps: edit the working tree, list the files.
 2. Never hand-edit generated DAGs `ORCH/dags/<source_underscored>_ingestion.py`. The generator rewrites all sources when the template changes (`generate_jdbc_source_ingestion_dags.py:135-140`). Hand edits lack pool sync, reload cleanup and cluster delete (`CUR/reference/database-ingestion.md:90`).
-3. Never bypass validation. Run `python scripts/validate_ingestion_configs.py` in ORCH after every config edit (`validate_ingestion_configs.py:370-377,387`).
+3. Never bypass validation. Run `python scripts/validate_ingestion_configs.py` in ORCH after every config edit (a local rule of this skill; the validator's allowed keys are at `validate_ingestion_configs.py:370-377`, required keys at `:387`).
 4. Never write a secret value into a file, prompt or report. Name only the secret `<source>-sql-server-credentials` and its JSON keys `username`, `password` (`jdbc_incremental_load.py:330-342`).
 5. Do not rename a source slug or remove a `db_data_sources` entry. The slug builds `<source>-sql-server-credentials` (`RES/modules/raw_source/main.tf:84-97`, `locals.tf:4`), `<source>-dproc-sa` (`raw_source/main.tf:33-58`) and `<source>-pool` (`RES/cloud_composer.tf:263-274`). Moving a managed resource needs a proven migration path.
 6. Do not edit a published contract version in place. Bump = new `_v<ver>.yaml` plus `data_contract_version` in the table YAML (`CON/terraform/main.tf:45-47` enforces immutability for data-share only; JDBC UNVERIFIED).

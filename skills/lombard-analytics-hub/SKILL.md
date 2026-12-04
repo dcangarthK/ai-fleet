@@ -14,7 +14,7 @@ Facts come from branch `main`, HEAD `2bcca33`, clean; nothing IN FLIGHT. Full ev
 ## Stop rules
 
 - The `lombard-guard` rules apply (no commit, no push, no secrets, no apply). Plans need the state, project-factory and contracts buckets; offline, only `terraform fmt -check -recursive` works.
-- Do not change the type of `google_bigquery_dataset_access.source` (DWH view authorization) and do not manage the same authorization from `lic-data-platform-resources`. The type cannot adopt existing entries; the 2026-12-03 swap (t-9120b283) failed with "existing object already found" (`AH/modules/governed_bigquery_publication/main.tf:164-175`).
+- Do not change the type of `google_bigquery_dataset_access.source` (DWH view authorization) and do not manage the same authorization from `lic-data-platform-resources`. The resource is declared at `AH/modules/governed_bigquery_publication/main.tf:164-175`. That the type cannot adopt existing entries comes from the 2026-12-03 incident (t-9120b283, "existing object already found", recorded in the ai-fleet master instructions), not from those lines: prove a migration path from the provider docs before any move.
 - Do not rename or remove an exchange key (`exchange_id`) or listing key (`exchange/listing`): both are `prevent_destroy = true` and the plan fails (`AH/modules/analytics_hub/analytics_hub_resources.tf:78-80,119-121`). Migration path UNVERIFIED; stop and report.
 - Do not rename `${partner}_${product}` keys, `share_dataset_id` or table keys: they recreate the dataset, views and DWH authorization (`PARTNER_OUTBOUND_CONFIG.md:30-35`).
 - Do not rename a subscription map key: the linked dataset is `bronze_<key>`, so it re-subscribes and breaks readers (`AH/modules/analytics_hub_inbound/main.tf:6-9`).

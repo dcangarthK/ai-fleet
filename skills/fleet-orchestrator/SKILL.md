@@ -104,7 +104,7 @@ review them together.
 
 ## Close the batch
 
-1. Merge reviewed branches yourself (workers never merge). After a merge that touched `nodes/runner.py` or the
+1. Merge reviewed branches yourself (workers never merge), except in a repo under `~/lombard`: nobody but the owner commits or merges there; hand him the task's diff. After a merge that touched `nodes/runner.py` or the
    onboard scripts, follow the builder checklist in `CLAUDE.md`.
 2. `complete_task`, then `cleanup_task`, for every settled task, including failed and capped ones.
 3. One Codex final review for the batch of merges. Fix HIGH and MEDIUM findings, re-run the gate.

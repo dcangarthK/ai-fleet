@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { WorkItem } from "./lineage";
 import { ApiError, get, post, type CatalogModel, type Fleet, type FleetEvent, type Me, type Task, type UsageResponse } from "./api";
+import { TASK_TABS } from "./format";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -11,7 +12,24 @@ export const queryClient = new QueryClient({
 
 export const useFleet = () => useQuery({ queryKey: ["fleet"], queryFn: () => get<Fleet>("/api/fleet") });
 export const useTasks = () => useQuery({ queryKey: ["tasks"], queryFn: () => get<Task[]>("/api/tasks?limit=300") });
-export const useWork = (includeHidden: boolean) =>
+/** `GET /api/counts`: totals over the whole table, so a badge never depends on how many rows were loaded. */
+export interface Counts {
+  total: number;
+  by_state: Record<string, number>;
+  needs_you: number;
+  review: { finished: number; ready: number; merged_check: number };
+}
+export const useCounts = () => useQuery({ queryKey: ["counts"], queryFn: () => get<Counts>("/api/counts") });
+
+/** A Tasks tab's badge from the server counts; undefined when the tab depends on display tone or counts are not loaded. */
+export function tabCount(counts: Counts | undefined, tab: string): number | undefined {
+  const states = TASK_TABS[tab]?.states;
+  if (!counts) return undefined;
+  if (tab === "all") return counts.total;
+  if (!states) return undefined;
+  return states.reduce((n, s) => n + (counts.by_state[s] ?? 0), 0);
+}
+export const useWork =(includeHidden: boolean) =>
   useQuery({ queryKey: ["work", includeHidden], queryFn: () => get<WorkItem[]>(`/api/work?limit=100&include_hidden=${includeHidden ? 1 : 0}`) });
 export const useTask = (id: string | undefined) =>
   useQuery({ queryKey: ["task", id], queryFn: () => get<Task>(`/api/tasks/${id}`), enabled: !!id });

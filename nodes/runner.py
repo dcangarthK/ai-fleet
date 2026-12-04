@@ -1810,20 +1810,46 @@ class JobManager:
         with self.lock:
             for job in list(self.jobs.values()):
                 gate = job.get("gate")
-                if (job.get("state") != "exited" or not gate or gate.get("state") not in ("pending", "running")
+                if (job.get("state") not in ("exited", "lost", "cancelled") or not gate
+                        or gate.get("state") not in ("pending", "running")
                         or job.get("id") in self.gate_threads):
                     continue
-                if job.get("exit_code") != 0:
+                if job.get("state") != "exited" or job.get("exit_code") != 0:
+                    self._kill_stale_gate(job)
                     gate["state"] = "skipped"
+                    self.audit("gate_skipped", "%s: job %s, gate settled to skipped" % (job.get("id"), job.get("state")))
                 elif gate.get("restarts", 0) >= 1:
+                    self._kill_stale_gate(job)
                     gate.update({"state": "error", "exit_code": None,
                                  "output_tail": "Gate lost twice: no gate process was running after a restart"})
+                    self.audit("gate_lost_twice", "%s: gate lost twice, recorded as error" % job.get("id"))
                 else:
+                    self._kill_stale_gate(job)
                     gate["restarts"] = gate.get("restarts", 0) + 1
                     gate["state"] = "pending"
+                    self.audit("gate_restart", "%s: gate restarted (restart %s)" % (job.get("id"), gate["restarts"]))
                     self._start_gate(job)
                     continue
                 self._save(job)
+
+    def _kill_stale_gate(self, job):
+        """Kill the orphaned gate group of an earlier start, only while the pgid is still that gate's process."""
+        gate = job.get("gate") or {}
+        pgid = gate.get("pgid")
+        if not (isinstance(pgid, int) and pgid > 1):
+            return
+        live = proc_start(pgid)
+        if live is None or (live != "" and live != gate.get("pgid_start")):
+            if live is not None:
+                self.audit("kill_skipped", "%s: gate pgid %s is not the recorded gate" % (job.get("id"), pgid))
+            return
+        try:
+            self._kill_group(pgid)
+            self._wait_group_gone(pgid, 2.0)
+        except ProcessLookupError:
+            pass
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.audit("kill_failed", "%s: stale gate kill failed: %s" % (job.get("id"), error_line(exc)))
 
     def public(self, job):
         try:
@@ -3275,6 +3301,9 @@ class JobManager:
                 shell=bool(gate.get("raw")), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=(os.name != "nt"),
             )
+            with self.lock:
+                gate.update({"pgid": proc.pid, "pgid_start": proc_start(proc.pid), "started_at": now()})
+                self._save_quietly(job)
             try:
                 out, err = proc.communicate(timeout=timeout)
                 result = ("passed" if proc.returncode == 0 else "failed", proc.returncode,
@@ -3283,13 +3312,14 @@ class JobManager:
                 partial = decode_output(exc.stdout) + decode_output(exc.stderr)
                 try:
                     self._kill_group(proc.pid)
-                except (OSError, subprocess.SubprocessError):
+                except (OSError, subprocess.SubprocessError) as kill_exc:
+                    self.audit("gate_kill_failed", "%s: %s" % (job.get("id"), error_line(kill_exc)))
                     proc.kill()
                 try:
                     out, err = proc.communicate(timeout=10)
                     partial = decode_output(out) + decode_output(err)
                 except subprocess.TimeoutExpired:
-                    pass
+                    self.audit("gate_output_lost", "%s: gate output not collected after kill" % job.get("id"))
                 result = ("timed_out", 124, partial + "\nGate timed out after %s seconds" % timeout)
             state, code, output = result
             with self.lock:
@@ -3299,15 +3329,23 @@ class JobManager:
                 gate.update({"state": "error", "exit_code": None,
                              "output_tail": trim("Gate worker failed: %s" % error_line(exc))})
         finally:
-            with self.lock:
-                self._save_quietly(job)
-                self.gate_threads.discard(job["id"])
+            try:
+                with self.lock:
+                    gate.pop("pgid", None)
+                    gate.pop("pgid_start", None)
+                    self._save_quietly(job)
+            finally:
+                with self.lock:
+                    self.gate_threads.discard(job["id"])
 
     def _save_quietly(self, job):
         try:
             self._save(job)
         except Exception as exc:  # the thread id must still be discarded
-            self.audit("gate_save_failed", "%s: %s" % (job.get("id"), error_line(exc)))
+            try:
+                self.audit("gate_save_failed", "%s: %s" % (job.get("id"), error_line(exc)))
+            except Exception:
+                pass
 
     def _start_gate(self, job):
         gate = job["gate"]
@@ -3321,8 +3359,14 @@ class JobManager:
                 return
             gate.update({"state": "running", "exit_code": None, "output_tail": ""})
             self.gate_threads.add(job["id"])
-            self._save(job)
-            threading.Thread(target=self._gate_worker, args=(job,), name="gate-" + job["id"], daemon=True).start()
+            try:
+                self._save(job)
+                threading.Thread(target=self._gate_worker, args=(job,), name="gate-" + job["id"], daemon=True).start()
+            except Exception as exc:
+                self.gate_threads.discard(job["id"])
+                gate.update({"state": "error", "exit_code": None,
+                             "output_tail": trim("Gate could not start: %s" % error_line(exc))})
+                self._save_quietly(job)
 
     def _handoff_source(self, body, repo):
         """(base_branch, source job) for a handoff job, or (None, None). The new worktree starts from the source's

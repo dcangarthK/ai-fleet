@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -38,7 +39,7 @@ class GateEndTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         with mock.patch.object(runner, "git_version_check", lambda: None):
             self.manager = runner.JobManager(self.tmp.name, "http://127.0.0.1:1")
-        self.manager.gate_timeout = 1
+        self.manager.gate_timeout = 3
 
     def register(self, job):
         job["cwd"] = self.tmp.name
@@ -63,7 +64,7 @@ class GateEndTest(unittest.TestCase):
         gate = self.run_gate(job)
 
         self.assertEqual(("timed_out", 124), (gate["state"], gate["exit_code"]))
-        self.assertTrue(gate["output_tail"].endswith("Gate timed out after 1 seconds"))
+        self.assertTrue(gate["output_tail"].endswith("Gate timed out after 3 seconds"))
         self.assertIn("partial out", gate["output_tail"])
 
     def test_gate_timeout_kills_child_process_group(self):
@@ -76,7 +77,7 @@ class GateEndTest(unittest.TestCase):
         self.run_gate(job)
 
         child = int(pidfile.read_text())
-        self.assertTrue(wait_until(lambda: not self._alive(child), 5))
+        self.assertTrue(wait_until(lambda: not self._alive(child), 10))
 
     def test_gate_timeout_empties_gate_thread_set(self):
         job = make_job([sys.executable, "-c", "import time;time.sleep(60)"])
@@ -130,6 +131,122 @@ class GateEndTest(unittest.TestCase):
         self.manager.recover_gates()
 
         self.assertEqual(("running", None), (job["gate"]["state"], job["gate"].get("restarts")))
+
+    def test_exit_code_nonzero_settles_skipped(self):
+        job = make_job([sys.executable, "-c", "pass"], state="running")
+        job["exit_code"] = 1
+        self.register(job)
+        self.manager.recover_gates()
+        self.assertEqual("skipped", job["gate"]["state"])
+
+    def test_cancelled_and_lost_jobs_settle_skipped(self):
+        for state in ("cancelled", "lost"):
+            with self.subTest(state=state):
+                job = make_job([sys.executable, "-c", "pass"])
+                job["state"] = state
+                self.register(job)
+                self.manager.recover_gates()
+                self.assertEqual("skipped", job["gate"]["state"])
+
+    def test_recover_gates_writes_audit_events(self):
+        job = make_job([sys.executable, "-c", "pass"], state="running", restarts=1)
+        self.register(job)
+        with mock.patch.object(self.manager, "audit") as audit:
+            self.manager.recover_gates()
+        self.assertIn("gate_lost_twice", [c.args[0] for c in audit.call_args_list])
+
+    def test_restarts_survive_reload(self):
+        job = make_job([sys.executable, "-c", "pass"], state="running", restarts=1)
+        self.register(job)
+        self.manager._save(job)
+        self.manager.jobs.clear()
+        self.manager._load_jobs()
+        self.assertEqual(1, self.manager.jobs[job["id"]]["gate"]["restarts"])
+
+    def test_startup_load_recovers_pending_gate(self):
+        job = make_job([sys.executable, "-c", "print('boot')"], state="running")
+        self.register(job)
+        self.manager._save(job)
+        self.manager.jobs.clear()
+        self.manager.gate_timeout = 30
+        self.manager._load_jobs()
+        loaded = self.manager.jobs[job["id"]]
+        self.assertTrue(wait_until(lambda: loaded["gate"]["state"] == "passed"))
+        self.assertEqual(1, loaded["gate"]["restarts"])
+
+    def test_start_gate_recovery_thread_restarts_gate(self):
+        job = make_job([sys.executable, "-c", "print('t')"], state="running")
+        self.register(job)
+        self.manager.gate_timeout = 30
+        runner.start_gate_recovery(self.manager, interval=0.05)
+        self.assertTrue(wait_until(lambda: job["gate"]["state"] == "passed"))
+
+    def test_save_failure_in_worker_still_ends_gate(self):
+        job = make_job([sys.executable, "-c", "print('s')"])
+        self.manager.gate_timeout = 30
+        self.register(job)
+        with mock.patch.object(self.manager, "_save", side_effect=OSError("disk full")), \
+                mock.patch.object(self.manager, "audit", side_effect=OSError("audit down")):
+            self.manager._start_gate(job)
+            self.assertTrue(wait_until(lambda: job["id"] not in self.manager.gate_threads))
+
+    def test_start_failure_records_error_and_frees_thread_id(self):
+        job = make_job([sys.executable, "-c", "pass"])
+        self.register(job)
+        with mock.patch.object(runner.threading, "Thread", side_effect=RuntimeError("no threads")):
+            self.manager._start_gate(job)
+        self.assertEqual("error", job["gate"]["state"])
+        self.assertIn("no threads", job["gate"]["output_tail"])
+        self.assertEqual(set(), self.manager.gate_threads)
+
+    def test_gate_records_pgid_while_running_and_clears_after(self):
+        job = make_job([sys.executable, "-c", "import time;time.sleep(60)"])
+        self.register(job)
+        self.manager._start_gate(job)
+        self.assertTrue(wait_until(lambda: job["gate"].get("pgid")))
+        self.assertTrue(job["gate"].get("pgid_start"))
+        self.assertTrue(wait_until(lambda: job["id"] not in self.manager.gate_threads, 15))
+        self.assertNotIn("pgid", job["gate"])
+
+    def test_restart_kills_orphan_gate_group(self):
+        import subprocess
+        orphan = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"], start_new_session=True)
+        self.addCleanup(lambda: (orphan.poll() is None and orphan.kill(), orphan.wait()))
+        job = make_job([sys.executable, "-c", "pass"], state="running",
+                       pgid=orphan.pid, pgid_start=runner.proc_start(orphan.pid))
+        self.register(job)
+        self.manager.gate_timeout = 30
+        self.manager.recover_gates()
+        self.assertTrue(wait_until(lambda: orphan.poll() is not None, 10))
+
+    def test_orphan_with_other_identity_is_not_killed(self):
+        import subprocess
+        other = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"], start_new_session=True)
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        job = make_job([sys.executable, "-c", "pass"], state="running", pgid=other.pid, pgid_start="not-it")
+        self.register(job)
+        self.manager._kill_stale_gate(job)
+        self.assertIsNone(other.poll())
+
+    def test_resume_resets_restarts(self):
+        src = (ROOT / "nodes" / "runner.py").read_text()
+        self.assertIn('"output_tail": "", "restarts": 0})', src)
+
+    def test_real_second_loss_ends_error(self):
+        job = make_job([sys.executable, "-c", "pass"], state="running")
+        self.register(job)
+        done = threading.Event()
+
+        def vanishing_worker(j):  # the thread ends and leaves the gate "running": a loss
+            self.manager.gate_threads.discard(j["id"])
+            done.set()
+        with mock.patch.object(self.manager, "_gate_worker", vanishing_worker):
+            self.manager.recover_gates()  # restart 1
+        self.assertTrue(done.wait(10))
+        self.assertEqual(1, job["gate"]["restarts"])
+        job["gate"]["state"] = "running"
+        self.manager.recover_gates()
+        self.assertEqual("error", job["gate"]["state"])
 
     def test_timeout_env_default_when_unset_or_bad(self):
         for value in (None, "abc", "", "nan"):

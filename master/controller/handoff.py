@@ -705,7 +705,7 @@ async def _run_one(task_id: str, now: float) -> None:
                 _set_schedule(task_id, state="skipped", reason=f"task is {task['state']}")
                 return
             try:
-                await tasks.resume(task, RESUME_TEXT, [])
+                await tasks.resume(task, RESUME_TEXT, [], scheduled=True)
             except tasks.NotAdmitted as exc:  # lost a race for the slot since the check above: try again shortly
                 if exc.verdict["outcome"] == "defer" and exc.verdict["wait"] != "limit":
                     _set_schedule(task_id, at=exc.verdict.get("until") or now + DEFER_RETRY,

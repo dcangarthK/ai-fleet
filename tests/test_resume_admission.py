@@ -8,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
+from tests.test_controller import W
 from tests.test_limit_handoff import FABLE, HandoffBase, rules
 
 import budget
@@ -128,6 +129,19 @@ class ResumeAdmissionTests(ResumeBase):
         verdict = tasks.continuation(tasks.get_task(task["id"]), resume=True)
 
         self.assertEqual((verdict["outcome"], verdict["wait"]), ("defer", "limit"))
+
+    def test_message_before_scheduled_resume_gets_normal_admission(self):
+        """C10a: the override is for the controller's own scheduled resume only; an ordinary /message that takes
+        the task lock first is refused by the guard and neither applies nor consumes it."""
+        task, row = self.limited_fable_review()
+        self.guard_refuses_fable()
+
+        r = self.c.post(f"/api/tasks/{task['id']}/message", json={"text": "go on"}, headers=W)
+
+        self.assertEqual((r.status_code, budget.FABLE_RULE in r.text), (409, True), r.text)
+        self.assertEqual(self.posts(task["id"], "message"), [])
+        self.run_due(row)
+        self.assertEqual(len(self.posts(task["id"], "message")), 1)
 
     def test_continuation_without_resume_keeps_the_guard(self):
         task, _row = self.limited_fable_review()

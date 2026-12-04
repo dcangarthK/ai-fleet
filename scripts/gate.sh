@@ -23,6 +23,7 @@ uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m un
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_dashboard_display.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_batch_routes.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_draft_routing.py tests/test_model_guard.py tests/test_intel.py tests/test_loop_heal.py tests/test_token_budget_h3.py tests/test_visible_decisions.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_scenarios_dashboard.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_ui_api.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_ui_states.py
 python3 nodes/build.py --check

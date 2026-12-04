@@ -4,7 +4,7 @@ import { Tabs } from "../components/ui/Tabs";
 import { NewTask } from "../components/NewTask";
 import { TaskSheet } from "../components/TaskSheet";
 import { LoadError, PageHead, StatusPill } from "../components/bits";
-import { useCan, useFleet, useTasks, useWork } from "../lib/data";
+import { tabCount, useCan, useCounts, useFleet, useTasks, useWork } from "../lib/data";
 import { ago, inTab, nodeName, TASK_TABS } from "../lib/format";
 import { displayOf, isAttention, outcomeLabel, type WorkItem } from "../lib/lineage";
 
@@ -18,6 +18,7 @@ export function TasksPage() {
   const [creating, setCreating] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const tasks = useTasks();
+  const counts = useCounts();
   const work = useWork(showChecks);
   const can = useCan();
   const fleet = useFleet();
@@ -60,7 +61,7 @@ export function TasksPage() {
         ) : (
           <>
             <Tabs label="Task filter" value={tab} onChange={(k) => set("tab", k)}
-                  tabs={Object.entries(TASK_TABS).map(([key, t]) => ({ id: key, label: t.label, count: all.filter((x) => inView(x, key)).length }))} />
+                  tabs={Object.entries(TASK_TABS).map(([key, t]) => ({ id: key, label: t.label, count: (!showChecks ? tabCount(counts.data, key) : undefined) ?? all.filter((x) => inView(x, key)).length }))} />
             <table>
               <thead>
                 <tr><th>Task</th><th>Status</th><th className="hide-sm">Agent and node</th><th className="hide-sm">Mode</th><th>Updated</th></tr>

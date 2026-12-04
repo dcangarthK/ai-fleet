@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { BUSY, useCan, useFleet, useLiveUpdates, useModels, useTasks } from "../lib/data";
+import { BUSY, useCan, useCounts, useFleet, useLiveUpdates, useModels, useTasks } from "../lib/data";
 import { INSTALL_LABEL, needsYou, progressFraction } from "../lib/format";
 import { breadcrumbs, NAV_GROUPS } from "../lib/nav";
 import { HelpDialog, Palette, useShortcuts } from "./Palette";
@@ -26,7 +26,8 @@ export function Shell() {
   const railRef = useRef<HTMLElement>(null);
   const mainColRef = useRef<HTMLDivElement>(null);
 
-  const waiting = (tasks.data ?? []).filter(needsYou).length;
+  const counts = useCounts();
+  const waiting = counts.data?.needs_you ?? (tasks.data ?? []).filter(needsYou).length;
   const crumbs = breadcrumbs(loc.pathname);
   // Motion sources: tasks.dataUpdatedAt moves on every controller-driven refetch (SSE event or the 30s poll);
   // `waiting` is the real count. Both are baselined on first render, so nothing animates on load.

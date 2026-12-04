@@ -23,7 +23,7 @@ export function NowPage() {
   const view = useMemo(() => ({
     brief: briefing(inputs), actions: nextActions(inputs), fc: forecasts(inputs), an: anomalies(inputs),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [d.tasks.data, d.live.data, d.budget.data, d.inputs.tokenRows, d.inputs.spend, d.inputs.admin]);
+  }), [d.tasks.data, d.live.data, d.budget.data, d.inputs.tokenRows, d.inputs.spend, d.inputs.admin, d.inputs.needsYou]);
   const ctx = useMemo(() => intentCtx((k) => qc.getQueryData(k)), [qc, d.tasks.data, d.fleet.data, d.budget.data]);
 
   return (

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import auth
 import controller
+import lineage
 import ui_api
 from store import db
 
@@ -293,6 +294,59 @@ class UiApiTests(LiveBase):
 
         ui_api.fetch_log, ui_api.chat = no_log, ok
         self.assertEqual(remote.post("/api/ask", json=body, headers=ho).status_code, 200)
+
+
+class CountsTests(LiveBase):
+    """Dashboard D6, AC 17: counts come from the whole table, not from the newest rows."""
+
+    def setUp(self):
+        super().setUp()
+        with db() as c:
+            c.execute("DELETE FROM tasks")
+        now = time.time()
+        self.needy = ["t-need0001", "t-need0002", "t-need0003"]
+        states = ["awaiting_approval", "blocked", "capped"]
+        for i, (tid, state) in enumerate(zip(self.needy, states)):
+            put_task(tid, state=state, created=now - 10_000 + i)  # the oldest three
+        for i in range(397):
+            put_task(f"t-fill{i:04d}", state="done", created=now - 5000 + i)
+
+    def test_needs_you_counts_beyond_the_newest_300(self):
+        body = self.c.get("/api/needs-you").json()
+        self.assertEqual(body["count"], 3)
+
+    def test_needs_you_rows_carry_id_title_state_and_display(self):
+        rows = {t["id"]: t for t in self.c.get("/api/needs-you").json()["tasks"]}
+        self.assertEqual(set(rows), set(self.needy))
+        self.assertEqual(set(rows["t-need0003"]), {"id", "title", "state", "display"})
+        self.assertEqual(rows["t-need0003"]["display"]["label"], "Capped, needs a decision")
+
+    def test_needs_you_leaves_out_a_resolved_capped_task(self):
+        put_task("t-need0003", state="capped", resolution='{"kind": "dismissed"}', created=time.time() - 10_000)
+        self.assertEqual(self.c.get("/api/needs-you").json()["count"], 2)
+
+    def test_counts_by_state_sums_to_total(self):
+        body = self.c.get("/api/counts").json()
+        self.assertEqual((body["total"], sum(body["by_state"].values())), (400, 400))
+
+    def test_counts_by_state_names_each_state(self):
+        by_state = self.c.get("/api/counts").json()["by_state"]
+        self.assertEqual((by_state["done"], by_state["capped"], by_state["blocked"]), (397, 1, 1))
+
+    def test_counts_needs_you_matches_the_needs_you_route(self):
+        self.assertEqual(self.c.get("/api/counts").json()["needs_you"], 3)
+
+    def test_counts_split_review_tasks_by_what_they_are(self):
+        put_task("t-rev00001", state="review", kind="review")  # a finished read-only review
+        put_task("t-rev00002", state="review", kind="build")  # ready for review
+        put_task("t-rev00003", state="review", kind="build")
+        with mock.patch.dict(lineage.MERGE_HINTS, {"t-rev00003": "merged_unproven"}):
+            review = self.c.get("/api/counts").json()["review"]
+        self.assertEqual(review, {"finished": 1, "ready": 1, "merged_check": 1})
+
+    def test_counts_routes_are_view_scope(self):
+        self.assertEqual(auth.required_scope(_Req("GET", "/api/counts")), "view")
+        self.assertEqual(auth.required_scope(_Req("GET", "/api/needs-you")), "view")
 
 
 if __name__ == "__main__":

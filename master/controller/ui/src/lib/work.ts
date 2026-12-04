@@ -177,7 +177,8 @@ function gateStage(g: ReturnType<typeof gateRounds>, attempts: DetailAttempt[]):
   const unfinished = SETTLED.has(last.state);
   const notRun = last.gate?.state === "not_run";
   const status: StageStatus = passed === true ? "done" : passed === false || unfinished ? "bad" : waiting ? "plan" : "now";
-  const detail = notRun ? "did not run" : passed === false ? `failed, ${g.failed} of ${g.max}` : passed === true ? `passed, round ${g.rounds}`
+  const gs = last.gate?.state;
+  const detail = notRun ? "did not run" : gs === "timed_out" ? "timed out" : gs === "error" ? "error" : passed === false ? `failed, ${g.failed} of ${g.max}` : passed === true ? `passed, round ${g.rounds}`
     : unfinished ? "did not finish" : waiting ? "waiting for build" : "running";
   return { name: "gate", label: "Gate", status, model: "fleet-gate", account: last.node, node: last.node, attempts: g.rounds, detail,
     taskIds: attempts.filter((a) => a.gate).map((a) => a.id), taskId: last.id, planned: false, verdict: null };

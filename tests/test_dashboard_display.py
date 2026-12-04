@@ -271,6 +271,14 @@ class FixtureWorkItems(DisplayBase):
         later = self.put(parent_id=root, link="retry", state="review", failure_reason=None, exit_code=0)
         self.same_everywhere(root, root, f"Superseded by {later}", "muted")
 
+    def test_list_row_carries_superseded_by(self):
+        root = self.put(state="capped", failure_reason=None, exit_code=0, link="build")
+        later = self.put(parent_id=root, link="retry", state="review", failure_reason=None, exit_code=0)
+        lone = self.put(state="capped", failure_reason=None, exit_code=0)
+        rows = {r["id"]: r for r in self.c.get("/api/tasks", headers=W).json()}
+        self.assertEqual(rows[root]["superseded_by"], later)
+        self.assertIsNone(rows[lone]["superseded_by"])
+
     def test_resolve_on_a_capped_task_is_200(self):
         t = self.put(state="capped", failure_reason=None, exit_code=0)
         r = self.c.post(f"/api/tasks/{t}/resolve", json={"kind": "dismissed"}, headers=W)

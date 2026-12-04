@@ -88,6 +88,7 @@ describe("format", () => {
     expect(inTab(task({ state: "capped" }), "problems")).toBe(true);
     expect(needsYou(task({ state: "capped" }))).toBe(true);
     expect(needsYou(task({ state: "capped", resolution: { kind: "dismissed", at: 1 } }))).toBe(false);
+    expect(needsYou(task({ state: "capped", superseded_by: "t-2" }))).toBe(false);
     const a = taskActions(task({ state: "capped" }));
     expect(a).toMatchObject({ complete: true, resolve: true, message: true });
   });

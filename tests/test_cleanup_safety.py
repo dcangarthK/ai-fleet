@@ -226,10 +226,13 @@ class ControllerCleanup(unittest.TestCase):
     def test_cleanup_logs_and_reports_when_cleaned_at_cannot_be_recorded(self):
         import sqlite3
         git(self.repo, "branch", "fleet/t-2")
+        events = []
+        tasks.emit = lambda *a, **k: events.append(a[1])
         with mock.patch.object(tasks, "db", side_effect=sqlite3.OperationalError("database is locked")), \
                 self.assertLogs(tasks.log, level="ERROR") as logged:
             out = asyncio.run(tasks.cleanup("t-2"))
         self.assertIs(out["cleaned_at_recorded"], False)
+        self.assertNotIn("task.cleaned_up", events)
         self.assertIn("t-2", logged.output[0])
 
     def test_force_keeps_old_behaviour(self):

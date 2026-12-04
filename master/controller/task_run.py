@@ -51,9 +51,12 @@ async def _retry_queued(task_id: str) -> None:
             if task["state"] != "queued":
                 _busy.pop(task_id, None)
                 return
+            before = (_busy.get(task_id) or {}).get("retry_at")
             await try_start(task)
             held = _busy.get(task_id)
-            if held and task_state.get_task(task_id)["state"] == "queued":
+            # A real attempt that got 429 already scheduled its own retry (_runner_busy); only an early wake-up
+            # (retry_at unchanged, no attempt made) needs rescheduling here.
+            if held and held["retry_at"] == before and task_state.get_task(task_id)["state"] == "queued":
                 remaining = held["retry_at"] - capacity_usage.now()
                 if remaining > 0:  # woke early: without this the task would wait for ever
                     _schedule_retry(task_id, remaining)

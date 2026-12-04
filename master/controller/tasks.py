@@ -742,7 +742,7 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
             # The runner already removed the worktree; failing the call now would hide that. The row is bookkeeping.
             recorded = False
             log.error("cleanup of %s: could not record cleaned_at: %r", task_id, e)
-    if first_time:
+    if first_time and recorded:  # unrecorded: the next cleanup would see first_time again and emit twice
         emit(task_id, "task.cleaned_up", {"title": task["title"]})
     # The controller's task view, with the runner's answer under `job`; the MCP cleanup_task tool reads
     # branch_kept and reason at the top level.

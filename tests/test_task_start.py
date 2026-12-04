@@ -268,6 +268,25 @@ class RealWakeup(Base):
         self.assertEqual([round(d) for d, _ in timers], [task_run.BUSY_RETRY_S, task_run.BUSY_RETRY_S - 5])
 
 
+class WakeupAfterBusy(Base):
+    def test_429_on_wakeup_leaves_exactly_one_new_timer(self):
+        timers = []
+
+        async def go():
+            loop = asyncio.get_running_loop()
+            with mock.patch.object(loop, "call_later", lambda delay, fn: timers.append((delay, fn))), \
+                    mock.patch.object(task_run, "_schedule_retry", REAL_SCHEDULE_RETRY):
+                self.answers = [busy()]
+                async with task_state._locks[TASK_ID]:
+                    await task_run.try_start(task_state.get_task(TASK_ID))
+                self.now += task_run.BUSY_RETRY_S  # on time: the wake-up makes a real attempt and gets 429
+                timers[0][1]()
+                for _ in range(5):
+                    await asyncio.sleep(0)
+        asyncio.run(go())
+        self.assertEqual(len(timers), 2)
+
+
 class QuietStarting(Base):
     def test_25_busy_attempts_emit_one_starting_event(self):  # M4
         self.answers = [busy()]

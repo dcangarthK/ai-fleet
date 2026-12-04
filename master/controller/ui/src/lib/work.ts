@@ -6,7 +6,7 @@ import { BAD, LIVE, RUNNING, SETTLED } from "./states";
 // ---------- API shapes (master/controller/ui_api.py) ----------
 
 export interface Tokens { turns: number; input: number; cache_read: number; cache_write: number; output: number }
-export interface GateSummary { passed: boolean | null | undefined; tail: string; state?: "not_run" }
+export interface GateSummary { passed: boolean | null | undefined; tail: string; state?: "not_run" | "timed_out" | "error" }
 export interface PlannedStage { stage: string; agent: string; model?: string; profile?: string }
 
 export interface DetailAttempt {
@@ -122,6 +122,8 @@ export function gateRounds(attempts: DetailAttempt[]): { rounds: number; failed:
 export function gateText(g: ReturnType<typeof gateRounds>): { text: string; tone: "ok" | "bad" | "quiet" } {
   if (g.rounds === 0 || !g.last?.gate) return { text: "No gate", tone: "quiet" };
   if (g.last.gate.state === "not_run") return { text: "Gate did not run", tone: "bad" };
+  if (g.last.gate.state === "timed_out") return { text: "Gate timed out", tone: "bad" };
+  if (g.last.gate.state === "error") return { text: "Gate error", tone: "bad" };
   if (g.last.gate.passed === true) return { text: "Gate passed", tone: "ok" };
   if (g.last.gate.passed === false) return { text: "Gate failed", tone: "bad" };
   // No result yet: only an attempt that is still going can be running the gate.

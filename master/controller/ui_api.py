@@ -3,6 +3,7 @@
 GET /api/work/{root_id}, GET /api/search, GET /api/lineage, POST /api/ask. The ask route only ever uses the local `fast` role.
 """
 import json
+import logging
 import os
 import re
 import time
@@ -18,6 +19,7 @@ from redaction import redact
 from store import db, task_root
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 LITELLM_URL = os.environ.get("LITELLM_URL", "http://127.0.0.1:4000").rstrip("/")
 MASTER_KEY = os.environ.get("LITELLM_MASTER_KEY", "")
@@ -100,43 +102,78 @@ REVIEW_LABELS = {"Review finished": "finished", "Ready for review": "ready",
                  "Merged? check": "merged_check", "Branch gone: check": "merged_check"}
 
 
-def _all_task_views() -> list[dict]:
-    """Every task in the table with its display, so a count never depends on how many rows a list shows."""
-    with db() as c:
-        rows = c.execute("SELECT * FROM tasks").fetchall()
-    ctx = tasks.DisplayContext()
-    ctx.load_cost_sources([r["id"] for r in rows])
-    return [tasks.task_view(r, ctx) for r in rows]
+def _unresolved(raw) -> bool:
+    return not raw or raw in ("null", "{}", "[]")
 
 
-def _needs_you(t: dict) -> bool:
+def _needs_you(state: str, resolution) -> bool:
     """The console's `needsYou` rule (ui/src/lib/format.ts): waiting on approval, blocked, or capped with no decision."""
-    return t["state"] in ("awaiting_approval", "blocked") or (t["state"] == "capped" and not t.get("resolution"))
+    return state in ("awaiting_approval", "blocked") or (state == "capped" and _unresolved(resolution))
+
+
+def _needs_you_views() -> list[dict]:
+    """Views of only the tasks that wait for the owner; a malformed row is skipped, not fatal."""
+    with db() as c:
+        rows = c.execute("SELECT * FROM tasks WHERE state IN ('awaiting_approval','blocked','capped')").fetchall()
+    ctx = tasks.DisplayContext()
+    out = []
+    for r in rows:
+        try:
+            t = tasks.task_view(r, ctx)
+        except Exception as exc:
+            log.warning("counts: skipping malformed task %s: %r", r["id"], exc)
+            continue
+        if _needs_you(t["state"], t.get("resolution")):
+            out.append(t)
+    return out
 
 
 @router.get("/api/needs-you")
 def needs_you() -> dict:
     """Tasks that wait for the owner, over the whole table (dashboard spec D6)."""
-    rows = [t for t in _all_task_views() if _needs_you(t)]
+    rows = _needs_you_views()
     return {"count": len(rows),
             "tasks": [{"id": t["id"], "title": t.get("title"), "state": t["state"], "display": t.get("display")}
                       for t in rows]}
 
 
+def _review_buckets() -> dict[str, dict[str, int]]:
+    """Review-state tasks by what they really are, with and without hidden tasks. Views only for `review` rows."""
+    out = {"all": {"finished": 0, "ready": 0, "merged_check": 0}, "visible": {"finished": 0, "ready": 0, "merged_check": 0}}
+    with db() as c:
+        rows = c.execute("SELECT * FROM tasks WHERE state='review'").fetchall()
+    ctx = tasks.DisplayContext()
+    ctx.load_cost_sources([r["id"] for r in rows])
+    for r in rows:
+        try:
+            label = (tasks.task_view(r, ctx).get("display") or {}).get("label")
+        except Exception as exc:
+            log.warning("counts: skipping malformed task %s: %r", r["id"], exc)
+            continue
+        bucket = REVIEW_LABELS.get(label)
+        if bucket:
+            out["all"][bucket] += 1
+            if not r["hidden"]:
+                out["visible"][bucket] += 1
+    return out
+
+
 @router.get("/api/counts")
 def counts() -> dict:
-    """Totals the console shows as badges: per state, needs-you, and what the `review` tasks really are."""
-    views = _all_task_views()
+    """Totals the console shows as badges. Top level counts every task; `visible` leaves out hidden check tasks, so
+    the console can match its list whether or not "show checks" is on."""
+    with db() as c:
+        grouped = c.execute("SELECT state, COALESCE(hidden,0) AS hidden, COUNT(*) AS n FROM tasks GROUP BY state, 2").fetchall()
     by_state: dict[str, int] = {}
-    review = {"finished": 0, "ready": 0, "merged_check": 0}
-    for t in views:
-        by_state[t["state"]] = by_state.get(t["state"], 0) + 1
-        if t["state"] == "review":
-            bucket = REVIEW_LABELS.get((t.get("display") or {}).get("label"))
-            if bucket:
-                review[bucket] += 1
-    return {"total": len(views), "by_state": by_state, "needs_you": sum(1 for t in views if _needs_you(t)),
-            "review": review}
+    vis_state: dict[str, int] = {}
+    for r in grouped:
+        by_state[r["state"]] = by_state.get(r["state"], 0) + r["n"]
+        if not r["hidden"]:
+            vis_state[r["state"]] = vis_state.get(r["state"], 0) + r["n"]
+    review = _review_buckets()
+    return {"total": sum(by_state.values()), "by_state": by_state, "needs_you": len(_needs_you_views()),
+            "review": review["all"],
+            "visible": {"total": sum(vis_state.values()), "by_state": vis_state, "review": review["visible"]}}
 
 
 @router.get("/api/search")

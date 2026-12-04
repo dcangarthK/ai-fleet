@@ -61,7 +61,7 @@ export function TasksPage() {
         ) : (
           <>
             <Tabs label="Task filter" value={tab} onChange={(k) => set("tab", k)}
-                  tabs={Object.entries(TASK_TABS).map(([key, t]) => ({ id: key, label: t.label, count: (!showChecks ? tabCount(counts.data, key) : undefined) ?? all.filter((x) => inView(x, key)).length }))} />
+                  tabs={Object.entries(TASK_TABS).map(([key, t]) => ({ id: key, label: t.label, count: (counts.isError ? undefined : tabCount(counts.data, key, showChecks)) ?? all.filter((x) => inView(x, key)).length }))} />
             <table>
               <thead>
                 <tr><th>Task</th><th>Status</th><th className="hide-sm">Agent and node</th><th className="hide-sm">Mode</th><th>Updated</th></tr>

@@ -736,10 +736,13 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
         task = task_state.get_task(task_id)
         if task["state"] in task_state.ACTIVE:
             raise HTTPException(409, "task is still active")
+        import merge_close
         merged_sha = None
-        if task["state"] == "review":  # D4b: read the proof before the worktree and branch go
-            import merge_close
-            merged_sha = await asyncio.to_thread(merge_close.merged_proof, task)
+        if task["state"] == "review" and not force:  # D4b: read the proof before the worktree and branch go
+            try:
+                merged_sha = await asyncio.to_thread(merge_close.merged_proof, task)
+            except Exception as exc:  # not proven; the cleanup itself carries on
+                log.error("cleanup of %s: merged proof failed: %r", task_id, exc)
         job = out = await task_nodes.runner_call(task_nodes.node_of(task), "POST", f"/jobs/{task_id}/cleanup")
         if not force:
             import subprocess
@@ -762,7 +765,9 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
                 out.update({"branch_kept": True, "reason": reason})
         # The task row records the cleanup itself; the event is emitted only the first time, so a manual cleanup
         # followed by the retention sweep (which skips rows with cleaned_at) is one event.
-        if merged_sha and task_state.transition(task, {"review"}, "done"):
+        # Complete only on proof of merge AND a clean cleanup: the runner may have autosaved leftover files onto the
+        # branch (tip moved, no longer merged), in which case the branch is kept and the task stays in review.
+        if merged_sha and not force and out.get("branch_kept") is False and task_state.transition(task, {"review"}, "done"):
             try:
                 merge_close.record_merged_outcome({**task, "id": task_id}, merged_sha)
             except Exception as exc:  # the task is closed; only the root's mark is missing

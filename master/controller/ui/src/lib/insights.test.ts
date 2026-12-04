@@ -16,6 +16,26 @@ const model = (o: Partial<ModelStatus>): ModelStatus => ({ key: "codex", agent: 
 const budget = (...models: ModelStatus[]): BudgetStatus => ({ fleet_only: false, models, rules_version: 1 });
 const inp = (o: Partial<Inputs> = {}): Inputs => ({ now: NOW, tasks: [], live: live(), budget: budget(), admin: true, ...o });
 
+describe("nextActions and merge_hint", () => {
+  const failedGate = { state: "failed" as const, exit_code: 1, output_tail: "boom" };
+  it("offers Send to builder on a gate-failed task", () => {
+    const t = task({ id: "t-g", state: "failed", gate_result: failedGate });
+    expect(nextActions(inp({ tasks: [t] })).some((a) => a.id === "gate:t-g")).toBe(true);
+  });
+  it("offers it on a capped task whose gate failed", () => {
+    const t = task({ id: "t-c", state: "capped", gate_result: failedGate });
+    expect(nextActions(inp({ tasks: [t] })).some((a) => a.id === "gate:t-c")).toBe(true);
+  });
+  it("offers none when the branch is proven merged", () => {
+    const t = task({ id: "t-m", state: "failed", gate_result: failedGate, merge_hint: "merged" });
+    expect(nextActions(inp({ tasks: [t] })).some((a) => a.id === "gate:t-m")).toBe(false);
+  });
+  it("still offers it for an unproven hint", () => {
+    const t = task({ id: "t-u", state: "failed", gate_result: failedGate, merge_hint: "merged_unproven" });
+    expect(nextActions(inp({ tasks: [t] })).some((a) => a.id === "gate:t-u")).toBe(true);
+  });
+});
+
 describe("nextActions", () => {
   it("proposes approval, with the button only for admins", () => {
     const t = task({ id: "t-a", state: "awaiting_approval" });

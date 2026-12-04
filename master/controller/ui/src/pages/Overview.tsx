@@ -84,7 +84,7 @@ export function OverviewPage() {
               {working.map((t) => (
                 <tr key={t.id} className="click" onClick={() => open(t.id)}>
                   <td><Link to={`/tasks?view=all&tab=all&task=${encodeURIComponent(t.id)}`} onClick={(e) => e.stopPropagation()}><b>{t.title}</b></Link><div className="sub">{t.agent}{t.model && ` (${t.model})`}</div></td>
-                  <td><StateLabel state={t.state} /></td>
+                  <td><StateLabel state={t.state} display={t.display} /></td>
                   <td className="hide-sm">{nodeName(nodes, t.node_id)}</td>
                   <td className="quiet small">{ago(t.started_at ?? t.created_at)}</td>
                 </tr>

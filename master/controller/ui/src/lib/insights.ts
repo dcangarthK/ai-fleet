@@ -6,6 +6,7 @@ import { clockTime, modelLabel, type BudgetStatus, type ModelStatus } from "./bu
 import { duration } from "./format";
 import type { Live, TokenRow, TokenSpend } from "./live";
 import { displayOf } from "./lineage";
+import { RESUMABLE } from "./states";
 
 export interface Evidence { label: string; to?: string; href?: string }
 export interface ApiRequest { method: "POST" | "PUT" | "DELETE"; path: string; body?: unknown }
@@ -38,7 +39,6 @@ export interface Proposal {
 const workLink = (t: Pick<Task, "id" | "root_id">): Evidence => ({ label: t.id, to: `/work/${t.root_id ?? t.id}` });
 const visible = (tasks: Task[]) => tasks.filter((t) => !t.hidden);
 const childrenOf = (tasks: Task[], id: string) => tasks.filter((t) => t.parent_id === id);
-const RESUMABLE = new Set(["review", "failed", "blocked", "interrupted", "capped"]);
 export const SONNET = "claude-sonnet-5-5";
 export const FABLE = "claude-fable-5-2";
 
@@ -103,7 +103,8 @@ export function nextActions(inp: Inputs): Proposal[] {
         action: inp.admin ? { label: "Approve", request: { method: "POST", path: `/api/tasks/${t.id}/approve` } } : undefined,
       });
     }
-    if (gateFailed(t) && RESUMABLE.has(t.state) && !t.outcome) {
+    // A branch proven merged has nothing left to send back to its builder (dashboard spec D4c).
+    if (gateFailed(t) && RESUMABLE.has(t.state) && !t.outcome && t.merge_hint !== "merged") {
       const { request, trap } = gateFixRequest(t);
       out.push({
         id: `gate:${t.id}`, kind: "Gate failed", rank: 85, confidence: trap ? 0.9 : 0.75, tone: "bad",

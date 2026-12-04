@@ -1,25 +1,37 @@
 import type { FleetNode, Task, TaskState } from "./api";
+import { FAILURE, RESUMABLE } from "./states";
 
 export type Tone = "ok" | "warn" | "bad" | "info" | "accent" | "quiet";
 
+// One entry per controller state (tests/test_ui_states.py). The review label is the server's `display.label`
+// (see stateLabelOf); this entry is only the fallback for an older controller that sends no display.
 export const STATE: Record<TaskState, { tone: Tone; label: string }> = {
   queued: { tone: "quiet", label: "Queued" },
   awaiting_approval: { tone: "warn", label: "Needs approval" },
   starting: { tone: "accent", label: "Starting" },
   working: { tone: "accent", label: "Working" },
   blocked: { tone: "warn", label: "Blocked" },
-  review: { tone: "info", label: "Ready for review" },
+  review: { tone: "info", label: "In review" },
   failed: { tone: "bad", label: "Failed" },
   interrupted: { tone: "bad", label: "Interrupted" },
   done: { tone: "ok", label: "Done" },
   cancelled: { tone: "quiet", label: "Cancelled" },
+  capped: { tone: "warn", label: "Capped" },
 };
+
+/** The label to show for a task: the server's own for review and capped (it knows the merge and resolution facts). */
+export const usesServerLabel = (state: string): boolean => state === "review" || state === "capped";
+
+export function stateLabelOf(t: Pick<Task, "state" | "display">): string {
+  if (usesServerLabel(t.state) && t.display?.label) return t.display.label;
+  return STATE[t.state]?.label ?? t.state.replace(/_/g, " ");
+}
 
 export const TASK_TABS: Record<string, { label: string; states: TaskState[] | null }> = {
   active: { label: "Active", states: ["queued", "starting", "working"] },
   waiting: { label: "Needs you", states: ["awaiting_approval", "blocked"] },
   review: { label: "Review", states: ["review"] },
-  problems: { label: "Problems", states: ["failed", "interrupted"] },
+  problems: { label: "Problems", states: ["failed", "interrupted", "capped"] },
   finished: { label: "Finished", states: ["done", "cancelled"] },
   attention: { label: "Needs attention", states: null }, // filtered by display tone in the Tasks page
   all: { label: "All", states: null },
@@ -30,7 +42,7 @@ export function inTab(task: Task, tab: string): boolean {
   return !states || states.includes(task.state);
 }
 
-export const needsYou = (t: Task) => t.state === "awaiting_approval" || t.state === "blocked";
+export const needsYou = (t: Task) => t.state === "awaiting_approval" || t.state === "blocked" || (t.state === "capped" && !t.resolution);
 
 /** "12s ago", "5m ago", "3h ago", "2d ago"; `now` in seconds for tests. */
 export function ago(t: number | null | undefined, now = Date.now() / 1000): string {
@@ -87,11 +99,11 @@ export function taskActions(t: Task) {
     approve: (t.state === "awaiting_approval" || t.state === "blocked") && !moved,
     reject: t.state === "awaiting_approval" || t.state === "blocked",
     cancel: t.state === "working" || t.state === "starting" || t.state === "queued",
-    complete: ["review", "failed", "interrupted", "blocked"].includes(t.state),
-    cleanup: ["done", "cancelled", "review", "failed", "interrupted"].includes(t.state) && !!t.branch,
-    message: ["review", "failed", "blocked", "interrupted"].includes(t.state) && !moved,
-    handoff: ["failed", "interrupted"].includes(t.state) && !t.resolution && (t.agent === "claude" || t.agent === "codex"),
-    resolve: ["failed", "interrupted", "blocked", "cancelled", "review"].includes(t.state) && !t.resolution,
+    complete: t.state === "review" || t.state === "blocked" || FAILURE.has(t.state),
+    cleanup: (t.state === "done" || t.state === "cancelled" || t.state === "review" || FAILURE.has(t.state)) && !!t.branch,
+    message: RESUMABLE.has(t.state) && !moved,
+    handoff: (t.state === "failed" || t.state === "interrupted") && !t.resolution && (t.agent === "claude" || t.agent === "codex"),
+    resolve: (FAILURE.has(t.state) || ["blocked", "cancelled", "review"].includes(t.state)) && !t.resolution,
     diff: !!t.branch,
   };
 }

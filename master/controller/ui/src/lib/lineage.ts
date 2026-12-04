@@ -2,6 +2,7 @@
 // The controller computes `display` (docs/SPEC-task-lineage.md 4.5); these helpers only present it.
 import type { Task } from "./api";
 import { STATE } from "./format";
+import { RUNNING } from "./states";
 
 export type DisplayTone = "running" | "ok" | "paused" | "attention" | "resolved" | "muted";
 export interface Display { tone: DisplayTone; label: string }
@@ -63,7 +64,7 @@ export function displayOf(t: Pick<Task, "state" | "display">): Display {
   return { tone: DISPLAY_FROM_STATE[s?.tone ?? "quiet"] ?? "muted", label: s?.label ?? t.state };
 }
 
-const RUNNING_STATES = new Set(["queued", "starting", "working"]);
+const RUNNING_STATES = RUNNING;
 
 export interface OverviewSets { working: Task[]; attention: Task[]; paused: Task[] }
 

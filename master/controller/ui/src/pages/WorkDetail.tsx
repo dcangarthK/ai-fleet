@@ -9,6 +9,8 @@ import { Badge, Card, Empty, ErrorState, Loading, Table, Truncate, type Column }
 import { Terminal } from "../components/Terminal";
 import { ChainStrip } from "../components/work/ChainStrip";
 import { Actions } from "../components/work/Actions";
+import { GateSummary } from "../components/work/GateSummary";
+import { ACTIVE } from "../lib/states";
 import { Ask } from "../components/work/Ask";
 import { DiffTree } from "../components/work/DiffTree";
 import { WhyPanel } from "../components/work/WhyPanel";
@@ -18,7 +20,6 @@ import { parseGateResults, pushSample, settleOrder, severityOrder, staggerDelay,
 import "../components/motion/work-motion.css";
 import { chainSummary, deriveChain, gateRounds, parseFindings, sameModelWarning, tokenTotal, VERDICT_LABEL, parseVerdict, type DetailAttempt, type Finding, type WorkDetail } from "../lib/work";
 
-const ACTIVE = new Set(["queued", "starting", "working"]);
 const n = (x: number) => x.toLocaleString();
 
 /** Settle: gate results turn green or red one by one. Remount per attempt (key) so only results that appear later animate. */
@@ -141,7 +142,7 @@ export function WorkDetailPage() {
               <h2>Gate</h2>
               {gate.rounds === 0 ? <p className="muted">No gate has run.</p> : (
                 <>
-                  <p>{gate.rounds} round{gate.rounds > 1 ? "s" : ""}, {gate.failed} failed (max {gate.max}). Latest: {gate.last?.gate?.passed ? "passed" : gate.last?.gate?.passed === false ? "failed" : "running"}.</p>
+                  <GateSummary gate={gate} />
                   {gate.last?.gate?.tail && <GateResults key={gate.last.id} attemptId={gate.last.id} tail={gate.last.gate.tail} />}
                   {gate.last?.gate?.tail && <Terminal title={`gate: ${gate.last.node ?? "node"}`} text={gate.last.gate.tail} height={220} idPrefix="gate-" label="Gate output" />}
                 </>

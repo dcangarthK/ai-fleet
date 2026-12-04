@@ -6,10 +6,10 @@ import { ErrorBanner } from "../bits";
 import { describeRequest } from "../../lib/request";
 import { FOLLOW_KINDS, followUpBody, followUpError } from "../../lib/spawn";
 import { isCommitHash, type DetailAttempt } from "../../lib/work";
+import { completeControl } from "../../lib/complete";
+import { LIVE, RESUMABLE } from "../../lib/states";
+import { AcceptPartial } from "./AcceptPartial";
 import { SpawnPreview } from "./SpawnPreview";
-
-const LIVE = new Set(["queued", "awaiting_approval", "starting", "working", "blocked"]);
-const RESUMABLE = new Set(["review", "blocked", "failed", "interrupted", "done"]);
 
 /** Message, cancel, complete and spawn follow-up for the selected attempt. Every action asks first. */
 export function Actions({ root, attempt, repo }: { root: string; attempt: DetailAttempt; repo: string | null }) {
@@ -40,6 +40,7 @@ export function Actions({ root, attempt, repo }: { root: string; attempt: Detail
       await run(() => post(`/api/tasks/${attempt.id}/cancel`));
     }
   }
+  const cc = completeControl(attempt.state);
   async function complete() {
     if (await confirm({ title: "Mark complete?", message: `${attempt.id} is closed as done.`, confirmLabel: "Complete" })) {
       await run(() => post(`/api/tasks/${attempt.id}/complete`));
@@ -94,7 +95,7 @@ export function Actions({ root, attempt, repo }: { root: string; attempt: Detail
         <Input aria-label="Message to the agent" placeholder="Message this attempt" value={text} disabled={!RESUMABLE.has(attempt.state)} onChange={(e) => setText(e.target.value)} />
         <Button disabled={busy || !text.trim() || !RESUMABLE.has(attempt.state)} onClick={send}>Send</Button>
         <Button variant="danger" disabled={busy || !live} onClick={cancel}>Cancel</Button>
-        <Button disabled={busy || live} onClick={complete}>Complete</Button>
+        {cc.needsReason ? <AcceptPartial taskId={attempt.id} /> : <Button disabled={busy || cc.disabled} onClick={complete}>{cc.label}</Button>}
         {waiting && <Button variant="primary" disabled={busy} onClick={approve}>Approve</Button>}
         {waiting && <Button variant="danger" disabled={busy} onClick={reject}>Reject</Button>}
         <Button aria-expanded={resolving} disabled={busy} onClick={() => setResolving((v) => !v)}>Resolve</Button>

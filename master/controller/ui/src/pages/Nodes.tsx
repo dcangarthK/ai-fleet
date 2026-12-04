@@ -220,7 +220,7 @@ export function NodeDetailPage() {
             caption="Recent tasks" rows={recent} rowKey={(t) => t.id}
             columns={[
               { key: "t", header: "Task", cell: (t) => <Link to={`/tasks?tab=all&task=${t.id}`}>{t.title}</Link> },
-              { key: "s", header: "State", cell: (t) => <StateLabel state={t.state} /> },
+              { key: "s", header: "State", cell: (t) => <StateLabel state={t.state} display={t.display} /> },
               { key: "u", header: "Updated", cell: (t) => <span className="quiet small">{ago(t.updated_at)}</span> },
             ]}
           />

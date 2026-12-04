@@ -7,7 +7,7 @@ export type Mode ="read-only" | "supervised" | "auto-edit" | "full";
 
 export type TaskState =
   | "queued" | "awaiting_approval" | "starting" | "working" | "blocked"
-  | "review" | "failed" | "interrupted" | "done" | "cancelled";
+  | "review" | "failed" | "interrupted" | "done" | "cancelled" | "capped";
 
 export interface RunnerHealth {
   ok: boolean;
@@ -167,7 +167,9 @@ export interface Task {
   link?: "retry" | "resume" | "review" | "fix" | "merge" | "check" | null;
   failure_reason?: "limit" | "gate_failed" | "denied" | "error" | "interrupted" | "cancelled" | null;
   resets_at?: number | null;
-  resolution?: { kind: "resolved_by" | "dismissed" | "done_elsewhere" | "handed_off" | "handing_off"; task_id?: string; title?: string; commit?: string; by?: string; note?: string; model?: string | null; label?: string | null; at: number } | null;
+  /** The merge sweep's finding for this task; absent when there is none (dashboard spec D4c). */
+  merge_hint?: "merged" | "merged_unproven" | "no_branch";
+  resolution?: { kind: "resolved_by" | "dismissed" | "done_elsewhere" | "handed_off" | "handing_off" | "accepted_partial"; task_id?: string; title?: string; commit?: string; by?: string; note?: string; model?: string | null; label?: string | null; at: number } | null;
   outcome?: { kind: "merged" | "done" | "abandoned"; commit?: string; at: number } | null;
   hidden?: boolean;
   display?: { tone: "running" | "ok" | "paused" | "attention" | "resolved" | "muted"; label: string };

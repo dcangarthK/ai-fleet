@@ -31,7 +31,7 @@ describe("status pill", () => {
   it("falls back to the task state when the controller sends no display", () => {
     expect(displayOf(task({ state: "working" }))).toEqual({ tone: "running", label: "Working" });
     expect(displayOf(task({ state: "failed" }))).toEqual({ tone: "attention", label: "Failed" });
-    expect(displayOf(task({ state: "review" }))).toEqual({ tone: "ok", label: "Ready for review" });
+    expect(displayOf(task({ state: "review" }))).toEqual({ tone: "ok", label: "In review" });
     const given: Display = { tone: "paused", label: "Paused: usage limit" };
     expect(displayOf(task({ state: "failed", display: given }))).toBe(given);
   });

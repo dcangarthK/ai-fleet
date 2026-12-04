@@ -14,20 +14,28 @@ uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m un
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_work_item_contract.py
 python3 -m unittest tests/test_batch.py
 python3 -m unittest tests/test_skills_repo.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_spawn_preflight.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_scenarios_controller.py
 python3 -m unittest nodes/worker/test_quiet_bash_g2.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_task_start.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_resume_admission.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_gate_settle.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_merge_close.py
 python3 -m unittest tests/test_pipeline_blocked.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_task_wiring.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_batch_mcp.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_completion_rules.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_dashboard_display.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_batch_routes.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_draft_routing.py tests/test_model_guard.py tests/test_intel.py tests/test_loop_heal.py tests/test_token_budget_h3.py tests/test_visible_decisions.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_scenarios_dashboard.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_ui_api.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_ui_states.py
 python3 nodes/build.py --check
 bash -n nodes/onboard.sh master/setup.sh
 python3 -m unittest tests/test_iac_guard.py
+python3 -m unittest tests/test_orchestrator_rules.py
+python3 -m unittest tests/test_runner_gate_end.py
 # Console UI (docs/SPEC-ui-revamp.md 7): typecheck and unit tests.
 ( cd master/controller/ui && { [ -d node_modules ] || npm ci --prefer-offline --no-audit --no-fund; } && npm run -s typecheck && npx vitest run --reporter=dot )
 echo "gate passed"

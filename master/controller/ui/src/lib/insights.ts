@@ -21,6 +21,8 @@ export interface Inputs {
   spend?: TokenSpend | null;
   /** Approvals are admin-only; a non-admin sees the proposal without its button. */
   admin?: boolean;
+  /** The server's count from `/api/counts` (the whole table). When absent the briefing counts the loaded rows. */
+  needsYou?: number;
 }
 
 export interface Proposal {
@@ -377,7 +379,8 @@ export function briefing(inp: Inputs): Briefing {
   const s: string[] = [];
   const tasks = visible(inp.tasks);
   const needs = tasks.filter((t) => t.state === "awaiting_approval" || t.state === "blocked" || (displayOf(t).tone === "attention" && !["working", "starting", "queued"].includes(t.state)));
-  s.push(needs.length ? `${plural(needs.length, "item")} need${needs.length === 1 ? "s" : ""} you.` : "Nothing needs you.");
+  const needCount = inp.needsYou ?? needs.length;
+  s.push(needCount ? `${plural(needCount, "item")} need${needCount === 1 ? "s" : ""} you.` : "Nothing needs you.");
 
   const running = (inp.live?.workers ?? []).filter((w) => w.task_id).length;
   const queued = inp.live?.queue.length ?? 0;

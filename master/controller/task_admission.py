@@ -68,6 +68,13 @@ class TaskIn(BaseModel):
     continue_job: str | None = None
     # docs/SPEC-opencode-map.md M7: what a `map` task may read (repo-relative paths); required for map
     paths: list[str] = Field(default_factory=list)
+    # docs/SPEC-controller-intelligence.md C3, C6: the plan item this task serves (its contract goes into the brief),
+    # the duplicate override, and a preflight-only answer. In-process callers never set these.
+    work_item: str | None = None
+    allow_duplicate: bool = False
+    duplicate_reason: str | None = None
+    dry_run: bool = False
+    supersedes: str | None = None  # docs/SPEC-dashboard-fixes.md D3d: a failed/interrupted/blocked/capped task
 
     @field_validator("prompt")
     @classmethod
@@ -299,6 +306,101 @@ def map_submit_checks(t: "TaskIn") -> None:
     t.prompt = MAP_PROMPT.format(paths=", ".join(paths), prompt=t.prompt.strip())
 
 
+# ---------- spawn preflight (docs/SPEC-controller-intelligence.md C3, C5, C6; docs/SPEC-dashboard-fixes.md D3c, D3d) ----------
+
+WORK_ITEM_MAX = 128
+DUPLICATE_REASON_MAX = 300
+PREFLIGHT_CHECKED = ["work_item", "repo", "duplicate", "allowed_roots", "supersedes"]
+PREFLIGHT_NOT_CHECKED = ["budget", "placement"]
+
+
+def _norm_repo(repo: str | None) -> str | None:
+    return (repo.rstrip("/") or "/") if repo else repo
+
+
+def duplicate_of(c, key: dict):
+    """The oldest ACTIVE task with this intent key (C6.2), or None. Review kinds also key on parent_id and review_of."""
+    marks = ",".join("?" * len(task_state.ACTIVE))
+    sql = (f"SELECT id, state FROM tasks WHERE work_item=? AND kind=? AND COALESCE(role,'')=? "
+           f"AND RTRIM(COALESCE(repo,''),'/')=RTRIM(?,'/') AND state IN ({marks})")
+    args = [key["work_item"], key["kind"], key["role"], key["repo"] or "", *task_state.ACTIVE]
+    if key["kind"] in budget.REVIEW_KINDS:
+        sql += " AND parent_id IS ? AND review_of IS ?"
+        args += [key["parent_id"], key["review_of"]]
+    return c.execute(sql + " ORDER BY created_at, rowid LIMIT 1", args).fetchone()
+
+
+def _duplicate_refusal(row) -> HTTPException:
+    return HTTPException(409, f"duplicate of {row['id']} ({row['state']}): wait for it or message it; "
+                              "allow_duplicate=true with a reason runs both")
+
+
+def _check_work_item(t: TaskIn) -> dict | None:
+    """C3: the named work item must exist. Returns its contract view, or None when the request names none."""
+    if t.work_item is None:
+        return None
+    name = t.work_item.strip()
+    if not 1 <= len(name) <= WORK_ITEM_MAX:
+        raise HTTPException(400, f"work_item must be 1 to {WORK_ITEM_MAX} characters")
+    import leader  # local import: leader builds on the task layer
+    view = leader.contract_view(name)
+    if view is None:
+        raise HTTPException(400, f"unknown work item {name}: put_plan it first")
+    t.work_item = name
+    return view
+
+
+def _check_supersedes(t: TaskIn) -> dict | None:
+    """D3d: the named task exists, is failed/interrupted/blocked/capped and has no resolution. Returns its row."""
+    if t.supersedes is None:
+        return None
+    if t.replaces and t.supersedes == t.replaces:
+        raise HTTPException(400, f"replaces already resolves {t.replaces}; don't also name it in supersedes")
+    with db() as c:
+        old = c.execute("SELECT id, state, title, resolution FROM tasks WHERE id=?", (t.supersedes,)).fetchone()
+    if not old:
+        raise HTTPException(400, f"unknown task {t.supersedes} to supersede")
+    if old["state"] not in task_state.SUPERSEDABLE:
+        raise HTTPException(400, f"{t.supersedes} is {old['state']}: only a {', '.join(task_state.SUPERSEDABLE)} "
+                                 "task can be superseded")
+    if old["resolution"]:
+        raise HTTPException(400, f"{t.supersedes} is already resolved")
+    return dict(old)
+
+
+def preflight(t: TaskIn) -> dict:
+    """C6: the checks keyed on what the request itself names, before model selection and budget admission, so a
+    refusal here writes nothing. Returns {"block", "key", "superseded"} for the rest of create_task."""
+    view = _check_work_item(t)
+    if t.allow_duplicate and not 1 <= len((t.duplicate_reason or "").strip()) <= DUPLICATE_REASON_MAX:
+        raise HTTPException(400, f"allow_duplicate needs a duplicate_reason of 1 to {DUPLICATE_REASON_MAX} characters")
+    repo = _norm_repo(t.repo)
+    listed = [r["repo"] for r in (view or {}).get("repos") or [] if isinstance(r, dict) and r.get("repo")]
+    if listed and repo and repo not in listed:  # a task with no repo (a review_of task) has nothing to compare
+        raise HTTPException(400, f"{repo} is not a repo of work item {t.work_item} ({', '.join(listed)})")
+    key = None
+    if view is not None and not (t.replaces or t.continue_job):
+        key = {"work_item": t.work_item, "repo": repo, "kind": t.kind or ("build" if t.gate else "draft"),
+               "role": t.role or "", "parent_id": t.parent_id, "review_of": t.review_of}
+        with db() as c:
+            found = duplicate_of(c, key)
+        if found and not t.allow_duplicate:
+            raise _duplicate_refusal(found)
+    if t.repo and not t.review_of:
+        why = task_nodes.roots_refusal(t.repo, t.agent, t.node)
+        if why:
+            raise HTTPException(400, why)
+    superseded = _check_supersedes(t)
+    import briefs
+    block = briefs.contract_block(view, repo) if view is not None else ""
+    return {"block": block, "key": key, "superseded": superseded}
+
+
+def with_block(prompt: str, block: str) -> str:
+    """C5: the contract block goes first; without one the prompt is unchanged, byte for byte."""
+    return f"{block}\n\n{prompt}" if block else prompt
+
+
 async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None = None,
                       pipeline: bool = False) -> dict:
     """Create (and try to start) a task. `scope` is the caller's access; in-process callers are the controller.
@@ -322,6 +424,11 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             t.gate = t.brief["gate"]
     elif not t.prompt.strip():
         raise HTTPException(400, "prompt is empty")
+    checks = preflight(t)  # C6: before auto_pick and admission, so a refusal writes and logs nothing
+    if t.dry_run:
+        return {"dry_run": True, "ok": True, "checked": list(PREFLIGHT_CHECKED),
+                "not_checked": list(PREFLIGHT_NOT_CHECKED), "contract_block": bool(checks["block"]),
+                "prompt_bytes": len(with_block(t.prompt, checks["block"]).encode())}
     decision_id = None
     if t.model == "auto":
         decision_id = auto_pick(t)  # Part I R6: before admission, which still runs unchanged
@@ -394,11 +501,13 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         raise HTTPException(400, f"link must be one of {list(LINKS)}")
     if t.link and t.link != "check" and not t.parent_id:
         raise HTTPException(400, "a link needs a parent_id (only 'check' may stand alone)")
+    work_item = t.work_item
     if t.parent_id:
         with db() as c:
-            parent = c.execute("SELECT resolution FROM tasks WHERE id=?", (t.parent_id,)).fetchone()
+            parent = c.execute("SELECT resolution, work_item FROM tasks WHERE id=?", (t.parent_id,)).fetchone()
         if not parent:
             raise HTTPException(400, f"unknown parent task {t.parent_id}")
+        work_item = work_item or parent["work_item"]  # C3: inherited; never a preflight key (C6)
         # A limit handoff settles the dead run as handed_off and starts the replacement itself. A second retry
         # spawned by hand against the same parent duplicates that work on a paid account; refuse it and name the
         # task that already carries it. See docs/TOKEN-AUDIT-2026-11-16.md 2.2.
@@ -457,6 +566,8 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         if t.mode != "read-only" or t.worktree:
             raise HTTPException(400, "reviewing another task's worktree is read-only and uses no worktree of its own")
         t.node = source["node_id"]
+    title_source = t.prompt  # the title comes from the task's own first line, not the contract block
+    t.prompt = with_block(t.prompt, checks["block"])  # C5: after the brief (and a map's wrapper), before the budget
     rules = budget.current_rules()
     clean = budget.strip_prompt(t.prompt, rules["prompt"])
     prompt = clean["text"]
@@ -506,7 +617,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                                 forbidden=forbidden, reroute=not t.profile)  # a pinned profile never moves
     except budget.Refusal as refusal:
         budget.log_decision("refused", refusal.detail, agent=t.agent, model=t.model, kind=kind,
-                            title=(t.title or t.prompt.strip().splitlines()[0])[:80])
+                            title=(t.title or title_source.strip().splitlines()[0])[:80])
         raise HTTPException(refusal.status, _refusal_detail(refusal, t, kind, rules))
     agent, model = decision["agent"], decision["model"]
     row_model = None if (kind_default and not t.model and agent == t.agent and model == kind_default) else model
@@ -570,7 +681,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
               "default_model": kind_default if kind_default and agent == t.agent and model == kind_default else None,
               "brief": t.brief}
     now = time.time()
-    title = (t.title or t.prompt.strip().splitlines()[0])[:80]
+    title = (t.title or title_source.strip().splitlines()[0])[:80]
     auto = (effective["policy"].get("auto_approve") or {})
     pre_approved = agent in (auto.get("agents") or []) and bool(auto.get("full_mode"))
     if t.trusted_bypass and not pre_approved:
@@ -627,8 +738,16 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             "account": account, "stage": t.stage, "independence": json.dumps(waiver) if waiver else None,
             "placement": json.dumps(placed),
             "link_reason": (t.link_reason or "requeue") if t.replaces and index == 0 else None,
+            "work_item": work_item,
         }
         with db() as c:
+            if index == 0 and checks["key"]:
+                # C6.2: read again right before the insert, no await in between, so two concurrent spawns in this
+                # process can't both pass. A refusal here rolls back with the transaction.
+                duplicate = duplicate_of(c, checks["key"])
+                if duplicate and not t.allow_duplicate:
+                    raise _duplicate_refusal(duplicate)
+                checks["duplicate"] = duplicate["id"] if duplicate else None
             c.execute(f"INSERT INTO tasks ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
             if decision_id and index == 0:
                 try:  # attach the auto_pick decision to the task; never block creation
@@ -641,6 +760,9 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                 if c.execute("UPDATE tasks SET resolution=?, updated_at=? WHERE id=? AND resolution IS NULL",
                              (resolution, now, t.replaces)).rowcount != 1:
                     raise HTTPException(409, f"{t.replaces} was resolved meanwhile")  # rolls back the insert
+            if checks["superseded"] and index == 0:
+                if not task_state.mark_superseded(c, t.supersedes, task_id, part_title, now):
+                    raise HTTPException(409, f"{t.supersedes} changed meanwhile and can no longer be superseded")
             if model:
                 c.execute("UPDATE node_models SET state='ready',reason=NULL,updated_at=? WHERE node=? AND catalog_id IN "
                           "(SELECT id FROM model_catalog WHERE reference=?)",
@@ -653,6 +775,13 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             emit(task_id, "task.independence_waived", {"title": part_title, "kind": kind, "agent": agent,
                                                        "model": model, "reason": waiver["reason"]})
         if index == 0:
+            if checks.get("duplicate"):
+                import redaction  # local import, as check_independence does for its waiver reason
+                reason = " ".join(redaction.redact(t.duplicate_reason or "", strict=True).split())
+                emit(task_id, "task.duplicate_allowed", {"of": checks["duplicate"], "reason": reason})
+            if checks["superseded"]:
+                emit(t.supersedes, "task.resolved", {"title": checks["superseded"]["title"], "kind": "resolved_by",
+                                                     "by_task": task_id})
             if allocated:
                 emit(task_id, "task.allocated", {"title": part_title, "agent": agent, "model": model,
                                                  "label": slot["label"] if slot else None, "node": node["id"],

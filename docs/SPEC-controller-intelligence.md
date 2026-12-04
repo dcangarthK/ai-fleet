@@ -189,6 +189,86 @@ hand-copy fleet output into an owner checkout. The same rules go into the fleet-
 (`.claude/skills/fleet-batch/SKILL.md`), which is not tracked by git (`.gitignore:5`), so it is edited on disk and
 is outside the test.
 
+### C10. Carry a batch through limits and stuck gates (owner, 2026-12-04)
+
+Added during the build, from the build's own night. The owner's rule: the controller and the orchestrator see a
+batch through to the end (timers, slots, limit resets, tests, reviews) without being reminded. Three things stopped
+that on 2026-12-04, each checked against the source or the logs:
+
+- **The scheduled resume refused itself.** Two Fable reviews (t-6eb74aa8, t-fa231639) failed on the fleet account's
+  5-hour limit at about 01:50. `handoff.schedule_wait` scheduled a resume for 04:52 and the task showed "resume
+  scheduled". At 04:52 `handoff._run_one` asked `tasks.continuation` for admission, got "fable is paid: refused
+  (owner override only)" and marked the schedule `left` (`resume_schedule.reason`). Nothing told the orchestrator.
+- **A gate that times out never ends.** `nodes/runner.py` `_gate_worker` runs the gate with `timeout=900`. Under load
+  the gate took longer; the `TimeoutExpired` handler then raised `TypeError: can't concat str to bytes`
+  (`runner.py:3255`), the thread died, and `gate.state` stayed `running` for ever. Three builds sat in `working`
+  with no process, could not be messaged (409) and could not be completed. Two more gates stayed `pending`.
+- **The orchestrator stopped at the limit** and wrote a status report instead of waiting for the reset.
+
+**C10a. A scheduled resume is not a new admission.** `tasks.continuation(task, now, resume=True)` skips the rule
+that refuses an automatic continuation on a paid model when all of these hold: the same task, the same account and
+model it was first admitted on, a stored `session_id`, and the kind is still allowed for that model. Limits,
+concurrency slots, the node's policy and the daily hard budget still apply. `handoff._run_one` passes `resume=True`
+(the one permitted edit to `handoff.py` in this build). A first-turn limit with no session is unchanged.
+
+**C10b. A resume that is left says so where the orchestrator looks.** When a schedule goes to `left`, the trimmed
+view from `wait_tasks` and `task_status` carries `planned: {action: "left", label, reason}` (today only the task
+detail page shows it), and a `wait_tasks` call that lists the task wakes on the `handoff.left` event.
+
+**C10c. A gate always ends.** In `nodes/runner.py` (then `python3 nodes/build.py`, and commit `onboard.sh` and
+`onboard.ps1`):
+- The timeout handler decodes bytes output before building the tail, so it cannot raise.
+- The whole `_gate_worker` body sits in a `try` whose `except Exception` records `gate.state = "error"` with the
+  exception text; `finally` always saves the job state. No path leaves `running`.
+- On timeout the gate's whole process group is killed (start the gate in its own session), and the state is
+  `timed_out` with `exit_code` 124.
+- The timeout comes from `FLEET_GATE_TIMEOUT` (seconds, default 1800, clamped to 300..7200).
+- At start-up and every 60 s, a job whose gate is `running` or `pending` with no live gate thread is started again
+  once; a second loss records `error`.
+
+**C10d. The controller settles a task whose gate ended badly.** A gate state of `timed_out` or `error` settles the
+task to `review` (work is on the branch) with `gate_result` set to that state, the same way a failed gate does, so
+it can be messaged, reviewed and completed. The trimmed view shows `gate.state` as given; the console's gate text
+(D7) says "Gate timed out" or "Gate could not run".
+
+**C10e. Orchestrator rules** (added to C9's list; written by the orchestrator into `CLAUDE.md` and the `fleet-batch`
+skill):
+- Before each wave, read `fleet_status`: for each paid account note `used_percent` and `resets_at`. Do not start a
+  wave that cannot finish inside the window when another model the rules allow is free.
+- When a task fails on a limit, read `planned`. `wait`: set your own wake-up for `planned.at` plus two minutes and
+  carry on with work that does not need that account. `left`: re-send it with `message_task` as soon as the
+  account is free.
+- After a reset, check every task that was waiting; "resume scheduled" is a plan, not a result.
+- Never end a turn with work owed and a known reset time: schedule the wake-up and say when you will be back.
+- A task in `working` whose agent has exited and whose gate has shown no result for longer than the gate timeout is
+  stuck: report it, and verify the branch another way (one gate run on an integration branch).
+
+**Acceptance (C10):**
+- AC 25. A Fable review that failed on a limit with a `session_id` and a due schedule is resumed in the same
+  session by `run_due`; the schedule ends `done`, not `left`. The same task with a different account, or a kind
+  the model's rule no longer allows, is still left with the reason.
+- AC 26. With a schedule in `left`, `task_status` and `wait_tasks` (trimmed) return `planned.action == "left"` and
+  the reason; a blocked `wait_tasks(any_of=True)` returns when the schedule goes to `left`.
+- AC 27. A gate that exceeds the timeout with bytes output ends `timed_out`, exit code 124, with a decoded tail;
+  no child of the gate is alive afterwards; the gate thread set is empty.
+- AC 28. A gate whose worker raises ends `error` with the exception text. A job found with gate `running` and no
+  thread is started again once.
+- AC 29. A task whose runner job reports gate `timed_out` settles to `review` with `gate_result` `timed_out`, and
+  `message_task` on it is accepted.
+- AC 30. `CLAUDE.md` and the `fleet-batch` skill contain the five C10e rules.
+
+**Tests (first, failing):** `tests/test_resume_admission.py` (AC 25, 26), `tests/test_runner_gate_end.py` (AC 27,
+28), `tests/test_gate_settle.py` (AC 29), `tests/test_orchestrator_rules.py` (AC 30, with AC 24).
+
+**Build:** wave 2, two more tasks. R (runner gate; `nodes/runner.py`, `nodes/onboard.sh`, `nodes/onboard.ps1`;
+Sonnet; Codex review) and H (resume admission and settle; `task_admission.py`, `task_state.py`, `task_view.py`,
+one line in `handoff.py`, `master/mcp/server.py` trimmed view; Sonnet; Codex review). This lifts the earlier bar on
+`nodes/runner.py` and `handoff.py` for exactly these edits; `budget.py` stays untouched.
+
+**Not decided here (owner):** a finished task with one refused tool call is set to `blocked` ("denied"), which
+only the owner can clear. Tonight that parked three finished builds. Whether a denial alone should block a task
+that committed its work is the owner's call.
+
 ## Where
 
 | File | Change | Task |

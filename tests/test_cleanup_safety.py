@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -59,6 +60,8 @@ class RunnerCleanup(Base):
 
 class ControllerCleanup(unittest.TestCase):
     def setUp(self):
+        import store
+        store.init_db()  # cleanup records cleaned_at on the task row
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(os.path.realpath(self.tmp.name)) / "repo"
         make_repo(self.repo)
@@ -181,6 +184,56 @@ class ControllerCleanup(unittest.TestCase):
         out = asyncio.run(tasks.cleanup("t-2"))
         self.assertTrue(out["branch_kept"])
         self.assertTrue(self.branch_exists())
+
+    def test_cleanup_returns_the_task_view_with_job_and_top_level_branch_keys(self):
+        git(self.repo, "branch", "fleet/t-2")
+        out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertEqual(out["job"], {"id": "t-2"})
+        self.assertEqual(out["state"], "done")  # the task view, not the runner's answer
+        self.assertIs(out["branch_kept"], False)
+
+    def test_cleanup_reason_is_at_top_level_and_not_inside_job(self):
+        out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertEqual(out["reason"], "branch already deleted")
+        self.assertNotIn("reason", out["job"])
+
+    def test_cleanup_sets_cleaned_at_and_emits_one_event_when_run_twice(self):
+        from store import db
+        events = []
+        tasks.emit = lambda *a, **k: events.append(a[1])
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE id='t-clean'")
+            c.execute("INSERT INTO tasks (id,title,agent,prompt,mode,state,created_at,updated_at) "
+                      "VALUES ('t-clean','t','claude','p','auto-edit','done',1,1)")
+
+        def stored_cleaned_at():
+            with db() as c:
+                return c.execute("SELECT cleaned_at FROM tasks WHERE id='t-clean'").fetchone()[0]
+
+        task_state.get_task = lambda _id: {"id": "t-clean", "state": "done", "title": "t", "repo": str(self.repo),
+                                           "branch": "fleet/t-clean", "cleaned_at": stored_cleaned_at()}
+        asyncio.run(tasks.cleanup("t-clean"))
+        self.assertIsNotNone(stored_cleaned_at())
+        asyncio.run(tasks.cleanup("t-clean"))
+        self.assertEqual(events.count("task.cleaned_up"), 1)
+
+    def test_cleanup_reports_cleaned_at_recorded_true_when_the_row_is_written(self):
+        git(self.repo, "branch", "fleet/t-2")
+        with mock.patch.object(tasks, "db", mock.MagicMock()):
+            out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertIs(out["cleaned_at_recorded"], True)
+
+    def test_cleanup_logs_and_reports_when_cleaned_at_cannot_be_recorded(self):
+        import sqlite3
+        git(self.repo, "branch", "fleet/t-2")
+        events = []
+        tasks.emit = lambda *a, **k: events.append(a[1])
+        with mock.patch.object(tasks, "db", side_effect=sqlite3.OperationalError("database is locked")), \
+                self.assertLogs(tasks.log, level="ERROR") as logged:
+            out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertIs(out["cleaned_at_recorded"], False)
+        self.assertNotIn("task.cleaned_up", events)
+        self.assertIn("t-2", logged.output[0])
 
     def test_force_keeps_old_behaviour(self):
         git(self.repo, "branch", "fleet/t-2")

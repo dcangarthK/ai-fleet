@@ -78,13 +78,14 @@ def transition(task: dict, expected: set[str], state: str, *, where_node: str | 
             fields.update(close_run(task, now))
     if state in FAILURE_STATES:
         merged = {**task, **fields}
-        reason = task_view.map_reason(merged, failure_reason(merged, None, state))
+        explicit = fields.get("failure_reason")  # a caller that knows why (start_refused) is not second-guessed
+        reason = explicit or task_view.map_reason(merged, failure_reason(merged, None, state))
         fields["failure_reason"] = reason
         if task.get("agent") == "opencode" and reason in ("auth", "credit") and task["state"] != state:
             emit(task["id"], "task.escalated", {"title": task["title"], "node": task.get("node_id"),
                                                 "reason": "Zen: owner action needed (%s)" % reason})
         fields["resets_at"] = None
-        if reason == "limit":
+        if reason == "limit" and not explicit:
             text = f"{tail(merged.get('result'))}\n{tail(merged.get('error'))}"
             fields["resets_at"] = parse_reset(text, merged.get("ended_at") or now)
     else:
@@ -98,8 +99,10 @@ def transition(task: dict, expected: set[str], state: str, *, where_node: str | 
         moved = c.execute(f"UPDATE tasks SET state=?, {cols} WHERE id=? AND state IN ({marks}){node_sql}",
                           (state, *fields.values(), task["id"], *expected, *node_args)).rowcount == 1
     if moved and state != task["state"] and not quiet:  # quiet: the caller emits its own event (a stall nudge)
-        emit(task["id"], f"task.{state}", {"title": task["title"], "from": task["state"], "node": task["node_id"],
-                                           "agent": task["agent"]})
+        data = {"title": task["title"], "from": task["state"], "node": task["node_id"], "agent": task["agent"]}
+        if fields.get("failure_reason"):
+            data["failure_reason"] = fields["failure_reason"]
+        emit(task["id"], f"task.{state}", data)
     if moved and state in ("review", "done"):
         auto_resolve(task["id"])
     return moved

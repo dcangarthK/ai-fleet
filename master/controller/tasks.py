@@ -14,9 +14,11 @@ import datetime
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
+import sqlite3
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -48,6 +50,8 @@ import task_nodes
 import task_git
 import task_run
 import task_admission
+
+log = logging.getLogger(__name__)
 
 # Re-exports: every name that moved out is still reachable as tasks.<name> (docs/SPEC-tasks-split.md S2).
 from task_view import (  # noqa: F401
@@ -461,6 +465,9 @@ async def message(task_id: str, m: task_admission.MessageIn) -> dict:
     async with task_state._locks[task_id]:
         task = task_state.get_task(task_id)
         task_run.refuse_if_moved(task)
+        if task["state"] in task_state.ACTIVE:
+            raise HTTPException(409, f"{task_id} is {task['state']}: wait_tasks until it settles, then message it, "
+                                     "or cancel_task")
         if task["state"] not in task_state.RESUMABLE:
             raise HTTPException(409, f"can't message a task that is {task['state']}")
         # resume() applies the continuation admission (docs/SPEC-limit-handoff.md 4.5): a defer or refusal is a 409.
@@ -519,16 +526,50 @@ async def cancel(task_id: str) -> dict:
     return task_state.get_task(task_id)
 
 
+class CompleteIn(BaseModel):
+    accept_partial: bool = False
+    reason: str = ""
+
+
+# Settled states with no accepted result: completing one needs accept_partial and a reason (controller spec C1).
+NO_RESULT_STATES = {"capped", "failed", "blocked", "interrupted"}
+PARTIAL_REASON_MAX = 300
+
+
 @router.post("/api/tasks/{task_id}/complete")
-async def complete(task_id: str) -> dict:
+async def complete(task_id: str, body: CompleteIn | None = None, request: Request = None) -> dict:
+    """review -> done. done -> 200 with nothing written. capped/failed/blocked/interrupted -> 409 unless the body
+    has accept_partial=true and a reason of 1 to 300 characters; that records the acceptance (task.accepted_partial)."""
     async with task_state._locks[task_id]:
         task = task_state.get_task(task_id)
-        if not task_state.transition(task, task_state.RESUMABLE, "done"):
-            raise HTTPException(409, f"can't complete a task that is {task['state']}")
+        state = task["state"]
+        if state == "done":
+            return task
+        if state == "review":
+            if not task_state.transition(task, {"review"}, "done"):
+                raise HTTPException(409, f"can't complete a task that is {task_state.get_task(task_id)['state']}")
+        elif state in NO_RESULT_STATES:
+            if not (body and body.accept_partial):
+                raise HTTPException(409, f"{task_id} is {state}: it has no accepted result. Pass accept_partial=true "
+                                         "with a reason to close it anyway, or message it to continue")
+            reason = body.reason.strip()
+            if not 1 <= len(reason) <= PARTIAL_REASON_MAX:
+                raise HTTPException(400, f"reason must be 1 to {PARTIAL_REASON_MAX} characters when accept_partial is true")
+            if not task_state.transition(task, {state}, "done"):
+                raise HTTPException(409, f"can't complete a task that is {task_state.get_task(task_id)['state']}")
+            # A resolution owned by a limit handoff (or any other) is never overwritten: only a task with none gets one.
+            with db() as c:
+                c.execute("UPDATE tasks SET resolution=? WHERE id=? AND (resolution IS NULL OR resolution='')",
+                          (json.dumps({"kind": "accepted_partial", "from_state": state, "reason": reason,
+                                       "at": time.time()}), task_id))
+            emit(task_id, "task.accepted_partial", {"title": task["title"], "from_state": state, "reason": reason,
+                                                    "actor": getattr(getattr(request, "state", None), "actor", None)})
+        else:
+            raise HTTPException(409, f"can't complete a task that is {state}")
     return task_state.get_task(task_id)
 
 
-RESOLVABLE = {"failed", "interrupted", "blocked", "cancelled", "review"}
+RESOLVABLE = {"failed", "interrupted", "blocked", "cancelled", "review", "capped"}
 
 
 class ResolveIn(BaseModel):
@@ -600,7 +641,7 @@ async def set_outcome(task_id: str, body: OutcomeIn, request: Request) -> dict:
             outcome_value["commit"] = commit
         task_state.update(task_id, outcome=json.dumps(outcome_value))
         if body.kind in ("merged", "done"):
-            task_state.transition(task, {"review", "failed", "interrupted"}, "done")
+            task_state.transition(task, {"review", "failed", "interrupted", "capped"}, "done")
     emit(task_id, "task.outcome", {"title": task["title"], "kind": body.kind, "commit": commit or None,
                                    "actor": getattr(request.state, "actor", None)})
     return task_state.with_root(task_state.get_task(task_id))
@@ -670,7 +711,7 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
         task = task_state.get_task(task_id)
         if task["state"] in task_state.ACTIVE:
             raise HTTPException(409, "task is still active")
-        out = await task_nodes.runner_call(task_nodes.node_of(task), "POST", f"/jobs/{task_id}/cleanup")
+        job = out = await task_nodes.runner_call(task_nodes.node_of(task), "POST", f"/jobs/{task_id}/cleanup")
         if not force:
             import subprocess
             branch = task.get("branch") or "fleet/" + task_id
@@ -690,8 +731,26 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
                     out["branch_kept"] = False
             else:
                 out.update({"branch_kept": True, "reason": reason})
-    emit(task_id, "task.cleaned_up", {"title": task["title"]})
-    return out
+        # The task row records the cleanup itself; the event is emitted only the first time, so a manual cleanup
+        # followed by the retention sweep (which skips rows with cleaned_at) is one event.
+        first_time = not task.get("cleaned_at")
+        recorded = True
+        try:
+            with db() as c:
+                c.execute("UPDATE tasks SET cleaned_at=? WHERE id=? AND cleaned_at IS NULL", (time.time(), task_id))
+        except sqlite3.OperationalError as e:
+            # The runner already removed the worktree; failing the call now would hide that. The row is bookkeeping.
+            recorded = False
+            log.error("cleanup of %s: could not record cleaned_at: %r", task_id, e)
+    if first_time and recorded:  # unrecorded: the next cleanup would see first_time again and emit twice
+        emit(task_id, "task.cleaned_up", {"title": task["title"]})
+    # The controller's task view, with the runner's answer under `job`; the MCP cleanup_task tool reads
+    # branch_kept and reason at the top level.
+    view = dict(task_state.get_task(task_id))
+    view["job"] = job
+    view["cleaned_at_recorded"] = recorded
+    view.update({k: out[k] for k in ("branch_kept", "reason") if k in out})
+    return view
 
 
 @router.get("/api/inbox")

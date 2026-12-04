@@ -177,6 +177,14 @@ describe("briefing", () => {
     expect(b.sentences.length).toBeLessThanOrEqual(5);
   });
 
+  it("takes the needs-you count from the server, not from the loaded rows", () => {
+    expect(briefing(inp({ tasks: [], needsYou: 3 })).sentences[0]).toBe("3 items need you.");
+  });
+
+  it("says nothing needs you when the server count is zero, whatever rows are loaded", () => {
+    expect(briefing(inp({ tasks: [task({ state: "awaiting_approval" })], needsYou: 0 })).sentences[0]).toBe("Nothing needs you.");
+  });
+
   it("says nothing needs you, with lower confidence when data is missing", () => {
     expect(briefing(inp()).sentences[0]).toBe("Nothing needs you.");
     expect(briefing(inp({ live: null })).confidence).toBeLessThan(briefing(inp()).confidence);

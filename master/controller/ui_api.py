@@ -96,6 +96,49 @@ def work_item(root_id: str) -> dict:
             "chain": root.get("chain"), "attempts": attempts, "tokens": totals, "truncated": truncated}
 
 
+REVIEW_LABELS = {"Review finished": "finished", "Ready for review": "ready",
+                 "Merged? check": "merged_check", "Branch gone: check": "merged_check"}
+
+
+def _all_task_views() -> list[dict]:
+    """Every task in the table with its display, so a count never depends on how many rows a list shows."""
+    with db() as c:
+        rows = c.execute("SELECT * FROM tasks").fetchall()
+    ctx = tasks.DisplayContext()
+    ctx.load_cost_sources([r["id"] for r in rows])
+    return [tasks.task_view(r, ctx) for r in rows]
+
+
+def _needs_you(t: dict) -> bool:
+    """The console's `needsYou` rule (ui/src/lib/format.ts): waiting on approval, blocked, or capped with no decision."""
+    return t["state"] in ("awaiting_approval", "blocked") or (t["state"] == "capped" and not t.get("resolution"))
+
+
+@router.get("/api/needs-you")
+def needs_you() -> dict:
+    """Tasks that wait for the owner, over the whole table (dashboard spec D6)."""
+    rows = [t for t in _all_task_views() if _needs_you(t)]
+    return {"count": len(rows),
+            "tasks": [{"id": t["id"], "title": t.get("title"), "state": t["state"], "display": t.get("display")}
+                      for t in rows]}
+
+
+@router.get("/api/counts")
+def counts() -> dict:
+    """Totals the console shows as badges: per state, needs-you, and what the `review` tasks really are."""
+    views = _all_task_views()
+    by_state: dict[str, int] = {}
+    review = {"finished": 0, "ready": 0, "merged_check": 0}
+    for t in views:
+        by_state[t["state"]] = by_state.get(t["state"], 0) + 1
+        if t["state"] == "review":
+            bucket = REVIEW_LABELS.get((t.get("display") or {}).get("label"))
+            if bucket:
+                review[bucket] += 1
+    return {"total": len(views), "by_state": by_state, "needs_you": sum(1 for t in views if _needs_you(t)),
+            "review": review}
+
+
 @router.get("/api/search")
 def search(q: str = "", limit: int = Query(default=20, ge=1, le=50)) -> list[dict]:
     if len(q) > MAX_QUERY_CHARS:

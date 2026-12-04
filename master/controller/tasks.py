@@ -371,8 +371,12 @@ router = APIRouter()
 
 
 @router.get("/api/tasks")
-def list_tasks(state: str | None = None, parent_id: str | None = None, limit: int = 200) -> list[dict]:
+def list_tasks(state: str | None = None, parent_id: str | None = None, work_item: str | None = None,
+               limit: int = 200) -> list[dict]:
     q, args = "SELECT * FROM tasks WHERE 1=1", []
+    if work_item:
+        q += " AND work_item=?"
+        args.append(work_item)
     if state:
         q += f" AND state IN ({','.join('?' * len(state.split(',')))})"
         args += state.split(",")
@@ -457,7 +461,28 @@ async def task_log(task_id: str, offset: int = 0) -> dict:
 @router.get("/api/tasks/{task_id}/diff")
 async def task_diff(task_id: str) -> dict:
     task = task_state.get_task(task_id)
-    return await task_nodes.runner_call(task_nodes.node_of(task), "GET", f"/jobs/{task_id}/diff")
+    out = await task_nodes.runner_call(task_nodes.node_of(task), "GET", f"/jobs/{task_id}/diff")
+    return _with_iac_warnings(out)
+
+
+IAC_REVIEW_TEMPLATE = (
+    "Possible state-migrating change. Prove the migration path from provider docs or source: is moved / import / "
+    "removed supported for this type? Any destroy-then-create gap? A review that does not answer this is CHANGES.")
+
+
+def _with_iac_warnings(out: dict) -> dict:
+    """C8: warn about Terraform state-migrating changes. A warning and a review template only; it blocks nothing,
+    and a classifier failure leaves the diff intact with no warnings."""
+    import iac_guard
+    try:
+        warnings = iac_guard.classify(out.get("diff") or "")
+    except Exception as exc:
+        log.error("iac_guard.classify failed: %r", exc)
+        warnings = []
+    out = {**out, "iac_warnings": warnings}
+    if warnings:
+        out["iac_review_template"] = IAC_REVIEW_TEMPLATE
+    return out
 
 
 @router.post("/api/tasks/{task_id}/message")
@@ -711,6 +736,10 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
         task = task_state.get_task(task_id)
         if task["state"] in task_state.ACTIVE:
             raise HTTPException(409, "task is still active")
+        merged_sha = None
+        if task["state"] == "review":  # D4b: read the proof before the worktree and branch go
+            import merge_close
+            merged_sha = await asyncio.to_thread(merge_close.merged_proof, task)
         job = out = await task_nodes.runner_call(task_nodes.node_of(task), "POST", f"/jobs/{task_id}/cleanup")
         if not force:
             import subprocess
@@ -733,6 +762,11 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
                 out.update({"branch_kept": True, "reason": reason})
         # The task row records the cleanup itself; the event is emitted only the first time, so a manual cleanup
         # followed by the retention sweep (which skips rows with cleaned_at) is one event.
+        if merged_sha and task_state.transition(task, {"review"}, "done"):
+            try:
+                merge_close.record_merged_outcome({**task, "id": task_id}, merged_sha)
+            except Exception as exc:  # the task is closed; only the root's mark is missing
+                log.error("cleanup of %s: could not record the merged outcome: %r", task_id, exc)
         first_time = not task.get("cleaned_at")
         recorded = True
         try:

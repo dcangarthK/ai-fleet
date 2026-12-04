@@ -2,11 +2,13 @@
 Run: uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_merge_close.py
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -15,10 +17,14 @@ from tests.test_controller import TMP  # noqa: E402,F401
 from tests.test_cleanup_safety import git, make_repo  # noqa: E402
 
 import handoff  # noqa: E402
+import lineage  # noqa: E402
 import merge_close  # noqa: E402
 import tasks  # noqa: E402
 import task_nodes  # noqa: E402
 import task_state  # noqa: E402
+from store import db, init_db  # noqa: E402
+
+init_db()
 
 
 class MergeClose(unittest.TestCase):
@@ -164,6 +170,297 @@ class MergeClose(unittest.TestCase):
         self.task.update(state="review", branch="main")
         self.assertFalse(asyncio.run(merge_close.close_if_merged("t-3")))
         self.assertEqual(self.calls, [])
+
+
+def add_task(task_id, repo, state="review", parent_id=None, kind="build", **extra):
+    row = {"id": task_id, "parent_id": parent_id, "title": task_id, "agent": "claude", "mode": "auto-edit",
+           "repo": repo, "worktree": 1, "node_id": "master", "state": state, "kind": kind, "created_at": 1.0,
+           "updated_at": 1.0, "runs": 1, "policy": "{}", "instructions": "", **extra}
+    marks = ", ".join("?" * len(row))
+    with db() as c:
+        c.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        c.execute("INSERT INTO tasks (" + ", ".join(row) + ") VALUES (" + marks + ")", tuple(row.values()))
+
+
+def merge_branch(repo, task_id, subject=None, delete=True):
+    """Work on fleet/<id>, merge it into main with a merge commit, optionally delete the branch. Returns the merge sha."""
+    git(repo, "checkout", "-q", "-b", "fleet/" + task_id)
+    git(repo, "commit", "--allow-empty", "-q", "-m", "work " + task_id)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "--no-ff", "-q", "-m", subject or "Merge fleet/" + task_id + ": work", "fleet/" + task_id)
+    sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    if delete:
+        git(repo, "branch", "-q", "-D", "fleet/" + task_id)
+    return sha
+
+
+class GitBase(unittest.TestCase):
+    """Real git repository and the real task table; only the runner and the pipeline lookup are stubbed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(os.path.realpath(self.tmp.name)) / "repo"
+        make_repo(self.repo)
+        self.calls = []
+
+        async def fake_call(node, method, path, *a, **k):
+            self.calls.append(path)
+            return {"id": "x"}
+        patches = [mock.patch.object(task_nodes, "node_of", lambda t: {}),
+                   mock.patch.object(task_nodes, "runner_call", fake_call),
+                   mock.patch.object(handoff, "pipeline_owned", lambda _id: False),
+                   mock.patch.object(merge_close, "emit", lambda *a, **k: None),
+                   mock.patch.object(tasks, "emit", lambda *a, **k: None)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+        with db() as c:
+            c.execute("DELETE FROM tasks")
+        merge_close._failed_seen.clear()
+        tasks._locks.clear()
+
+    def state_of(self, task_id):
+        return task_state.get_task(task_id)["state"]
+
+
+class MergedProof(GitBase):
+    def task(self, task_id="t-ab12cd34", **extra):
+        return {"id": task_id, "state": "review", "kind": "build", "repo": str(self.repo),
+                "branch": "fleet/" + task_id, **extra}
+
+    def test_merged_branch_with_own_commits_proves_with_tip_sha(self):
+        merge_branch(self.repo, "t-ab12cd34", delete=False)
+        tip = git(self.repo, "rev-parse", "--short", "fleet/t-ab12cd34").stdout.strip()
+        self.assertEqual(merge_close.merged_proof(self.task()), tip)
+
+    def test_missing_branch_with_merge_commit_proves_with_merge_sha(self):
+        merged = merge_branch(self.repo, "t-ab12cd34")
+        proof = merge_close.merged_proof(self.task())
+        self.assertTrue(merged.startswith(proof) and len(proof) >= 7)
+
+    def test_merge_commit_subject_at_end_of_line_matches(self):
+        merged = merge_branch(self.repo, "t-ab12cd34", subject="Merge fleet/t-ab12cd34")
+        self.assertTrue(merged.startswith(merge_close.merged_proof(self.task())))
+
+    def test_longer_id_merge_commit_does_not_prove_shorter_id(self):
+        merge_branch(self.repo, "t-ab12cd34")
+        self.assertIsNone(merge_close.merged_proof(self.task("t-ab12")))
+
+    def test_missing_branch_without_merge_commit_is_not_proven(self):
+        self.assertIsNone(merge_close.merged_proof(self.task()))
+
+    def test_fresh_branch_at_main_tip_without_commits_is_not_proven(self):
+        git(self.repo, "branch", "fleet/t-ab12cd34")
+        self.assertIsNone(merge_close.merged_proof(self.task()))
+
+    def test_unmerged_branch_is_not_proven(self):
+        git(self.repo, "checkout", "-q", "-b", "fleet/t-ab12cd34")
+        git(self.repo, "commit", "--allow-empty", "-q", "-m", "work")
+        git(self.repo, "checkout", "-q", "main")
+        self.assertIsNone(merge_close.merged_proof(self.task()))
+
+    def test_existing_branch_ignores_merge_commit_path(self):
+        merge_branch(self.repo, "t-ab12cd34")
+        git(self.repo, "branch", "fleet/t-ab12cd34")  # recreated at main's tip, no commits of its own
+        self.assertIsNone(merge_close.merged_proof(self.task()))
+
+    def test_read_only_kind_review_of_and_protected_branch_never_proven(self):
+        merge_branch(self.repo, "t-ab12cd34")
+        for extra in ({"kind": "review"}, {"kind": "final_review"}, {"review_of": "t-1"}, {"branch": "main"}):
+            self.assertIsNone(merge_close.merged_proof(self.task(**extra)), extra)
+
+    def test_pipeline_owned_never_proven(self):
+        merge_branch(self.repo, "t-ab12cd34")
+        with mock.patch.object(handoff, "pipeline_owned", lambda _id: True):
+            self.assertIsNone(merge_close.merged_proof(self.task()))
+
+    def test_missing_repo_is_none(self):
+        self.assertIsNone(merge_close.merged_proof(self.task(repo="/nonexistent/dir")))
+
+
+class SweepClosesAndHints(GitBase):
+    def sweep(self):
+        return asyncio.run(merge_close.sweep())
+
+    def test_review_task_with_gone_branch_and_merge_commit_closes_on_sweep(self):  # AC 13
+        merge_branch(self.repo, "t-ab12cd34")
+        add_task("t-ab12cd34", str(self.repo))
+        self.assertEqual(self.sweep(), ["t-ab12cd34"])
+        self.assertEqual(self.state_of("t-ab12cd34"), "done")
+
+    def test_merge_commit_of_longer_id_does_not_close_shorter_task(self):  # AC 13
+        merge_branch(self.repo, "t-ab12cd34")
+        add_task("t-ab12", str(self.repo))
+        self.assertEqual(self.sweep(), [])
+        self.assertEqual(self.state_of("t-ab12"), "review")
+
+    def test_fresh_branch_without_commits_stays_and_gets_merged_unproven(self):  # AC 13
+        git(self.repo, "branch", "fleet/t-ab12cd34")
+        add_task("t-ab12cd34", str(self.repo))
+        self.sweep()
+        self.assertEqual(self.state_of("t-ab12cd34"), "review")
+        self.assertEqual(lineage.MERGE_HINTS.get("t-ab12cd34"), "merged_unproven")
+
+    def test_gone_branch_without_merge_commit_stays_and_gets_no_branch(self):  # AC 13
+        add_task("t-ab12cd34", str(self.repo))
+        self.sweep()
+        self.assertEqual(self.state_of("t-ab12cd34"), "review")
+        self.assertEqual(lineage.MERGE_HINTS.get("t-ab12cd34"), "no_branch")
+
+    def test_missing_repo_gets_no_branch(self):
+        add_task("t-ab12cd34", "/nonexistent/dir")
+        self.sweep()
+        self.assertEqual(lineage.MERGE_HINTS.get("t-ab12cd34"), "no_branch")
+
+    def test_unmerged_branch_gets_no_hint(self):
+        git(self.repo, "checkout", "-q", "-b", "fleet/t-ab12cd34")
+        git(self.repo, "commit", "--allow-empty", "-q", "-m", "work")
+        git(self.repo, "checkout", "-q", "main")
+        add_task("t-ab12cd34", str(self.repo))
+        self.sweep()
+        self.assertNotIn("t-ab12cd34", lineage.MERGE_HINTS)
+
+    def test_read_only_review_gets_no_hint(self):
+        add_task("t-ab12cd34", str(self.repo), kind="review")
+        self.sweep()
+        self.assertNotIn("t-ab12cd34", lineage.MERGE_HINTS)
+
+    def test_gate_failed_task_with_merged_branch_gets_merged_hint_and_is_not_closed(self):  # AC 15
+        merge_branch(self.repo, "t-ab12cd34")
+        add_task("t-ab12cd34", str(self.repo), state="failed", failure_reason="gate_failed")
+        self.sweep()
+        self.assertEqual(lineage.MERGE_HINTS.get("t-ab12cd34"), "merged")
+        self.assertEqual(self.state_of("t-ab12cd34"), "failed")
+
+    def test_resolved_gate_failed_task_gets_no_hint(self):
+        merge_branch(self.repo, "t-ab12cd34")
+        add_task("t-ab12cd34", str(self.repo), state="failed", failure_reason="gate_failed",
+                 resolution=json.dumps({"kind": "resolved_by", "task_id": "t-x", "title": "x", "at": 1.0}))
+        self.sweep()
+        self.assertNotIn("t-ab12cd34", lineage.MERGE_HINTS)
+
+    def test_other_failure_reasons_get_no_hint(self):
+        merge_branch(self.repo, "t-ab12cd34")
+        add_task("t-ab12cd34", str(self.repo), state="failed", failure_reason="error")
+        self.sweep()
+        self.assertNotIn("t-ab12cd34", lineage.MERGE_HINTS)
+
+    def test_sweep_replaces_hints_dict_instead_of_mutating_it(self):  # AC 15
+        add_task("t-ab12cd34", str(self.repo))
+        self.sweep()
+        held = lineage.MERGE_HINTS
+        before = dict(held)
+        git(self.repo, "branch", "fleet/t-ab12cd34")
+        self.sweep()
+        self.assertIsNot(lineage.MERGE_HINTS, held)
+        self.assertEqual(held, before)
+
+    def test_stale_hint_is_dropped_on_next_sweep(self):
+        add_task("t-ab12cd34", str(self.repo))
+        self.sweep()
+        task_state.update("t-ab12cd34", state="done")
+        self.sweep()
+        self.assertNotIn("t-ab12cd34", lineage.MERGE_HINTS)
+
+    def test_sweep_reads_first_parent_history_once_for_50_tasks(self):  # AC 13
+        for n in range(50):
+            add_task("t-gone%04d" % n, str(self.repo))
+        with mock.patch.object(merge_close, "_read_history", wraps=merge_close._read_history) as read:
+            self.sweep()
+        self.assertEqual(read.call_count, 1)
+
+    def test_hint_limit_is_300(self):
+        self.assertEqual(merge_close.HINT_LIMIT, 300)
+
+    def test_only_the_newest_tasks_up_to_the_limit_get_hints(self):
+        for n in range(8):
+            add_task("t-gone%04d" % n, str(self.repo), updated_at=float(n))
+        with mock.patch.object(merge_close, "HINT_LIMIT", 5):
+            self.sweep()
+        self.assertEqual(sorted(lineage.MERGE_HINTS), ["t-gone%04d" % n for n in range(3, 8)])
+
+
+class MergedOutcome(GitBase):
+    def outcome(self, task_id):
+        raw = task_state.get_task(task_id)["outcome"]
+        return raw if raw is None or isinstance(raw, dict) else json.loads(raw)
+
+    def record(self, task_id, sha="abc1234"):
+        return merge_close.record_merged_outcome(task_state.get_task(task_id), sha)
+
+    def test_root_closing_records_merged_outcome(self):  # AC 19
+        add_task("t-root", str(self.repo), state="done")
+        self.assertTrue(self.record("t-root"))
+        out = self.outcome("t-root")
+        self.assertEqual((out["kind"], out["commit"]), ("merged", "abc1234"))
+        self.assertIsInstance(out["at"], float)
+
+    def test_child_closing_with_nothing_else_open_records_on_root(self):  # AC 19
+        add_task("t-root", str(self.repo), state="done")
+        add_task("t-child", str(self.repo), state="done", parent_id="t-root")
+        self.assertTrue(self.record("t-child"))
+        self.assertEqual(self.outcome("t-root")["kind"], "merged")
+        self.assertIsNone(self.outcome("t-child"))
+
+    def test_child_with_sibling_in_review_records_nothing(self):  # AC 19
+        add_task("t-root", str(self.repo), state="done")
+        add_task("t-child", str(self.repo), state="done", parent_id="t-root")
+        add_task("t-sib", str(self.repo), state="review", parent_id="t-root")
+        self.assertFalse(self.record("t-child"))
+        self.assertIsNone(self.outcome("t-root"))
+        self.assertEqual(self.state_of("t-sib"), "review")
+
+    def test_child_with_sibling_blocked_records_nothing(self):  # AC 19
+        add_task("t-root", str(self.repo), state="done")
+        add_task("t-child", str(self.repo), state="done", parent_id="t-root")
+        add_task("t-sib", str(self.repo), state="blocked", parent_id="t-root")
+        self.assertFalse(self.record("t-child"))
+
+    def test_child_with_sibling_working_records_nothing(self):
+        add_task("t-root", str(self.repo), state="done")
+        add_task("t-child", str(self.repo), state="done", parent_id="t-root")
+        add_task("t-sib", str(self.repo), state="working", parent_id="t-root")
+        self.assertFalse(self.record("t-child"))
+
+    def test_child_with_root_still_in_review_records_nothing(self):
+        add_task("t-root", str(self.repo), state="review")
+        add_task("t-child", str(self.repo), state="done", parent_id="t-root")
+        self.assertFalse(self.record("t-child"))
+
+    def test_root_closing_records_even_with_open_child(self):
+        add_task("t-root", str(self.repo), state="done")
+        add_task("t-child", str(self.repo), state="review", parent_id="t-root")
+        self.assertTrue(self.record("t-root"))
+
+    def test_sibling_in_failed_or_cancelled_does_not_block(self):
+        add_task("t-root", str(self.repo), state="done")
+        add_task("t-child", str(self.repo), state="done", parent_id="t-root")
+        add_task("t-sib", str(self.repo), state="failed", parent_id="t-root")
+        add_task("t-sib2", str(self.repo), state="cancelled", parent_id="t-root")
+        self.assertTrue(self.record("t-child"))
+
+    def test_existing_root_outcome_is_kept(self):  # AC 19
+        old = json.dumps({"kind": "abandoned", "at": 5.0})
+        add_task("t-root", str(self.repo), state="done", outcome=old)
+        self.assertFalse(self.record("t-root"))
+        self.assertEqual(self.outcome("t-root")["kind"], "abandoned")
+
+    def test_sweep_close_of_root_records_outcome_with_merge_sha(self):  # AC 19
+        merged = merge_branch(self.repo, "t-ab12cd34")
+        add_task("t-ab12cd34", str(self.repo))
+        asyncio.run(merge_close.sweep())
+        self.assertTrue(merged.startswith(self.outcome("t-ab12cd34")["commit"]))
+
+    def test_sweep_close_of_child_with_open_sibling_leaves_root_alone(self):  # AC 19
+        merge_branch(self.repo, "t-ab12cd34")
+        add_task("t-root", str(self.repo), state="done")
+        add_task("t-ab12cd34", str(self.repo), parent_id="t-root")
+        add_task("t-sib", str(self.repo), state="review", parent_id="t-root")
+        asyncio.run(merge_close.sweep())
+        self.assertEqual(self.state_of("t-ab12cd34"), "done")
+        self.assertIsNone(self.outcome("t-root"))
+        self.assertEqual(self.state_of("t-sib"), "review")
 
 
 if __name__ == "__main__":

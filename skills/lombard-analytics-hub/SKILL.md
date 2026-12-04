@@ -18,7 +18,7 @@ Facts come from branch `main`, HEAD `2bcca33`, clean; nothing IN FLIGHT. Full ev
 - Do not rename or remove an exchange key (`exchange_id`) or listing key (`exchange/listing`): both are `prevent_destroy = true` and the plan fails (`AH/modules/analytics_hub/analytics_hub_resources.tf:78-80,119-121`). Migration path UNVERIFIED; stop and report.
 - Do not rename `${partner}_${product}` keys, `share_dataset_id` or table keys: they recreate the dataset, views and DWH authorization (`PARTNER_OUTBOUND_CONFIG.md:30-35`).
 - Do not rename a subscription map key: the linked dataset is `bronze_<key>`, so it re-subscribes and breaks readers (`AH/modules/analytics_hub_inbound/main.tf:6-9`).
-- Do not widen access unless the brief says so: `viewer_members`, `subscriber_members`, `restrict_query_result_export = false`, `linked_dataset_iam.role = roles/bigquery.dataEditor` (digest section 6). Keep `log_query_user_email` false until privacy approves (`AH/modules/governed_bigquery_publication/variables.tf:150-156`).
+- Do not widen access unless the brief says so: `viewer_members`, `subscriber_members`, `restrict_query_result_export = false`, `linked_dataset_iam.role = roles/bigquery.dataEditor` (digest section 6). Keep `log_query_user_email` false until privacy approves (`AH/modules/analytics_hub/variables.tf:150-156`).
 - Never grant TokenCreator on `ah*` SAs to developer groups. Never reuse DSH `rw`/`ro` SAs or a REST `data_share_destination` dataset for a listing (`AH/guides/ANALYTICS_HUB.md:110-111,51-52`).
 - `dev/` and `prd/` are independent copies with separate state. Edit each deliberately; both deploy from `main` (`AH/README.md:7-9`).
 

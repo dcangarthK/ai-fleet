@@ -667,6 +667,27 @@ def trim(value, limit=20000):
     return value[-limit:]
 
 
+GATE_TIMEOUT_DEFAULT, GATE_TIMEOUT_MIN, GATE_TIMEOUT_MAX = 1800, 300, 7200
+
+
+def gate_timeout_seconds(env=None):
+    """Gate timeout from FLEET_GATE_TIMEOUT: default 1800 s, clamped to 300..7200; a bad value gives the default."""
+    raw = (os.environ if env is None else env).get("FLEET_GATE_TIMEOUT")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return GATE_TIMEOUT_DEFAULT
+    if not math.isfinite(value):
+        return GATE_TIMEOUT_DEFAULT
+    return int(min(GATE_TIMEOUT_MAX, max(GATE_TIMEOUT_MIN, value)))
+
+
+def decode_output(value):
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value or ""
+
+
 def process_alive(pid):
     if not pid:
         return False
@@ -1735,6 +1756,7 @@ class JobManager:
         git_version_check()  # decided once here, so a launch never depends on running git
         self.jobs = {}
         self.gate_threads = set()
+        self.gate_timeout = gate_timeout_seconds()  # tests replace this with a short value
         self.clock = time.time  # runner clock for idle_s; tests replace these three
         self.cpu_probe = group_cpu_map  # one call per jobs report: {pgid: cpu_s}
         self.scan_cap = SCAN_CAP
@@ -2008,18 +2030,54 @@ class JobManager:
                 self.audit("refresh_failed", "%s: %s" % (job.get("id"), error_line(exc)))
             if job["state"] == "running":
                 self._start_monitor(job)
-            elif (job["state"] == "exited" and job.get("exit_code") == 0
-                  and job.get("gate") and job["gate"].get("state") in ("pending", "running")):
-                # A runner restart can interrupt its (non-agent) gate subprocess.
-                gate = job["gate"]
-                is_raw = gate.get("raw") is True or not gate.get("argv")
-                if is_raw and not self.allow_raw_gates:
-                    gate.update({"raw": True, "state": "failed", "exit_code": None,
-                                 "output_tail": "raw gate commands are disabled on this node"})
-                    self._save(job)
+        self.recover_gates()
+
+    def recover_gates(self):
+        """A job whose agent exited and whose gate is pending/running with no live gate thread is started again once;
+        the second loss records "error" (docs/SPEC-controller-intelligence.md C10c)."""
+        with self.lock:
+            for job in list(self.jobs.values()):
+                gate = job.get("gate")
+                if (job.get("state") not in ("exited", "lost", "cancelled") or not gate
+                        or gate.get("state") not in ("pending", "running")
+                        or job.get("id") in self.gate_threads):
+                    continue
+                if job.get("state") != "exited" or job.get("exit_code") != 0:
+                    self._kill_stale_gate(job)
+                    gate["state"] = "skipped"
+                    self.audit("gate_skipped", "%s: job %s, gate settled to skipped" % (job.get("id"), job.get("state")))
+                elif gate.get("restarts", 0) >= 1:
+                    self._kill_stale_gate(job)
+                    gate.update({"state": "error", "exit_code": None,
+                                 "output_tail": "Gate lost twice: no gate process was running after a restart"})
+                    self.audit("gate_lost_twice", "%s: gate lost twice, recorded as error" % job.get("id"))
                 else:
+                    self._kill_stale_gate(job)
+                    gate["restarts"] = gate.get("restarts", 0) + 1
                     gate["state"] = "pending"
+                    self.audit("gate_restart", "%s: gate restarted (restart %s)" % (job.get("id"), gate["restarts"]))
                     self._start_gate(job)
+                    continue
+                self._save(job)
+
+    def _kill_stale_gate(self, job):
+        """Kill the orphaned gate group of an earlier start, only while the pgid is still that gate's process."""
+        gate = job.get("gate") or {}
+        pgid = gate.get("pgid")
+        if not (isinstance(pgid, int) and pgid > 1):
+            return
+        live = proc_start(pgid)
+        if live is None or (live != "" and live != gate.get("pgid_start")):
+            if live is not None:
+                self.audit("kill_skipped", "%s: gate pgid %s is not the recorded gate" % (job.get("id"), pgid))
+            return
+        try:
+            self._kill_group(pgid)
+            self._wait_group_gone(pgid, 2.0)
+        except ProcessLookupError:
+            pass
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.audit("kill_failed", "%s: stale gate kill failed: %s" % (job.get("id"), error_line(exc)))
 
     def public(self, job):
         try:
@@ -3464,28 +3522,58 @@ class JobManager:
 
     def _gate_worker(self, job):
         gate = job["gate"]
+        timeout = self.gate_timeout
         try:
-            completed = subprocess.run(
+            proc = subprocess.Popen(
                 gate["cmd"] if gate.get("raw") else gate["argv"], cwd=job["cwd"],
-                shell=bool(gate.get("raw")), capture_output=True,
-                text=True, errors="replace", timeout=900,
+                shell=bool(gate.get("raw")), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=(os.name != "nt"),
             )
-            output = (completed.stdout or "") + (completed.stderr or "")
             with self.lock:
-                gate["exit_code"] = completed.returncode
-                gate["output_tail"] = trim(output)
-                gate["state"] = "passed" if completed.returncode == 0 else "failed"
-                self._save(job)
-        except subprocess.TimeoutExpired as exc:
-            output = (exc.stdout or "") + (exc.stderr or "")
+                gate.update({"pgid": proc.pid, "pgid_start": proc_start(proc.pid), "started_at": now()})
+                self._save_quietly(job)
+            try:
+                out, err = proc.communicate(timeout=timeout)
+                result = ("passed" if proc.returncode == 0 else "failed", proc.returncode,
+                          decode_output(out) + decode_output(err))
+            except subprocess.TimeoutExpired as exc:
+                partial = decode_output(exc.stdout) + decode_output(exc.stderr)
+                try:
+                    self._kill_group(proc.pid)
+                except (OSError, subprocess.SubprocessError) as kill_exc:
+                    self.audit("gate_kill_failed", "%s: %s" % (job.get("id"), error_line(kill_exc)))
+                    proc.kill()
+                try:
+                    out, err = proc.communicate(timeout=10)
+                    partial = decode_output(out) + decode_output(err)
+                except subprocess.TimeoutExpired:
+                    self.audit("gate_output_lost", "%s: gate output not collected after kill" % job.get("id"))
+                result = ("timed_out", 124, partial + "\nGate timed out after %s seconds" % timeout)
+            state, code, output = result
             with self.lock:
-                gate["exit_code"] = None
-                gate["output_tail"] = trim(output + "\nGate timed out after 900 seconds")
-                gate["state"] = "failed"
-                self._save(job)
+                gate.update({"state": state, "exit_code": code, "output_tail": trim(output)})
+        except Exception as exc:  # no path may leave the gate running
+            with self.lock:
+                gate.update({"state": "error", "exit_code": None,
+                             "output_tail": trim("Gate worker failed: %s" % error_line(exc))})
         finally:
-            with self.lock:
-                self.gate_threads.discard(job["id"])
+            try:
+                with self.lock:
+                    gate.pop("pgid", None)
+                    gate.pop("pgid_start", None)
+                    self._save_quietly(job)
+            finally:
+                with self.lock:
+                    self.gate_threads.discard(job["id"])
+
+    def _save_quietly(self, job):
+        try:
+            self._save(job)
+        except Exception as exc:  # the thread id must still be discarded
+            try:
+                self.audit("gate_save_failed", "%s: %s" % (job.get("id"), error_line(exc)))
+            except Exception:
+                pass
 
     def _start_gate(self, job):
         gate = job["gate"]
@@ -3494,12 +3582,19 @@ class JobManager:
                          "output_tail": "raw gate commands are disabled on this node"})
             self._save(job)
             return
-        if gate.get("state") == "running" or job["id"] in self.gate_threads:
-            return
-        gate.update({"state": "running", "exit_code": None, "output_tail": ""})
-        self.gate_threads.add(job["id"])
-        self._save(job)
-        threading.Thread(target=self._gate_worker, args=(job,), name="gate-" + job["id"], daemon=True).start()
+        with self.lock:
+            if gate.get("state") == "running" or job["id"] in self.gate_threads:
+                return
+            gate.update({"state": "running", "exit_code": None, "output_tail": ""})
+            self.gate_threads.add(job["id"])
+            try:
+                self._save(job)
+                threading.Thread(target=self._gate_worker, args=(job,), name="gate-" + job["id"], daemon=True).start()
+            except Exception as exc:
+                self.gate_threads.discard(job["id"])
+                gate.update({"state": "error", "exit_code": None,
+                             "output_tail": trim("Gate could not start: %s" % error_line(exc))})
+                self._save_quietly(job)
 
     def _handoff_source(self, body, repo):
         """(base_branch, source job) for a handoff job, or (None, None). The new worktree starts from the source's
@@ -4162,7 +4257,7 @@ class JobManager:
                 "run_started_at": now(), "group_gone": None,
             })
             if job.get("gate"):
-                job["gate"].update({"state": "pending", "exit_code": None, "output_tail": ""})
+                job["gate"].update({"state": "pending", "exit_code": None, "output_tail": "", "restarts": 0})
             self._save(job)
             try:
                 self._launch(job, text, job["allowed_tools"], True)
@@ -5530,6 +5625,21 @@ def runner_token(fleet_dir):
     return token
 
 
+GATE_RECOVERY_SECONDS = 60
+
+
+def start_gate_recovery(manager, interval=GATE_RECOVERY_SECONDS):
+    """Every `interval` seconds restart or settle a gate that lost its thread (C10c)."""
+    def loop():
+        while True:
+            time.sleep(interval)
+            try:
+                manager.recover_gates()
+            except Exception as exc:  # the next round tries again
+                manager.audit("gate_recovery_failed", error_line(exc))
+    threading.Thread(target=loop, name="gate-recovery", daemon=True).start()
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--ollama-worker":
         return ollama_worker(sys.argv[2])
@@ -5541,6 +5651,7 @@ def main():
     server = RunnerServer(address, Handler)
     server.manager = JobManager(fleet_dir, ollama_url)
     server.runner_token = runner_token(fleet_dir)
+    start_gate_recovery(server.manager)
     server.manager.metrics = MetricsCollector(server.manager.root, ollama_url).start()
     EngineCollector(server.manager).start()
     try:

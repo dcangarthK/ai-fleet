@@ -172,6 +172,7 @@ export interface Task {
   resolution?: { kind: "resolved_by" | "dismissed" | "done_elsewhere" | "handed_off" | "handing_off" | "accepted_partial"; task_id?: string; title?: string; commit?: string; by?: string; note?: string; model?: string | null; label?: string | null; at: number } | null;
   outcome?: { kind: "merged" | "done" | "abandoned"; commit?: string; at: number } | null;
   hidden?: boolean;
+  superseded_by?: string | null;
   display?: { tone: "running" | "ok" | "paused" | "attention" | "resolved" | "muted"; label: string };
   root_id?: string;
   // Account pools and limit handoff (docs/SPEC-limit-handoff.md); absent on older controllers.

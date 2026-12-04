@@ -42,7 +42,7 @@ export function inTab(task: Task, tab: string): boolean {
   return !states || states.includes(task.state);
 }
 
-export const needsYou = (t: Task) => t.state === "awaiting_approval" || t.state === "blocked" || (t.state === "capped" && !t.resolution);
+export const needsYou = (t: Task) => t.state === "awaiting_approval" || t.state === "blocked" || (t.state === "capped" && !t.resolution && !t.superseded_by);
 
 /** "12s ago", "5m ago", "3h ago", "2d ago"; `now` in seconds for tests. */
 export function ago(t: number | null | undefined, now = Date.now() / 1000): string {

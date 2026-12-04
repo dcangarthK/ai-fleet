@@ -56,7 +56,11 @@ def task_view(row, ctx: "DisplayContext | None" = None) -> dict:
     hint = lineage.MERGE_HINTS.get(t["id"])
     if hint:
         t["merge_hint"] = hint
+    ctx = ctx or DisplayContext(time.time())
     t["display"] = live_display(t, ctx=ctx)
+    # The same lookup the "Superseded by" label uses; the client reads this field, never the label text.
+    t["superseded_by"] = ctx.superseded_by(t) if t.get("state") in ("failed", "interrupted", "blocked", "capped") \
+        and not t.get("resolution") else None
     return t
 
 

@@ -493,7 +493,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
                gate: str = "", model: str = "", node: str = "", parent_id: str = "", worktree: bool = True,
                role: str = "", kind: str = "", effort: str = "", budget_override: str = "", link: str = "",
                profile: str = "", stage: str = "", independence: str = "", independence_reason: str = "",
-               brief: dict | None = None, paths: list[str] | None = None) -> str:
+               brief: dict | None = None, paths: list[str] | None = None,
+               skills: list[str] | None = None) -> str:
     """Start a task for an agent on the fleet; returns at once; wait_tasks blocks until it settles.
     agent: 'codex' or 'claude' (coding agents), 'opencode' (DeepSeek via OpenCode Zen: kind build/fix only,
     auto-edit/full; kind map: read-only survey, needs paths, docs/OPENCODE.md), or 'ollama' (one-shot answer; needs model).
@@ -506,12 +507,15 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
     mode: read-only, supervised, auto-edit (default), full (needs user approval).
     gate: test profile name, e.g. 'pytest'.
     Optional: node, effort (low|medium|high), profile (e.g. 'spare'), parent_id with link, stage, independence='waived' with independence_reason.
+    skills: ids of fleet skills to attach to this task.
     budget_override is refused."""
     body = {"agent": agent, "prompt": prompt, "mode": mode, "worktree": worktree}
     if brief is not None:
         body["brief"] = brief
     if paths:
         body["paths"] = paths
+    if skills:
+        body["skills"] = skills
     for k, v in {"title": title, "repo": repo, "gate": gate, "model": model, "node": node,
                  "parent_id": parent_id, "role": role, "kind": kind, "effort": effort,
                  "budget_override": budget_override, "link": link, "profile": profile, "stage": stage,

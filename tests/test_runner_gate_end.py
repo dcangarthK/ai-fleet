@@ -178,17 +178,32 @@ class GateEndTest(unittest.TestCase):
         job = make_job([sys.executable, "-c", "print('t')"], state="running")
         self.register(job)
         self.manager.gate_timeout = 30
-        runner.start_gate_recovery(self.manager, interval=0.05)
+        stop = threading.Event()
+        thread = runner.start_gate_recovery(self.manager, interval=0.05, stop=stop)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(stop.set)
         self.assertTrue(wait_until(lambda: job["gate"]["state"] == "passed"))
 
     def test_save_failure_in_worker_still_ends_gate(self):
         job = make_job([sys.executable, "-c", "print('s')"])
         self.manager.gate_timeout = 30
         self.register(job)
+        self.manager.gate_threads.add(job["id"])
         with mock.patch.object(self.manager, "_save", side_effect=OSError("disk full")), \
                 mock.patch.object(self.manager, "audit", side_effect=OSError("audit down")):
-            self.manager._start_gate(job)
-            self.assertTrue(wait_until(lambda: job["id"] not in self.manager.gate_threads))
+            self.manager._gate_worker(job)
+        self.assertNotIn(job["id"], self.manager.gate_threads)
+        self.assertIn(job["gate"]["state"], ("passed", "failed", "error", "timed_out"))
+
+    def test_stale_gate_with_pre_boot_start_is_not_killed(self):
+        job = make_job([sys.executable, "-c", "pass"], state="running", pgid=99999, pgid_start="x",
+                       started_at="1970-01-01T00:00:00+00:00")
+        with mock.patch.object(runner, "proc_start", return_value=""), \
+                mock.patch.object(self.manager, "_kill_group") as kill, \
+                mock.patch.object(self.manager, "audit") as audit:
+            self.manager._kill_stale_gate(job)
+        kill.assert_not_called()
+        self.assertIn("kill_skipped", [c.args[0] for c in audit.call_args_list])
 
     def test_start_failure_records_error_and_frees_thread_id(self):
         job = make_job([sys.executable, "-c", "pass"])
@@ -229,8 +244,14 @@ class GateEndTest(unittest.TestCase):
         self.assertIsNone(other.poll())
 
     def test_resume_resets_restarts(self):
-        src = (ROOT / "nodes" / "runner.py").read_text()
-        self.assertIn('"output_tail": "", "restarts": 0})', src)
+        job = make_job([sys.executable, "-c", "pass"], restarts=1)
+        job.update({"agent": "claude", "session_id": "s", "mode": "auto-edit", "runs": 1, "profile_id": None})
+        self.register(job)
+        with mock.patch.object(self.manager, "_launch"), mock.patch.object(self.manager, "_settle_group"), \
+                mock.patch.object(self.manager, "refresh"), mock.patch.object(self.manager, "_refuse_if_group_alive"), \
+                mock.patch.object(self.manager, "public", return_value={}):
+            self.manager.message(job, {"text": "go"})
+        self.assertEqual(0, job["gate"]["restarts"])
 
     def test_real_second_loss_ends_error(self):
         job = make_job([sys.executable, "-c", "pass"], state="running")

@@ -2055,8 +2055,11 @@ class JobManager:
                     self._kill_stale_gate(job)
                     gate["restarts"] = gate.get("restarts", 0) + 1
                     gate["state"] = "pending"
-                    self.audit("gate_restart", "%s: gate restarted (restart %s)" % (job.get("id"), gate["restarts"]))
                     self._start_gate(job)
+                    try:
+                        self.audit("gate_restart", "%s: gate restarted (restart %s)" % (job.get("id"), gate["restarts"]))
+                    except Exception:  # the gate is already started; a failed audit must not undo that
+                        pass
                     continue
                 self._save(job)
 
@@ -2067,13 +2070,21 @@ class JobManager:
         if not (isinstance(pgid, int) and pgid > 1):
             return
         live = proc_start(pgid)
+        if live == "":
+            # No process answers at that pid: the saved pgid may belong to a new group after a reboot. Kill only
+            # when the gate started after this boot.
+            booted, started = boot_time(), started_epoch({"started_at": gate.get("started_at")})
+            if not started or (booted and started < booted):
+                self.audit("kill_skipped", "%s: gate pgid %s may be reused after a reboot" % (job.get("id"), pgid))
+                return
         if live is None or (live != "" and live != gate.get("pgid_start")):
             if live is not None:
                 self.audit("kill_skipped", "%s: gate pgid %s is not the recorded gate" % (job.get("id"), pgid))
             return
         try:
             self._kill_group(pgid)
-            self._wait_group_gone(pgid, 2.0)
+            if not self._wait_group_gone(pgid, 2.0):
+                self.audit("group_survived", "%s: stale gate group %s is still alive" % (job.get("id"), pgid))
         except ProcessLookupError:
             pass
         except (OSError, subprocess.SubprocessError) as exc:
@@ -3541,8 +3552,8 @@ class JobManager:
                 try:
                     self._kill_group(proc.pid)
                 except (OSError, subprocess.SubprocessError) as kill_exc:
-                    self.audit("gate_kill_failed", "%s: %s" % (job.get("id"), error_line(kill_exc)))
                     proc.kill()
+                    self.audit("gate_kill_failed", "%s: %s" % (job.get("id"), error_line(kill_exc)))
                 try:
                     out, err = proc.communicate(timeout=10)
                     partial = decode_output(out) + decode_output(err)
@@ -3572,8 +3583,9 @@ class JobManager:
         except Exception as exc:  # the thread id must still be discarded
             try:
                 self.audit("gate_save_failed", "%s: %s" % (job.get("id"), error_line(exc)))
-            except Exception:
-                pass
+            except Exception as audit_exc:
+                # Must not raise: the caller is a finally-path that frees the gate thread id. Leave a trace on stderr.
+                print("gate save/audit failed for %s: %s" % (job.get("id"), error_line(audit_exc)), file=sys.stderr)
 
     def _start_gate(self, job):
         gate = job["gate"]
@@ -5628,16 +5640,22 @@ def runner_token(fleet_dir):
 GATE_RECOVERY_SECONDS = 60
 
 
-def start_gate_recovery(manager, interval=GATE_RECOVERY_SECONDS):
+def start_gate_recovery(manager, interval=GATE_RECOVERY_SECONDS, stop=None):
     """Every `interval` seconds restart or settle a gate that lost its thread (C10c)."""
     def loop():
-        while True:
-            time.sleep(interval)
+        while not (stop and stop.is_set()):
+            if stop:
+                if stop.wait(interval):
+                    return
+            else:
+                time.sleep(interval)
             try:
                 manager.recover_gates()
             except Exception as exc:  # the next round tries again
                 manager.audit("gate_recovery_failed", error_line(exc))
-    threading.Thread(target=loop, name="gate-recovery", daemon=True).start()
+    thread = threading.Thread(target=loop, name="gate-recovery", daemon=True)
+    thread.start()
+    return thread
 
 
 def main():

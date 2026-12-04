@@ -46,6 +46,22 @@ Use the `local-llm` MCP task tools instead of running other agents by hand:
 - A review or test on a model that built the work is refused unless spawned with `independence="waived"` and a
   reason; waivers show on Live and go in the merge summary.
 
+### Work items and completion (docs/SPEC-controller-intelligence.md C9, C10e; 2026-12-04)
+Orchestrator rules. Reason: batches stalled or lost state in the 2026-12-04 build night; tests/test_orchestrator_rules.py
+keeps them here.
+- Name `work_item` on every spawn. Call `record_decision` in the same turn as an owner decision.
+- After a compaction, call `get_plan(work_item)` instead of re-deriving. Use `dry_run` before a paid spawn you are unsure of.
+- Never `complete_task` a capped, failed, blocked or interrupted task without `accept_partial` and a reason.
+- When a fix has alternatives, present options with cost and reversibility. Never hand-copy fleet output into an owner checkout.
+- Read `fleet_status` before each wave: note each paid account's `used_percent` and `resets_at`. Don't start a wave that
+  cannot finish inside the window when another allowed model is free.
+- When a task fails on a limit, read `planned`. `wait`: set your own wake-up for `planned.at` plus two minutes and carry on
+  with work that needs no such account. `left`: re-send with `message_task` once the account is free.
+- After a reset, check every waiting task; "resume scheduled" is a plan, not a result.
+- Never end a turn with work owed and a known reset time: schedule the wake-up and say when you will be back.
+- A task in `working` whose agent has exited and whose gate has shown no result for longer than the gate timeout is stuck:
+  report it and verify the branch another way (one gate run on an integration branch).
+
 ## Pipeline (every feature or fix)
 1. **Spec.** Write acceptance criteria and test cases. Get the user's OK before building.
 2. **Tests first.** Write failing tests from the spec.

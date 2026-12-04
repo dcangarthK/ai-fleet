@@ -33,6 +33,8 @@ uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m un
 python3 nodes/build.py --check
 bash -n nodes/onboard.sh master/setup.sh
 python3 -m unittest tests/test_iac_guard.py
+python3 -m unittest tests/test_orchestrator_rules.py
+python3 -m unittest tests/test_runner_gate_end.py
 # Console UI (docs/SPEC-ui-revamp.md 7): typecheck and unit tests.
 ( cd master/controller/ui && { [ -d node_modules ] || npm ci --prefer-offline --no-audit --no-fund; } && npm run -s typecheck && npx vitest run --reporter=dot )
 echo "gate passed"

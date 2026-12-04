@@ -7,6 +7,7 @@ Spec: `docs/SPEC-opencode-builder.md`. Agent name `opencode`; model `deepseek-v4
 Bounded **build/fix only** (CRUD, refactors, test scaffolding, boilerplate). Reviews, tests, merges, benchmarks and
 final reviews are refused. A review of an opencode build by opencode is refused. Reviewed by Codex (owner 2026-12-02),
 or Claude when Codex is limited.
+Fleet skills (bound or `skills=[...]`) reach opencode tasks through the fleet instructions block (`nodes/runner.py:3805`).
 
 ## Map tasks (`kind="map"`, docs/SPEC-opencode-map.md)
 A read-only pre-refactor survey: DeepSeek reads the affected part of the repo and returns Markdown with `## Scope`,

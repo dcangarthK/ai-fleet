@@ -25,6 +25,8 @@ import task_run
 
 # ---------- API ----------
 
+# Mirrors the runner limit at nodes/runner.py:3403 (instructions <= 32 KB); keep the two numbers equal.
+RUNNER_INSTRUCTIONS_LIMIT = 32 * 1024
 REPLACE_REASONS = ("retry", "handoff", "reroute", "requeue")
 
 
@@ -654,6 +656,10 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             queued_reason = "no node has opencode"
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    size = len(effective.get("instructions", "").encode("utf-8"))
+    if size > RUNNER_INSTRUCTIONS_LIMIT:
+        raise HTTPException(400, f"effective instructions (fleet layers + skills) are {size} bytes; "
+                                 f"the runner limit is {RUNNER_INSTRUCTIONS_LIMIT} bytes. Select fewer or smaller skills")
     if kind == "lead" and not task_nodes.budget_support(node):
         # Part H 3.4: the 30-turn and 30-minute caps set below are passed only to a runner that enforces them.
         raise HTTPException(400, f"lead tasks need caps (30 turns, 30 minutes) and node {node['id']}'s runner can't "

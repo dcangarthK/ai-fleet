@@ -508,7 +508,7 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
                profile: str = "", stage: str = "", independence: str = "", independence_reason: str = "",
                brief: dict | None = None, paths: list[str] | None = None, work_item: str = "",
                allow_duplicate: bool = False, duplicate_reason: str = "", dry_run: bool = False,
-               supersedes: str = "") -> str:
+               supersedes: str = "", skills: list[str] | None = None) -> str:
     """Start a task for an agent on the fleet; returns at once; wait_tasks blocks until it settles.
     agent: 'codex' or 'claude' (coding agents), 'opencode' (DeepSeek via OpenCode Zen: kind build/fix only,
     auto-edit/full; kind map: read-only survey, needs paths, docs/OPENCODE.md), or 'ollama' (one-shot answer; needs model).
@@ -525,7 +525,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
     work_item: the plan item this serves (put_plan it first); its contract and decisions go into the brief, and a
     second spawn with the same work_item, repo, kind and role while the first is active is refused (409) unless
     allow_duplicate=True with duplicate_reason. dry_run=True runs only those checks and creates nothing.
-    supersedes: a failed/interrupted/blocked/capped task this one replaces (e.g. resubmitted against the right repo)."""
+    supersedes: a failed/interrupted/blocked/capped task this one replaces (e.g. resubmitted against the right repo).
+    skills: ids of fleet skills to attach to this task."""
     body = {"agent": agent, "prompt": prompt, "mode": mode, "worktree": worktree}
     for k, v in {"allow_duplicate": allow_duplicate, "dry_run": dry_run}.items():
         if v:
@@ -534,6 +535,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
         body["brief"] = brief
     if paths:
         body["paths"] = paths
+    if skills:
+        body["skills"] = skills
     for k, v in {"title": title, "repo": repo, "gate": gate, "model": model, "node": node,
                  "parent_id": parent_id, "role": role, "kind": kind, "effort": effort,
                  "budget_override": budget_override, "link": link, "profile": profile, "stage": stage,

@@ -20,8 +20,10 @@ export const STATE: Record<TaskState, { tone: Tone; label: string }> = {
 };
 
 /** The label to show for a task: the server's own for review and capped (it knows the merge and resolution facts). */
+export const usesServerLabel = (state: string): boolean => state === "review" || state === "capped";
+
 export function stateLabelOf(t: Pick<Task, "state" | "display">): string {
-  if ((t.state === "review" || t.state === "capped") && t.display?.label) return t.display.label;
+  if (usesServerLabel(t.state) && t.display?.label) return t.display.label;
   return STATE[t.state]?.label ?? t.state.replace(/_/g, " ");
 }
 

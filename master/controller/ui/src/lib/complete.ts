@@ -1,7 +1,8 @@
 // What the Complete button does in each state (docs/SPEC-controller-intelligence.md C1).
 // Pure, so the rule is testable without rendering.
+import { PARTIAL } from "./states";
+
 export const REASON_MAX = 300;
-const PARTIAL = new Set(["capped", "failed", "blocked", "interrupted"]);
 
 export interface CompleteControl { label: "Complete" | "Accept as partial"; disabled: boolean; needsReason: boolean }
 
@@ -17,4 +18,20 @@ export function acceptPartialBody(reason: string): { body: { accept_partial: tru
   if (!text) return { error: "Say why this is good enough (1 to 300 characters)." };
   if (text.length > REASON_MAX) return { error: `The reason is ${text.length} characters; the limit is ${REASON_MAX}.` };
   return { body: { accept_partial: true, reason: text } };
+}
+
+export interface PartialDeps {
+  confirm: (o: { title: string; message: string; confirmLabel: string }) => Promise<boolean>;
+  post: (path: string, body: { accept_partial: true; reason: string }) => Promise<unknown>;
+}
+
+/** Validate, ask, then post the accept-as-partial body. `{ok:false}` with no error means the person said no. */
+export async function submitPartial(id: string, reason: string, deps: PartialDeps): Promise<{ ok: true } | { ok: false; error?: string }> {
+  const r = acceptPartialBody(reason);
+  if ("error" in r) return { ok: false, error: r.error };
+  const path = `/api/tasks/${id}/complete`;
+  const yes = await deps.confirm({ title: "Accept as partial?", message: `POST ${path}  body: ${JSON.stringify(r.body)}`, confirmLabel: "Accept as partial" });
+  if (!yes) return { ok: false };
+  await deps.post(path, r.body);
+  return { ok: true };
 }

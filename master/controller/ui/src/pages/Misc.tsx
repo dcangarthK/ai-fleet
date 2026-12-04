@@ -11,47 +11,20 @@ import { SettleCheck } from "../components/motion/MiniGraph";
 import { useArrivals } from "../components/motion/Arrive";
 import { timeGroup } from "../lib/pageMotion";
 import type { FleetEvent } from "../lib/api";
-import { extraEventText } from "../lib/decisions";
+import { collapseEvents, describeEvent } from "../lib/events";
 
 function when(ts: number) {
   return new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-/** Plain-language summary of an event; falls back to the raw type. */
-function describe(type: string, data: Record<string, unknown> | null): string {
-  const d = data ?? {};
-  const title = typeof d.title === "string" ? `“${d.title}”` : "a task";
-  const node = typeof d.node === "string" ? ` on ${d.node}` : "";
-  const map: Record<string, string> = {
-    "task.queued": `Queued ${title}`,
-    "task.awaiting_approval": `${title} is waiting for approval`,
-    "task.starting": `Starting ${title}${node}`,
-    "task.working": `${title} is working${node}`,
-    "task.blocked": `${title} was blocked by a denied permission`,
-    "task.review": `${title} is ready for review`,
-    "task.failed": `${title} failed`,
-    "task.interrupted": `${title} was interrupted`,
-    "task.done": `${title} is done`,
-    "task.cancelled": `${title} was cancelled`,
-    "task.approved": `Approved ${title}`,
-    "task.unreachable": `Couldn't reach the runner for ${title}`,
-    "task.cleaned_up": `Removed the worktree of ${title}`,
-    "node.ceiling": `Set ${String(d.node ?? "a node")}'s highest mode to ${String(d.mode ?? "")}`,
-    "model.state": `${String(d.model ?? "A model")} on ${String(d.node ?? "a node")}: ${String(d.state ?? "")}`,
-    "model.install": `Install of ${String(d.model ?? "a model")} on ${String(d.node ?? "a node")} requested`,
-    "model.remove": `Removal of ${String(d.model ?? "a model")} from ${String(d.node ?? "a node")} requested`,
-  };
-  return map[type] ?? extraEventText(type, data) ?? type;
-}
-
 /** Feed rows. Mounted only once events are loaded, so "arrived later" means a real new event (source: the events feed).
  *  Time group headers are sticky. */
-function ActivityRows({ all, rows }: { all: FleetEvent[]; rows: FleetEvent[] }) {
+export function ActivityRows({ all, rows }: { all: FleetEvent[]; rows: FleetEvent[] }) {
   const isNew = useArrivals(all.map((e) => String(e.id)));
   const now = Math.floor(Date.now() / 1000);
   let group = "";
   const out: ReactElement[] = [];
-  for (const e of rows.slice(0, 500)) {
+  for (const { event: e, count } of collapseEvents(rows.slice(0, 500))) {
     const g = timeGroup(e.ts, now);
     if (g !== group) {
       group = g;
@@ -60,7 +33,7 @@ function ActivityRows({ all, rows }: { all: FleetEvent[]; rows: FleetEvent[] }) 
     out.push(
       <tr key={e.id} className={isNew(String(e.id)) ? "arrive" : undefined}>
         <td className="small quiet" style={{ whiteSpace: "nowrap" }}>{when(e.ts)}</td>
-        <td>{describe(e.type, e.data)}<div className="sub mono">{e.type}</div></td>
+        <td>{describeEvent(e.type, e.data)}{count > 1 && <span className="quiet"> ×{count}</span>}<div className="sub mono">{e.type}</div></td>
         <td className="hide-sm">{e.task_id && <Link className="mono small" to={`/tasks?tab=all&task=${e.task_id}`}>{e.task_id}</Link>}</td>
       </tr>,
     );

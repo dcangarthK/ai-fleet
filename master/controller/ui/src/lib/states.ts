@@ -10,6 +10,8 @@ export const SETTLED = set("review", "failed", "blocked", "interrupted", "done",
 export const RESUMABLE = set("review", "failed", "blocked", "interrupted", "capped");
 /** Ended without an accepted result. */
 export const FAILURE = set("failed", "interrupted", "capped");
+/** Ended without an accepted result, so closing it needs "Accept as partial" with a reason. */
+export const PARTIAL = set(...FAILURE, "blocked");
 /** Using a runner slot or waiting for one. */
 export const RUNNING = set("queued", "starting", "working");
 /** Active, or stopped waiting for a person (blocked). */

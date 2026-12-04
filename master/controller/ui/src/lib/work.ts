@@ -1,7 +1,7 @@
 // Work page logic (docs/SPEC-ui-revamp.md sections 3, 4, 6a). Pure functions, so they're testable.
 // The list comes from GET /api/work (lineage.ts WorkItem); the detail from GET /api/work/{root} (WorkDetail below).
 import type { WorkItem } from "./lineage";
-import { BAD, LIVE, RUNNING } from "./states";
+import { BAD, LIVE, RUNNING, SETTLED } from "./states";
 
 // ---------- API shapes (master/controller/ui_api.py) ----------
 
@@ -124,6 +124,8 @@ export function gateText(g: ReturnType<typeof gateRounds>): { text: string; tone
   if (g.last.gate.state === "not_run") return { text: "Gate did not run", tone: "bad" };
   if (g.last.gate.passed === true) return { text: "Gate passed", tone: "ok" };
   if (g.last.gate.passed === false) return { text: "Gate failed", tone: "bad" };
+  // No result yet: only an attempt that is still going can be running the gate.
+  if (SETTLED.has(g.last.state)) return { text: "Gate did not finish", tone: "bad" };
   return { text: "Gate running", tone: "quiet" };
 }
 
@@ -169,10 +171,12 @@ export function deriveChain(detail: Pick<WorkDetail, "attempts" | "chain">): Cha
 function gateStage(g: ReturnType<typeof gateRounds>, attempts: DetailAttempt[]): ChainStage {
   const last = g.last as DetailAttempt;
   const passed = last.gate?.passed;
-  const active = ACTIVE_STATES.has(last.state);
+  const waiting = last.state === "queued" || last.state === "awaiting_approval";
+  const unfinished = SETTLED.has(last.state);
   const notRun = last.gate?.state === "not_run";
-  const status: StageStatus = passed === true ? "done" : passed === false ? "bad" : active ? "plan" : "now";
-  const detail = notRun ? "did not run" : passed === false ? `failed, ${g.failed} of ${g.max}` : passed === true ? `passed, round ${g.rounds}` : active ? "waiting for build" : "running";
+  const status: StageStatus = passed === true ? "done" : passed === false || unfinished ? "bad" : waiting ? "plan" : "now";
+  const detail = notRun ? "did not run" : passed === false ? `failed, ${g.failed} of ${g.max}` : passed === true ? `passed, round ${g.rounds}`
+    : unfinished ? "did not finish" : waiting ? "waiting for build" : "running";
   return { name: "gate", label: "Gate", status, model: "fleet-gate", account: last.node, node: last.node, attempts: g.rounds, detail,
     taskIds: attempts.filter((a) => a.gate).map((a) => a.id), taskId: last.id, planned: false, verdict: null };
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { get, post, type Task } from "../lib/api";
 import { taskAction, useCan, useFleet, useRun, useTask, useTaskLog } from "../lib/data";
-import { ago, denialTools, duration, nodeName, taskActions } from "../lib/format";
+import { ago, denialTools, duration, nodeName, taskActions, usesServerLabel } from "../lib/format";
 import { Diff, ErrorBanner, StateLabel, StatusPill } from "./bits";
 import { useQuery } from "@tanstack/react-query";
 import { Terminal } from "./Terminal";
@@ -11,6 +11,8 @@ import type { ReviewerProposal } from "../lib/decisions";
 import { Button, Dialog, Field, IconButton, Input, useConfirm } from "./ui";
 import { isCommitHash } from "../lib/work";
 import { displayOf } from "../lib/lineage";
+import { AcceptPartial } from "./work/AcceptPartial";
+import { completeControl } from "../lib/complete";
 import { handoffSlotName, plannedText, type HandoffSlot } from "../lib/handoff";
 
 /** Task detail as a side sheet over the task list. Closes on Escape. */
@@ -51,7 +53,7 @@ export function TaskSheet({ id, onClose }: { id: string; onClose: () => void }) 
             {task && (
               <div className="row small quiet mt-1">
                 <StateLabel state={task.state} display={task.display} />
-                {task.display && <StatusPill display={task.display} />}
+                {task.display && !usesServerLabel(task.state) && <StatusPill display={task.display} />}
                 <span>{task.agent}{task.model ? ` (${task.model})` : ""} on {nodeName(nodes, task.node_id)}</span>
                 <span>{task.mode}</span>
                 <span>updated {ago(task.updated_at)}</span>
@@ -125,7 +127,7 @@ function TaskBody({ task, busy, act, diff, loadDiff }: {
         {can.approve && <button className="primary" disabled={busy} onClick={() => act("approve")}>Approve</button>}
         {can.reject && <button className="danger" disabled={busy} onClick={() => act("reject")}>Reject</button>}
         {can.cancel && <button className="danger" disabled={busy} onClick={() => act("cancel")}>Cancel task</button>}
-        {can.complete && <button disabled={busy} onClick={() => act("complete")}>Mark done</button>}
+        {can.complete && (completeControl(task.state).needsReason ? <AcceptPartial taskId={task.id} /> : <button disabled={busy} onClick={() => act("complete")}>Mark done</button>)}
         {can.resolve && (
           <button disabled={busy} onClick={() => setElsewhere(true)}>Mark done elsewhere…</button>
         )}

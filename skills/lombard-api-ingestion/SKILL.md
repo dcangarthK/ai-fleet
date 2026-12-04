@@ -25,8 +25,8 @@ The `lombard-guard` rules apply (no commit, no push, no secrets, no apply).
 - Never hand-edit `orch/dags/<source>_api_ingestion.py`. It is generated; the template says DO NOT EDIT
   (`orch/scripts/templates/api_ingestion_dag_template.py:1-5`). Regenerate instead.
 - Never hand-copy configs or contracts. Use `res/scripts/onboard_api_sources.sh <source>` (`onboard_api_sources.sh:59-69`).
-- Never pass `--no-validate` or `--no-regen-dag` (`onboard_api_sources.sh:59-69`). Skipping regeneration leaves resources unscheduled (`onboard_api_sources.sh:62-64`).
-- Never onboard a resource that still holds `TODO_set_watermark_field` or `TODO_set_initial_watermark_iso8601`
+- Never pass `--no-validate`. Pass `--no-regen-dag` only for staged onboarding when the brief says so, and regenerate after (`onboard_api_sources.sh:59-69`). Skipping regeneration leaves resources unscheduled (`:62-64`).
+- Never pass `--allow-todo`, and never onboard a resource that still holds `TODO_set_watermark_field` or `TODO_set_initial_watermark_iso8601`
   (`onboard_api_sources.sh:16-17, 48-50`).
 - Never read or commit `res/scripts/bootstrap/<source>.bootstrap.yaml`. It is local, gitignored and holds credentials
   (`evidence.md` section 4.1 step 1).

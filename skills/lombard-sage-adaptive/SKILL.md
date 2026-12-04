@@ -44,7 +44,7 @@ Two independent things. (A) CCDS: JavaScript pasted into Adaptive's integration 
 5. Opening-balance seed: aggregate `sum:txnAmount` over the previous financial year, posted only (`MergedIntacctCCDSEnriched.js:46,417-420`).
 6. Transform rulebook: `MergedIntacctTransformEnriched.js` (`CCDS_BUSINESS_RULES.md:30-41`).
 7. Emit: `gl_for_adaptive` ON, `investment_for_adaptive` ON, `journal_entry_lines` OFF, `consolidated` OFF; setting `Emit <tableId>` wins; run Import Structure after an emit change (`CCDS_BUSINESS_RULES.md:115-131`).
-8. Deploy: paste or re-upload all three files into Adaptive by hand, then Import Structure; date-only changes need no upload (`IMPLEMENTATION_PLAN.md:151`; `CCDS_BUSINESS_RULES.md:733-734`).
+8. Deploy (owner only, never an agent): the owner pastes or re-uploads all three files into Adaptive by hand, then Import Structure; date-only changes need no upload (`IMPLEMENTATION_PLAN.md:151`; `CCDS_BUSINESS_RULES.md:733-734`).
 
 ### B. Platform (Adaptive and Intacct to bronze)
 1. The generator reads `source_config.yaml` and renders `dags/<source>_api_ingestion.py` (`generate_api_source_ingestion_dags.py:98-105,139-175`).
@@ -61,7 +61,7 @@ Cited table: `references/evidence.md` section 4.
 3. Change the period: set Data Source Settings `JE Start Date` and `JE End Date` (no upload); permanent change in Config `period` (`months`, `fyEndMonth`) (`CCDS_BUSINESS_RULES.md:84-99`). Set both for historic tests.
 4. Change the state filter: Config `stateFilter` (`:54`); logic `MergedIntacctCCDSEnriched.js:856-880`.
 5. Change the Adaptive run-gate day: edit `adaptive/source_config.yaml` `nth_business_day` under the right env (prod `:26`, dev `:11`), regenerate with `scripts/generate_api_source_ingestion_dags.py --config_file ...`, run `validate_api_ingestion_configs.py`. Holidays: `run_gate_calendar.yaml`. Full CLI flags UNVERIFIED beyond `--config_file`.
-6. Add an endpoint: bootstrap entry, generate manifest, onboard into `ORCH` (`<source>/<resource>.yaml`) and `CON` (`api_data_contracts/<source>/<resource>.yaml`), PR `feature/*` to `release/*` (dev) to `main` (prod); order: API image, contracts, orchestration; unpause deliberately (`04.1:80-118`). Models: `journal_entry_lines.yaml`, `export_data.yaml`. Adaptive is verb-based: a new endpoint is a Jinja XML template in the engine repo (`06.3:137-138`).
+6. Add an endpoint: bootstrap entry, generate manifest, onboard into `ORCH` (`<source>/<resource>.yaml`) and `CON` (`api_data_contracts/<source>/<resource>.yaml`), the owner commits and raises the PR `feature/*` to `release/*` (dev) to `main` (prod); order: API image, contracts, orchestration; unpause deliberately (`04.1:80-118`). Models: `journal_entry_lines.yaml`, `export_data.yaml`. Adaptive is verb-based: a new endpoint is a Jinja XML template in the engine repo (`06.3:137-138`).
 
 ## Traps
 - Rules name Merged canonical, but READMEs and `ccds-local-test/run-export.js:119` load non-Merged names. Update all three of a set together (`CCDS_BUSINESS_RULES.md:17-19,733`).

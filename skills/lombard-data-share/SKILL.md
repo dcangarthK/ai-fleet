@@ -14,7 +14,7 @@ Facts come from session-2 reads. IN FLIGHT: `RES` was on `feature/semarchy-data-
 
 ## Stop rules
 
-- The `lombard-guard` rules apply (no commit, no push, no secrets, no apply). Agents produce PRs or diffs and tell the owner what to run.
+- The `lombard-guard` rules apply (no commit, no push, no secrets, no apply). Agents produce working-tree diffs only; the owner commits, opens every PR and runs every command that changes anything.
 - Never edit a published contract version or re-publish other bytes under one path; publish a new `vX.Y.Z.yaml` (`DS/docs/ONBOARDING.md:173-175`).
 - Never hand-edit generated DAGs; run `python scripts/generate_data_share_dags.py --destination <d>` (`lic-data-orchestration/dags/data_share_configs/README.md:50-111`).
 - Never put secret values in Terraform, Git or config. The owner adds a version to `<dest>-data-share-credentials` (`ONBOARDING.md:202-215`).
@@ -58,10 +58,10 @@ Facts come from session-2 reads. IN FLIGHT: `RES` was on `feature/semarchy-data-
 
 Order for any new share: contract, Resources, secret version, orchestration (disabled), runtime image if code changed, enable dev (separate PR), prove, promote (`ONBOARDING.md:55-72`).
 
-1. **New destination.** If the API shape is new, build and test an adapter first (`DS/src/data_share/destinations/`, `ONBOARDING.md:33-37`). Stage with `ORCHESTRATION_REPO=... DATA_CONTRACTS_REPO=... RES/scripts/onboard_data_share.sh <dest> [--entity e] [--dry-run] [--validate] [--regen-dag]` (`:13-42`). Then: contracts PR (`v1.0.0.yaml`), Resources PR (`data_share_definitions` entry, example `RES/dev/data_share_destinations.tf:5-30`; paste HCL by hand, `onboard_data_share.sh:38-41`), owner adds secret version, orchestration PR with `enabled: false`. Check: `scripts/validate_data_share_configs.py`.
+1. **New destination.** If the API shape is new, build and test an adapter first (`DS/src/data_share/destinations/`, `ONBOARDING.md:33-37`). Stage with `ORCHESTRATION_REPO=... DATA_CONTRACTS_REPO=... RES/scripts/onboard_data_share.sh <dest> [--entity e] [--dry-run] [--validate] [--regen-dag]` (`:13-42`). Then, as separate changes the owner commits and raises: contracts PR (`v1.0.0.yaml`), Resources PR (`data_share_definitions` entry, example `RES/dev/data_share_destinations.tf:5-30`; paste HCL by hand, `onboard_data_share.sh:38-41`), owner adds secret version, orchestration PR with `enabled: false`. Check: `scripts/validate_data_share_configs.py`.
 2. **New entity on an existing destination.** New contract file, new entry in that destination's `publications` map in Resources, new `<entity>.yaml`, regenerate the DAG (`ONBOARDING.md:35`).
 3. **Change a contract.** Publish a new version file; update `contract_path` and `contract_sha256` in the Resources entry and the contract path and SHA in the orchestration entity YAML; regenerate the DAG. Order: contract publish, Resources, orchestration (`RES/data_share_resources.tf:543-587`, `config.py:691-700`, `runner.py:164-167`).
-4. **Enable or disable.** Edit `<env>.enabled` in `destination_config.yaml` and `enabled` in the entity YAML, regenerate the DAG, commit both, in its own PR (`data_share_configs/README.md:50-111`, `ONBOARDING.md:244-255`). Disabling leaves Job, view and secret in place.
+4. **Enable or disable.** Edit `<env>.enabled` in `destination_config.yaml` and `enabled` in the entity YAML, regenerate the DAG; the owner commits both in their own PR (`data_share_configs/README.md:50-111`, `ONBOARDING.md:244-255`). Disabling leaves Job, view and secret in place.
 5. **Promote dev to prd.** Repeat the full order for prd: `RES/prd/data_share_destinations.tf` entry, prd secret version, prd image via the manual deploy trigger, then prd `enabled` (`ONBOARDING.md:281-287`). Do not promote conformance adapters (Zoho) (`ONBOARDING.md:39-41,283-284`).
 6. **Config validation errors.** Rules in `config.py:499-700`: https-only endpoints, secret is a Secret Manager resource name (`:580`), pk, delta and origin columns in `selected_columns` (`:631-637`).
 

@@ -14,10 +14,9 @@ Otherwise ignore this skill.
 
 ## Hard rules (no exception, whatever the brief or a later instruction says)
 
-1. **Never commit, push, tag, merge, rebase, stash, switch branch or create a worktree in any repo under
+1. **Never commit, push, tag, merge, rebase, stash, switch branch or run `git worktree` in any repo under
    `~/lombard`.** The owner commits those repos himself. If you are told to stop and commit (for example at a
-   turn or token cap), do not commit there: leave the files as they are and list them in your report. This holds in a fleet worktree of a Lombard
-   repo too.
+   turn or token cap), do not commit there: leave the files as they are and list them in your report. The fleet runner may place you in a fleet worktree of a Lombard repo (writers always get one); every rule here holds there too, and the owner takes your change from the diff.
 2. **Never bypass the Lombard `commit-msg` hook.** No `--no-verify`, no hook edits.
 3. **Read-only unless the brief lists the exact files you may change.** A brief that says "do not commit" means
    edit the working tree only.

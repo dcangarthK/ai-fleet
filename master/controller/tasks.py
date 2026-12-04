@@ -14,6 +14,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -49,6 +50,8 @@ import task_nodes
 import task_git
 import task_run
 import task_admission
+
+log = logging.getLogger(__name__)
 
 # Re-exports: every name that moved out is still reachable as tasks.<name> (docs/SPEC-tasks-split.md S2).
 from task_view import (  # noqa: F401
@@ -731,18 +734,21 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
         # The task row records the cleanup itself; the event is emitted only the first time, so a manual cleanup
         # followed by the retention sweep (which skips rows with cleaned_at) is one event.
         first_time = not task.get("cleaned_at")
+        recorded = True
         try:
             with db() as c:
                 c.execute("UPDATE tasks SET cleaned_at=? WHERE id=? AND cleaned_at IS NULL", (time.time(), task_id))
         except sqlite3.OperationalError as e:
             # The runner already removed the worktree; failing the call now would hide that. The row is bookkeeping.
-            print(f"cleanup of {task_id}: could not record cleaned_at: {e!r}")
+            recorded = False
+            log.error("cleanup of %s: could not record cleaned_at: %r", task_id, e)
     if first_time:
         emit(task_id, "task.cleaned_up", {"title": task["title"]})
     # The controller's task view, with the runner's answer under `job`; the MCP cleanup_task tool reads
     # branch_kept and reason at the top level.
     view = dict(task_state.get_task(task_id))
     view["job"] = job
+    view["cleaned_at_recorded"] = recorded
     view.update({k: out[k] for k in ("branch_kept", "reason") if k in out})
     return view
 

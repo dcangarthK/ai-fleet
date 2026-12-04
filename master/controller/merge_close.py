@@ -148,7 +148,7 @@ def merged_proof(task: dict, histories: dict | None = None) -> str | None:
     return _proof(task, task["id"], histories)
 
 
-def _hint(task: dict, cache: dict | None) -> str | None:
+def _hint(task: dict, cache: dict | None, proofs: dict | None = None) -> str | None:
     """D4c: "merged" (a gate_failed task whose work is on main), "merged_unproven" or "no_branch" (a review task
     that can never auto-close), else None. Blocking git."""
     task_id = task["id"]
@@ -161,7 +161,8 @@ def _hint(task: dict, cache: dict | None) -> str | None:
     target = _checkable(task, task_id)
     if not target:
         return None
-    if _proof(task, task_id, cache):
+    proved = proofs[task_id] if proofs is not None and task_id in proofs else _proof(task, task_id, cache)
+    if proved:
         return "merged"
     if not review:
         return None
@@ -198,8 +199,9 @@ def record_merged_outcome(task: dict, sha: str) -> bool:
 
 # ---------- close ----------
 
-async def close_if_merged(task_id: str, histories: dict | None = None) -> bool:
-    """Close one review task if its work is proven on main. True when closed."""
+async def close_if_merged(task_id: str, histories: dict | None = None, proofs: dict | None = None) -> bool:
+    """Close one review task if its work is proven on main. True when closed. `proofs`, when given, receives the
+    proof found (None for no proof) so the sweep's hint pass does not run it again."""
     task = tasks.get_task(task_id)
     if not _eligible(task, task_id):
         return False
@@ -208,6 +210,8 @@ async def close_if_merged(task_id: str, histories: dict | None = None) -> bool:
         return False  # nothing to check: no repo, no close, no event
     branch = task.get("branch") or "fleet/" + task_id
     sha = await asyncio.to_thread(_proof, task, task_id, histories)
+    if proofs is not None:
+        proofs[task_id] = sha
     if not sha:
         return False
     async with tasks._locks[task_id]:
@@ -232,13 +236,16 @@ async def sweep() -> list[str]:
     with db() as c:
         ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE state='review' ORDER BY updated_at, rowid")]
         hint_ids = [r[0] for r in c.execute(
-            "SELECT id FROM tasks WHERE state='review' OR (state='failed' AND failure_reason='gate_failed' "
-            "AND (resolution IS NULL OR resolution='')) ORDER BY updated_at DESC, rowid DESC LIMIT ?", (HINT_LIMIT,))]
+            "SELECT id FROM tasks WHERE (state='review' OR (state='failed' AND failure_reason='gate_failed' "
+            "AND (resolution IS NULL OR resolution=''))) AND review_of IS NULL "
+            "AND (kind IS NULL OR kind NOT IN (" + ",".join("?" * len(READ_ONLY_KINDS)) + ")) "
+            "ORDER BY updated_at DESC, rowid DESC LIMIT ?", (*sorted(READ_ONLY_KINDS), HINT_LIMIT))]
     histories: dict = {}
+    proofs: dict = {}
     closed = []
     for task_id in ids:
         try:
-            if await close_if_merged(task_id, histories):
+            if await close_if_merged(task_id, histories, proofs):
                 closed.append(task_id)
         except Exception as exc:  # one task must not stop the others
             _failed(task_id, None, "check", exc)
@@ -247,7 +254,7 @@ async def sweep() -> list[str]:
         if task_id in closed:
             continue
         try:
-            hint = await asyncio.to_thread(_hint, tasks.get_task(task_id), histories)
+            hint = await asyncio.to_thread(_hint, tasks.get_task(task_id), histories, proofs)
         except Exception as exc:
             _failed(task_id, None, "hint", exc)
             continue

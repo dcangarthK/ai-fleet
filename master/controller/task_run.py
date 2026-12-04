@@ -40,18 +40,23 @@ _busy: dict[str, dict] = {}
 
 
 def _refuse_start(task: dict, error: str) -> None:
-    """Fail a task whose start was refused, and record why. transition() derives failure_reason from the text, so
-    the reason is written after it."""
-    if task_state.transition(task, {"starting"}, "failed", error=error):
-        task_state.update(task["id"], failure_reason="start_refused")
+    """Fail a task whose start was refused; state and reason are written in one transition."""
+    task_state.transition(task, {"starting"}, "failed", error=error, failure_reason="start_refused")
 
 
 async def _retry_queued(task_id: str) -> None:
     try:
         async with task_state._locks[task_id]:
             task = task_state.get_task(task_id)
-            if task["state"] == "queued":
-                await try_start(task)
+            if task["state"] != "queued":
+                _busy.pop(task_id, None)
+                return
+            await try_start(task)
+            held = _busy.get(task_id)
+            if held and task_state.get_task(task_id)["state"] == "queued":
+                remaining = held["retry_at"] - capacity_usage.now()
+                if remaining > 0:  # woke early: without this the task would wait for ever
+                    _schedule_retry(task_id, remaining)
     except Exception as exc:  # a wake-up must never raise into the loop; recover() and the next event retry
         print(f"busy retry of {task_id} failed: {exc!r}")
 
@@ -169,12 +174,17 @@ async def try_start(task: dict) -> bool:
             fields["budget_wait"] = wait
         if fields:
             task_state.update(task["id"], **fields)
+        _busy.pop(task["id"], None)  # held for another reason: an older 429 no longer counts
         return False
-    if held_until and (task.get("runs") or 0) >= 1:  # a re-queued limit failure continues its own session
+    if held_until and (task.get("runs") or 0) >= 1:
+        _busy.pop(task["id"], None)  # a re-queued limit failure continues its own session
         import capacity
         return await capacity.restart_requeued(task)
     # The lease: claimed only on the node this check was for; a re-placement in between wins (12.5).
-    if not task_state.transition(task, {"queued"}, "starting", where_node=task["node_id"], error=None, budget_wait=None):
+    # While a busy entry exists the 15 s retries are quiet: only the first attempt emits task.starting.
+    if not task_state.transition(task, {"queued"}, "starting", where_node=task["node_id"], quiet=task["id"] in _busy,
+                                 error=None, budget_wait=None):
+        _busy.pop(task["id"], None)
         return False
     await start(task_state.get_task(task["id"]))
     return True

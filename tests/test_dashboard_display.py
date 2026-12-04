@@ -83,7 +83,7 @@ class CappedAndReviewLabels(unittest.TestCase):
         self.assertEqual(shown, "Could not start: " + "x" * 80)
 
     def test_start_refused_without_text_still_reads_could_not_start(self):
-        self.assertEqual(ds(failure_reason="start_refused", error=None)["label"].startswith("Could not start"), True)
+        self.assertEqual(ds(failure_reason="start_refused", error=None)["label"], "Could not start")
 
     def test_read_only_review_reads_review_finished(self):
         for kind in ("review", "re_review", "final_review", "security_review", "check"):
@@ -122,9 +122,6 @@ class CappedAndReviewLabels(unittest.TestCase):
     def test_resolved_gate_failed_ignores_the_merged_hint(self):
         self.assertEqual(ds(failure_reason="gate_failed", merge_hint="merged", resolution={"kind": "dismissed"})["label"],
                          "Dismissed")
-
-    def test_merge_hints_starts_as_a_dict_on_the_module(self):
-        self.assertIsInstance(lineage.MERGE_HINTS, dict)
 
     def test_resolution_targets_treat_capped_like_failed(self):
         items = {"t-a": {"id": "t-a", "state": "capped", "link": "build", "parent_id": None, "resolution": None},
@@ -276,6 +273,7 @@ class FixtureWorkItems(DisplayBase):
         t = self.put(state="capped", failure_reason=None, exit_code=0)
         r = self.c.post(f"/api/tasks/{t}/resolve", json={"kind": "dismissed"}, headers=W)
         self.assertEqual(r.status_code, 200)
+        self.assertEqual(task_state.get_task(t)["resolution"]["kind"], "dismissed")
 
     def test_outcome_merged_on_a_capped_root_moves_it_to_done(self):
         t = self.put(state="capped", failure_reason=None, exit_code=0)

@@ -22,6 +22,7 @@ import task_state  # noqa: E402
 from store import db, init_db  # noqa: E402
 
 init_db()
+REAL_SCHEDULE_RETRY = task_run._schedule_retry  # Base.setUp replaces it; one test needs the real one
 START = 1_000_000.0
 TASK_ID = "t-start01"
 
@@ -34,6 +35,12 @@ def insert_queued(task_id=TASK_ID):
                   "created_at, updated_at, runs, policy, instructions) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (task_id, "start test", "ollama", "m", "p", "auto-edit", None, 0, "n1", "queued",
                    START, START, 0, json.dumps({}), ""))
+
+
+def event_data_of(task_id, kind):
+    with db() as c:
+        rows = c.execute("SELECT data FROM events WHERE task_id=? AND type=?", (task_id, kind)).fetchall()
+    return [json.loads(r["data"]) for r in rows]
 
 
 def events_of(task_id, kind=None):
@@ -140,7 +147,7 @@ class BusyRunner(Base):
             self.now += 24  # 25 attempts spread over ten minutes
             row = self.row()
             self.assertEqual((row["state"], row["not_before"], row["budget_wait"]), ("queued", None, None))
-        self.assertGreaterEqual(len(self.calls), 25)
+        self.assertEqual(len(self.calls), 25)
 
     def test_always_busy_never_goes_through_restart_requeued(self):  # AC 9
         self.answers = [busy()]
@@ -213,6 +220,70 @@ class RefusedStart(Base):
         row = self.row()
         self.assertEqual(row["state"], "starting")
         self.assertEqual(self.wakeups, [])
+
+
+class StaleBusyEntry(Base):
+    def test_busy_entry_dropped_when_task_held_for_another_reason(self):  # M1
+        self.answers = [busy()]
+        self.attempt()
+        self.now += task_run.BUSY_RETRY_S
+        with mock.patch.object(budget, "start_wait", lambda task, now=None: ("budget", "waiting for budget")):
+            self.attempt()
+        self.assertNotIn(TASK_ID, task_run._busy)
+
+    def test_one_busy_answer_after_long_hold_is_not_failed(self):  # M1
+        self.answers = [busy()]
+        self.attempt()
+        self.now += task_run.BUSY_RETRY_S
+        with mock.patch.object(budget, "start_wait", lambda task, now=None: ("budget", "waiting for budget")):
+            self.attempt()
+        self.now += task_run.BUSY_GIVE_UP_S + 1
+        self.attempt()
+        self.assertEqual(self.row()["state"], "queued")
+
+    def test_retry_of_task_no_longer_queued_drops_busy_entry(self):  # M1
+        self.answers = [busy()]
+        self.attempt()
+        task_state.update(TASK_ID, state="cancelled")
+        asyncio.run(task_run._retry_queued(TASK_ID))
+        self.assertNotIn(TASK_ID, task_run._busy)
+
+
+class RealWakeup(Base):
+    def test_early_wakeup_reschedules_for_remaining_time(self):  # M2
+        timers = []
+
+        async def go():
+            loop = asyncio.get_running_loop()
+            with mock.patch.object(loop, "call_later", lambda delay, fn: timers.append((delay, fn))), \
+                    mock.patch.object(task_run, "_schedule_retry", REAL_SCHEDULE_RETRY):
+                self.answers = [busy()]
+                async with task_state._locks[TASK_ID]:
+                    await task_run.try_start(task_state.get_task(TASK_ID))
+                self.now += 5  # the wake-up fires early
+                timers[0][1]()
+                for _ in range(5):
+                    await asyncio.sleep(0)
+        asyncio.run(go())
+        self.assertEqual([round(d) for d, _ in timers], [task_run.BUSY_RETRY_S, task_run.BUSY_RETRY_S - 5])
+
+
+class QuietStarting(Base):
+    def test_25_busy_attempts_emit_one_starting_event(self):  # M4
+        self.answers = [busy()]
+        for _ in range(25):
+            self.attempt()
+            self.now += task_run.BUSY_RETRY_S
+        self.assertEqual(len(events_of(TASK_ID, "task.starting")), 1)
+
+
+class RefusalRecord(Base):
+    def test_refusal_event_and_row_carry_start_refused_without_resets_at(self):  # M3
+        self.answers = [task_nodes.RunnerError(403, "usage limit reached, resets at 5pm")]
+        self.attempt()
+        row = self.row()
+        self.assertEqual((row["failure_reason"], row["resets_at"]), ("start_refused", None))
+        self.assertEqual(event_data_of(TASK_ID, "task.failed")[0]["failure_reason"], "start_refused")
 
 
 if __name__ == "__main__":

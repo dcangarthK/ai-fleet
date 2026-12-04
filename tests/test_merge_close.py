@@ -268,7 +268,8 @@ class MergedProof(GitBase):
     def test_read_only_kind_review_of_and_protected_branch_never_proven(self):
         merge_branch(self.repo, "t-ab12cd34")
         for extra in ({"kind": "review"}, {"kind": "final_review"}, {"review_of": "t-1"}, {"branch": "main"}):
-            self.assertIsNone(merge_close.merged_proof(self.task(**extra)), extra)
+            with self.subTest(extra=extra):
+                self.assertIsNone(merge_close.merged_proof(self.task(**extra)))
 
     def test_pipeline_owned_never_proven(self):
         merge_branch(self.repo, "t-ab12cd34")
@@ -370,8 +371,20 @@ class SweepClosesAndHints(GitBase):
             self.sweep()
         self.assertEqual(read.call_count, 1)
 
-    def test_hint_limit_is_300(self):
-        self.assertEqual(merge_close.HINT_LIMIT, 300)
+    def test_read_only_reviews_do_not_use_up_the_hint_limit(self):  # M5
+        for n in range(3):
+            add_task("t-gone%04d" % n, str(self.repo), updated_at=float(n))
+        for n in range(5):
+            add_task("t-rev%05d" % n, str(self.repo), kind="review", updated_at=float(10 + n))
+        with mock.patch.object(merge_close, "HINT_LIMIT", 3):
+            self.sweep()
+        self.assertEqual(sorted(lineage.MERGE_HINTS), ["t-gone%04d" % n for n in range(3)])
+
+    def test_task_checked_by_the_close_loop_is_proved_once_per_sweep(self):  # M5
+        add_task("t-gone0001", str(self.repo))
+        with mock.patch.object(merge_close, "_proof", wraps=merge_close._proof) as proof:
+            self.sweep()
+        self.assertEqual(proof.call_count, 1)
 
     def test_only_the_newest_tasks_up_to_the_limit_get_hints(self):
         for n in range(8):

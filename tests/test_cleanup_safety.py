@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -215,6 +216,21 @@ class ControllerCleanup(unittest.TestCase):
         self.assertIsNotNone(stored_cleaned_at())
         asyncio.run(tasks.cleanup("t-clean"))
         self.assertEqual(events.count("task.cleaned_up"), 1)
+
+    def test_cleanup_reports_cleaned_at_recorded_true_when_the_row_is_written(self):
+        git(self.repo, "branch", "fleet/t-2")
+        with mock.patch.object(tasks, "db", mock.MagicMock()):
+            out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertIs(out["cleaned_at_recorded"], True)
+
+    def test_cleanup_logs_and_reports_when_cleaned_at_cannot_be_recorded(self):
+        import sqlite3
+        git(self.repo, "branch", "fleet/t-2")
+        with mock.patch.object(tasks, "db", side_effect=sqlite3.OperationalError("database is locked")), \
+                self.assertLogs(tasks.log, level="ERROR") as logged:
+            out = asyncio.run(tasks.cleanup("t-2"))
+        self.assertIs(out["cleaned_at_recorded"], False)
+        self.assertIn("t-2", logged.output[0])
 
     def test_force_keeps_old_behaviour(self):
         git(self.repo, "branch", "fleet/t-2")

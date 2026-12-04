@@ -96,6 +96,7 @@ class CompleteTests(Base):
                 self.assertEqual(len(events), 1)
                 self.assertEqual(events[0]["data"]["from_state"], state)
                 self.assertEqual(events[0]["data"]["reason"], "good enough")
+                self.assertEqual(events[0]["data"]["actor"], "local")
                 resolution = self.row(t)["resolution"]
                 self.assertEqual((resolution["kind"], resolution["from_state"], resolution["reason"]),
                                  ("accepted_partial", state, "good enough"))
@@ -124,6 +125,7 @@ class CompleteTests(Base):
     def test_accept_partial_with_over_long_reason_is_400(self):
         t = self.put(state="capped")
         self.assertEqual(self.complete(t, {"accept_partial": True, "reason": "x" * 301}).status_code, 400)
+        self.assertEqual(self.row(t)["state"], "capped")
 
     def test_accept_partial_with_a_300_character_reason_is_accepted(self):
         t = self.put(state="capped")
@@ -139,10 +141,6 @@ class CompleteTests(Base):
                 t = self.put(state=state, failure_reason=None, exit_code=None)
                 self.assertEqual(self.complete(t, {"accept_partial": True, "reason": "ok"}).status_code, 409)
                 self.assertEqual(self.row(t)["state"], state)
-
-    def test_working_task_cannot_be_completed(self):
-        t = self.put(state="working", failure_reason=None, exit_code=None)
-        self.assertEqual(self.complete(t).status_code, 409)
 
 
 class MessageTests(Base):

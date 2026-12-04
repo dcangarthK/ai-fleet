@@ -8,9 +8,9 @@
 - 3. How it works end to end
 - 3.1 Source config -> DAG (JDBC). Never hand-written.
 - 3.2 Source config -> DAG (API)
-- 3.3 Generated DAGs
-- 3.4 What the DAG does not do
-- 3.5 Data contracts
+- 3.3 Generated-DAG rule: evidence
+- 3.4 Bronze table metadata
+- 3.5 Contracts repo (CON): three variants, three layouts
 - 3.6 dbt (DBT/ = STALE CHECKOUT, main `d17e45f`, 2025-10-16; everything below may have moved on)
 - 4. How to make the common changes
 - 5. Config keys and contracts

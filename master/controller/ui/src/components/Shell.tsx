@@ -27,7 +27,8 @@ export function Shell() {
   const mainColRef = useRef<HTMLDivElement>(null);
 
   const counts = useCounts();
-  const waiting = counts.data?.needs_you ?? (tasks.data ?? []).filter(needsYou).length;
+  // After a failed refetch the old number may be stale: show no badge rather than a wrong one.
+  const waiting = counts.isError ? 0 : counts.data?.needs_you ?? (tasks.data ?? []).filter(needsYou).length;
   const crumbs = breadcrumbs(loc.pathname);
   // Motion sources: tasks.dataUpdatedAt moves on every controller-driven refetch (SSE event or the 30s poll);
   // `waiting` is the real count. Both are baselined on first render, so nothing animates on load.

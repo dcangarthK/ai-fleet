@@ -99,6 +99,13 @@ class WorkItemFilter(Wiring):
         self.assertTrue({mine, bare} <= ids)
 
 
+    def test_empty_work_item_filter_is_unfiltered_and_unknown_returns_nothing(self):
+        mine = self.put(work_item="wi-x")
+        ids = {t["id"] for t in self.c.get("/api/tasks?work_item=").json()}
+        self.assertIn(mine, ids)
+        self.assertEqual(self.c.get("/api/tasks?work_item=wi-nope").json(), [])
+
+
 class IacWarnings(Wiring):
     def test_diff_with_type_swap_carries_warning_and_template(self):
         tid = self.put()
@@ -173,6 +180,43 @@ class CleanupCompletesMerged(Wiring):
         finally:
             merge_close.merged_proof = real
         self.assertEqual(order[:2], ["proof", "cleanup"])
+
+    def test_runner_autosave_commit_keeps_branch_and_task_in_review(self):
+        tid = self.merged_build()
+        inner = task_nodes.runner_call
+
+        async def autosave(node, method, path, *a, **k):
+            if path.endswith("/cleanup"):  # the runner commits leftover files onto the branch
+                git(self.repo, "checkout", "-q", f"fleet/{tid}")
+                git(self.repo, "commit", "--allow-empty", "-q", "-m", "autosave")
+                git(self.repo, "checkout", "-q", "main")
+            return await inner(node, method, path, *a, **k)
+        task_nodes.runner_call = autosave
+        r = self.cleanup(tid).json()
+        self.assertEqual((r["state"], r["branch_kept"]), ("review", True))
+        self.assertIsNone(self.outcome(tid))
+
+    def test_force_cleanup_does_not_complete_the_task(self):
+        tid = self.merged_build()
+        r = self.c.post(f"/api/tasks/{tid}/cleanup?force=true", headers=W)
+        self.assertEqual((r.status_code, r.json()["state"]), (200, "review"))
+
+    def test_proof_failure_does_not_fail_cleanup(self):
+        tid = self.merged_build()
+        real = merge_close.merged_proof
+        merge_close.merged_proof = lambda *a, **k: 1 / 0
+        try:
+            r = self.cleanup(tid)
+        finally:
+            merge_close.merged_proof = real
+        self.assertEqual((r.status_code, r.json()["state"]), (200, "review"))
+        self.assertIn(f"/jobs/{tid}/cleanup", self.runner_paths)
+
+    def test_merged_task_whose_branch_is_already_gone_is_completed(self):
+        tid = self.merged_build()
+        git(self.repo, "branch", "-D", f"fleet/{tid}")
+        r = self.cleanup(tid).json()
+        self.assertEqual((r["state"], r["branch_kept"]), ("done", False))
 
 
 if __name__ == "__main__":

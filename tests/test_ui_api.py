@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 import auth
 import controller
 import lineage
+import tasks
 import ui_api
 from store import db
 
@@ -343,6 +344,29 @@ class CountsTests(LiveBase):
         with mock.patch.dict(lineage.MERGE_HINTS, {"t-rev00003": "merged_unproven"}):
             review = self.c.get("/api/counts").json()["review"]
         self.assertEqual(review, {"finished": 1, "ready": 1, "merged_check": 1})
+
+    def test_counts_visible_leaves_out_hidden_tasks(self):
+        put_task("t-hid00001", state="done", hidden=1)
+        put_task("t-hid00002", state="review", kind="build", hidden=1)
+        body = self.c.get("/api/counts").json()
+        self.assertEqual((body["total"], body["visible"]["total"]), (402, 400))
+        self.assertEqual((body["by_state"]["done"], body["visible"]["by_state"]["done"]), (398, 397))
+        self.assertEqual((body["review"]["ready"], body["visible"]["review"]["ready"]), (1, 0))
+
+    def test_a_malformed_row_does_not_fail_counts(self):
+        put_task("t-rev00009", state="review", kind="build")
+        put_task("t-need0009", state="capped")
+        real = tasks.task_view
+
+        def flaky(row, ctx):
+            if row["id"] in ("t-rev00009", "t-need0009"):
+                raise ValueError("bad row")
+            return real(row, ctx)
+        with mock.patch.object(tasks, "task_view", flaky):
+            r = self.c.get("/api/counts")
+            n = self.c.get("/api/needs-you")
+        self.assertEqual((r.status_code, n.status_code), (200, 200))
+        self.assertEqual((r.json()["total"], r.json()["needs_you"]), (402, 3))
 
     def test_counts_routes_are_view_scope(self):
         self.assertEqual(auth.required_scope(_Req("GET", "/api/counts")), "view")

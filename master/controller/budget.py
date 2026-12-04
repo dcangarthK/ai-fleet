@@ -1375,8 +1375,10 @@ RULE0_KINDS = {"build", "fix", "test"}
 # Model guard (docs/SPEC-token-gaps-2026-11-17.md G1), hard-coded like rule 0: the Budget page cannot switch it off.
 # Only the owner's per-task budget_override passes it. It now guards Fable only; Opus is governed by its rules entry (owner 2026-12-04). The effort below is only the
 # default for an Opus task that names none, not a refusal.
-OPUS_DEFAULT_EFFORT = {"final_review": "medium", "security_review": "medium", "review": "low", "re_review": "low",
-                       "lead": "low", "build": "medium", "fix": "medium", "test": "medium"}
+# Owner 2026-12-04: Opus builds at low, reviews at medium; every other kind falls back to low.
+# Re-reviews stay at low: they see only the delta (CLAUDE.md, Paid-model budget rule 5).
+OPUS_DEFAULT_EFFORT = {"final_review": "medium", "security_review": "medium", "review": "medium",
+                       "re_review": "low", "lead": "low", "build": "low", "fix": "low", "test": "low"}
 FABLE_RULE = "fable runs only on accounts listed in its rule's accounts (none listed): refused (owner override only)"
 
 

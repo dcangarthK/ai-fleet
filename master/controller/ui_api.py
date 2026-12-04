@@ -64,8 +64,8 @@ def _gate_summary(gate_result) -> dict | None:
         return None
     tail = gate_result.get("output") or gate_result.get("tail") or gate_result.get("output_tail") or ""
     tail = redact(str(tail), strict=True)[-500:]
-    if state == "not_run":  # a named gate that reported nothing
-        return {"passed": False, "state": "not_run", "tail": tail}
+    if state in ("not_run", "timed_out", "error"):  # a gate that reported nothing, ran out of time, or errored (spec C10d)
+        return {"passed": False, "state": state, "tail": tail}
     passed = gate_result.get("passed", gate_result.get("ok"))
     if passed is None and state in ("passed", "failed"):  # the runner's own shape
         passed = state == "passed"
@@ -123,7 +123,7 @@ def _needs_you_views() -> list[dict]:
         except Exception as exc:
             log.warning("counts: skipping malformed task %s: %r", r["id"], exc)
             continue
-        if _needs_you(t["state"], t.get("resolution")):
+        if _needs_you(t["state"], t.get("resolution")) and not (t["state"] == "capped" and ctx.superseded_by(t)):
             out.append(t)
     return out
 

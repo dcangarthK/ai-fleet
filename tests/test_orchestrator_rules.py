@@ -14,17 +14,17 @@ FILES = {
     "fleet-batch skill": ROOT / ".claude" / "skills" / "fleet-batch" / "SKILL.md",
 }
 
-# rule name -> short stable key phrase (matched case-insensitively, whitespace collapsed)
+# rule name -> key phrase or list of phrases, all required (matched case-insensitively, whitespace collapsed)
 RULES = {
     "c9_work_item_on_spawn": "name `work_item` on every spawn",
     "c9_record_decision": "`record_decision` in the same turn",
-    "c9_get_plan_after_compaction": "`get_plan(work_item)` after a compaction",
+    "c9_get_plan_after_compaction": "after a compaction, call `get_plan(work_item)`",
     "c9_dry_run": "`dry_run` before a paid spawn",
     "c9_accept_partial": "without `accept_partial` and a reason",
     "c9_options_with_cost": "options with cost and reversibility",
     "c9_no_hand_copy": "never hand-copy fleet output",
-    "c10e_read_fleet_status": "read `fleet_status` before each wave",
-    "c10e_planned_on_limit": "read `planned`",
+    "c10e_read_fleet_status": ["read `fleet_status` before each wave", "`used_percent`", "`resets_at`"],
+    "c10e_planned_on_limit": ["read `planned`", "`wait`: set your own wake-up for `planned.at`", "`left`: re-send with `message_task`"],
     "c10e_check_after_reset": "\"resume scheduled\" is a plan, not a result",
     "c10e_never_end_turn_owed": "never end a turn with work owed",
     "c10e_stuck_gate": "gate has shown no result for longer than the gate timeout",
@@ -37,9 +37,11 @@ def _norm(text):
 
 def _make(fname, path, rule, phrase):
     def test(self):
-        if not path.exists():
+        if not path.exists() and fname != "CLAUDE.md":
             self.skipTest(f"{fname} not present in this checkout")
-        self.assertIn(_norm(phrase), _norm(path.read_text()), f"{fname} lost rule {rule}")
+        text = _norm(path.read_text())  # a missing CLAUDE.md raises and fails
+        for ph in ([phrase] if isinstance(phrase, str) else phrase):
+            self.assertIn(_norm(ph), text, f"{fname} lost rule {rule}: {ph}")
     return test
 
 

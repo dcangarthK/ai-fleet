@@ -3,6 +3,7 @@ inheritance), 10, 12 to 16, 20 (spawn_task); docs/SPEC-dashboard-fixes.md D3c, D
 Run this file in its own process (scripts/gate.sh convention):
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_spawn_preflight.py
 """
+import asyncio
 import json
 import os
 import sqlite3
@@ -208,6 +209,18 @@ class DuplicateCheck(Base):
         self.assertEqual((r.status_code, r.json()["detail"]),
                          (409, f"duplicate of {first['id']} ({first['state']}): wait for it or message it; "
                                "allow_duplicate=true with a reason runs both"))
+
+    def test_concurrent_identical_spawns_accept_exactly_one(self):
+        self.plan()
+
+        async def both():
+            return await asyncio.gather(*[asyncio.to_thread(self.spawn, work_item=self.item) for _ in range(2)])
+
+        rs = self.c.portal.call(both)
+
+        self.assertEqual(sorted(r.status_code for r in rs), [200, 409], [r.text for r in rs])
+        loser = next(r for r in rs if r.status_code == 409)
+        self.assertIn("duplicate of", loser.json()["detail"])
 
     def test_after_first_settles_same_spawn_accepted(self):
         self.plan()

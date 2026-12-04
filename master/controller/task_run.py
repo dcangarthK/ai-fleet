@@ -603,13 +603,6 @@ def refuse_if_moved(task: dict) -> None:
         raise HTTPException(409, moved)
 
 
-RESUME_GRANT_SECONDS = 120  # how long a scheduled resume's admission covers the resume() call that follows it
-# Task id -> monotonic expiry. handoff._run_one admits with resume=True, then calls resume(), which admits again
-# without the flag (handoff.py may change only that one call site): the grant lets that second check see the same
-# scheduled resume. One use; the C10a conditions are checked again then.
-_RESUME_GRANTS: dict[str, float] = {}
-
-
 def _first_run(task_id: str) -> dict | None:
     """The account and identity the task's first recorded run ran on (agent_usage), or None."""
     with db() as c:
@@ -652,25 +645,17 @@ def _guard_refusal(task: dict, verdict: dict) -> bool:
     return bool(guard) and verdict["reason"] == guard
 
 
-def _resume_granted(task_id: str) -> bool:
-    expiry = _RESUME_GRANTS.pop(task_id, None)
-    return expiry is not None and expiry > time.monotonic()
-
-
 def continuation(task: dict, *, effort: str | None = None, now: float | None = None, resume: bool = False) -> dict:
     """The one admission for more work on an existing task (a message, an approval, an automatic tool approval,
     a scheduled resume, a pipeline fix round): the budget (kinds, the account's limit, concurrency, hard budget)
     and the node's policy. {"outcome": "admit"|"defer"|"refuse", "until", "reason", "wait"}.
     resume=True (a scheduled limit resume, C10a): the model guard is skipped when resume_not_new_admission holds."""
     now = time.time() if now is None else now
-    granted = _resume_granted(task["id"])
     verdict = budget.admission(task, now, effort=effort)
-    if (resume or granted) and _guard_refusal(task, verdict) and resume_not_new_admission(task):
+    if resume and _guard_refusal(task, verdict) and resume_not_new_admission(task):
         # The guard yields only to an override, which admit() also lets past the kind check: that was re-checked
         # above. Limits, slots and the hard budget are never lifted by it.
         verdict = budget.admission({**task, "budget_override": "scheduled resume (C10a)"}, now, effort=effort)
-        if resume and verdict["outcome"] == "admit":
-            _RESUME_GRANTS[task["id"]] = time.monotonic() + RESUME_GRANT_SECONDS
     if verdict["outcome"] != "admit":
         return verdict
     try:
@@ -707,13 +692,14 @@ def refuse_if_cost_capped(task: dict) -> None:
 
 
 async def resume(task: dict, text: str, allowed_tools: list[str], *, reset_auto_approvals: bool = False,
-                 effort: str | None = None, auto_approved: bool = False) -> None:
-    """Caller holds the task lock. `effort` (pipelines' fix rounds) is sent only to runners that understand it.
+                 effort: str | None = None, auto_approved: bool = False, scheduled: bool = False) -> None:
+    """Caller holds the task lock. `scheduled=True` (only handoff._run_one, C10a) is the controller's own
+    scheduled resume; every other caller gets normal admission.`effort` (pipelines' fix rounds) is sent only to runners that understand it.
     Every continuation passes admission here, before the runner hears of it, and holds its slot on the account
     until the task is working (raises NotAdmitted otherwise)."""
     refuse_if_moved(task)  # two writers never share one branch: the handoff attempt owns this work now
     refuse_if_cost_capped(task)
-    verdict = continuation(task, effort=effort)
+    verdict = continuation(task, effort=effort, resume=scheduled)
     if verdict["outcome"] != "admit":
         raise NotAdmitted(verdict)
     # Admission and the reservation happen with no await between them, so no other coroutine can be admitted to

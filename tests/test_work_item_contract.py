@@ -276,6 +276,14 @@ class ContractBlockTests(unittest.TestCase):
         text = raw.decode("utf-8")  # raises if a character was cut in half
         self.assertRegex(text.splitlines()[-1], r'^\(\+\d+ older decisions: get_plan\("w-1"\)\)$')
 
+    def test_long_multibyte_work_item_with_trailer_fits_cap_and_keeps_trailer(self):
+        item = "😀" * 128  # 512 bytes, the longest valid work item
+        view = {"work_item": item, "goal": "g", "decisions": [{"id": i, "text": "x" * 200} for i in range(1, 11)],
+                "decisions_total": 10}
+        raw = briefs.contract_block(view).encode("utf-8")
+        self.assertLessEqual(len(raw), 1024)
+        self.assertRegex(raw.decode("utf-8").splitlines()[-1], r'^\(\+\d+ older decisions: get_plan\("😀{128}"\)\)$')
+
     def test_huge_goal_still_within_cap(self):
         block = briefs.contract_block({"work_item": "w", "goal": "g" * 5000, "decisions": [], "decisions_total": 0})
         self.assertLessEqual(len(block.encode()), 1024)

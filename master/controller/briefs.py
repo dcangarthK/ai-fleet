@@ -88,7 +88,7 @@ def contract_block(view: dict, repo: str | None = None) -> str:
         return ""
     def build(kept: list[dict], cap: int) -> str:
         """Render with every free-text field cut to `cap` UTF-8 bytes; the trailer line is always kept."""
-        head = [f"Work item: {work_item}"]
+        head = [f"Work item: {_clip(work_item, cap)}"]  # the trailer keeps the full id so get_plan still works
         if goal:
             head.append(f"Goal: {_clip(goal, cap)}")
         if branch:

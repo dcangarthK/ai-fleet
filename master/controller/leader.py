@@ -1,7 +1,10 @@
 """Durable, short-session controller leadership (Part G requirement 11)."""
 import asyncio
 import json
+import sqlite3
 import time
+from pathlib import PurePosixPath, PureWindowsPath
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -24,6 +27,7 @@ class PlanItemIn(BaseModel):
     next_steps: list[str] = Field(default_factory=list)
     status: str = "open"
     revision: int | None = None
+    contract: Any = None  # omitted or null keeps the stored contract; an object replaces it (C4)
 
 
 class PlanIn(BaseModel):
@@ -34,6 +38,71 @@ class PlanItemUpdateIn(BaseModel):
     next_steps: list[str] = Field(default_factory=list)
     status: str
     revision: int
+    contract: Any = None
+
+
+class DecisionIn(BaseModel):
+    text: str
+    supersedes: int | None = None
+    by: str | None = None
+
+
+CONTRACT_STRING_KEYS = {"sources_of_truth": 20, "excluded": 20, "open_questions": 20}
+CONTRACT_KEYS = {"goal", "repos"} | set(CONTRACT_STRING_KEYS)
+CONTRACT_TEXT_MAX = 300
+DECISION_TEXT_MAX = 500
+
+
+def _text(value: Any, name: str, limit: int = CONTRACT_TEXT_MAX) -> str:
+    if not isinstance(value, str) or len(value) > limit:
+        raise HTTPException(400, f"contract.{name} must be a string of at most {limit} characters")
+    return value
+
+
+def _repo_entry(entry: Any) -> dict:
+    if not isinstance(entry, dict) or set(entry) - {"repo", "target_branch"} or "repo" not in entry:
+        raise HTTPException(400, "contract.repos entries need `repo` and may have `target_branch`, nothing else")
+    path = _text(entry["repo"], "repos.repo")
+    if not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()):
+        raise HTTPException(400, f"contract repo {path!r} must be an absolute path")
+    out = {"repo": path.rstrip("/\\") or path[:1]}
+    if "target_branch" in entry:
+        branch = entry["target_branch"]
+        if not isinstance(branch, str) or not 1 <= len(branch) <= 200:
+            raise HTTPException(400, "contract.repos.target_branch must be 1 to 200 characters")
+        out["target_branch"] = branch
+    return out
+
+
+def validate_contract(raw: Any) -> dict:
+    """Normalise a work-item contract (docs/SPEC-controller-intelligence.md C4) or raise a 400."""
+    if not isinstance(raw, dict):
+        raise HTTPException(400, "contract must be an object")
+    unknown = set(raw) - CONTRACT_KEYS
+    if unknown:
+        raise HTTPException(400, f"contract has unknown key(s): {', '.join(sorted(unknown))}")
+    out: dict = {}
+    if "goal" in raw:
+        out["goal"] = _text(raw["goal"], "goal")
+    if "repos" in raw:
+        repos = raw["repos"]
+        if not isinstance(repos, list) or len(repos) > 10:
+            raise HTTPException(400, "contract.repos must be a list of at most 10 entries")
+        out["repos"] = [_repo_entry(entry) for entry in repos]
+        paths = [entry["repo"] for entry in out["repos"]]
+        if len(set(paths)) != len(paths):
+            raise HTTPException(400, "contract.repos lists the same repo twice")
+    for key, cap in CONTRACT_STRING_KEYS.items():
+        if key in raw:
+            values = raw[key]
+            if not isinstance(values, list) or len(values) > cap:
+                raise HTTPException(400, f"contract.{key} must be a list of at most {cap} strings")
+            out[key] = [_text(v, key) for v in values]
+    return out
+
+
+def _contract_json(item: PlanItemIn | PlanItemUpdateIn) -> str | None:
+    return None if item.contract is None else json.dumps(validate_contract(item.contract))
 
 
 def _check_item(item: PlanItemIn | PlanItemUpdateIn, work_item: str) -> None:
@@ -58,7 +127,7 @@ def _bump(c) -> int:
 
 def _items() -> list[dict]:
     with db() as c:
-        rows = c.execute("SELECT work_item,next_steps,status,updated_at,revision FROM plan_items ORDER BY rowid").fetchall()
+        rows = c.execute("SELECT work_item,next_steps,status,updated_at,revision,contract FROM plan_items ORDER BY rowid").fetchall()
     out = []
     for row in rows:
         try:
@@ -66,8 +135,45 @@ def _items() -> list[dict]:
         except (TypeError, ValueError):
             steps = []
         out.append({"work_item": row["work_item"], "next_steps": steps if isinstance(steps, list) else [],
-                    "status": row["status"], "updated_at": row["updated_at"], "revision": row["revision"]})
+                    "status": row["status"], "updated_at": row["updated_at"], "revision": row["revision"],
+                    "contract": _load_contract(row["contract"])})
     return out
+
+
+def _load_contract(raw: str | None) -> dict | None:
+    try:
+        value = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _decisions_in_force(c, work_item: str) -> tuple[list[dict], int]:
+    """(decisions nobody supersedes, oldest first; total ever recorded for the item)."""
+    rows = c.execute("SELECT id,at,by,text,supersedes FROM plan_decisions WHERE work_item=? ORDER BY id", (work_item,)).fetchall()
+    replaced = {r["supersedes"] for r in rows if r["supersedes"] is not None}
+    return [dict(r) for r in rows if r["id"] not in replaced], len(rows)
+
+
+def item_view(work_item: str) -> dict | None:
+    """One plan item with its contract, the decisions in force (oldest first) and `decisions_total`."""
+    item = next((i for i in _items() if i["work_item"] == work_item), None)
+    if item is None:
+        return None
+    with db() as c:
+        decisions, total = _decisions_in_force(c, work_item)
+    return item | {"decisions": decisions, "decisions_total": total}
+
+
+def contract_view(work_item: str) -> dict | None:
+    """The one read path for task admission (C5, C6): the contract keys plus `decisions` (in force, oldest first,
+    each {id, text}) and `decisions_total`; None for an unknown work item."""
+    view = item_view(work_item)
+    if view is None:
+        return None
+    return {"work_item": work_item} | (view["contract"] or {}) | {
+        "decisions": [{"id": d["id"], "text": d["text"]} for d in view["decisions"]],
+        "decisions_total": view["decisions_total"]}
 
 
 def record() -> dict | None:
@@ -99,15 +205,17 @@ def put_plan(body: PlanIn, _: Request) -> dict:
             if work_item in seen:
                 raise HTTPException(400, "each plan item needs a unique work_item")
             _check_item(item, work_item)
+            contract = _contract_json(item)
             seen.add(work_item)
             old = c.execute("SELECT revision FROM plan_items WHERE work_item=?", (work_item,)).fetchone()
             if old and item.revision != old["revision"]:
                 raise HTTPException(409, "plan item changed; GET /api/plan and retry with its revision")
             revision = (old["revision"] + 1) if old else 1
-            c.execute("INSERT INTO plan_items (work_item,next_steps,status,updated_at,revision) VALUES (?,?,?,?,?) "
+            c.execute("INSERT INTO plan_items (work_item,next_steps,status,updated_at,revision,contract) VALUES (?,?,?,?,?,?) "
                       "ON CONFLICT(work_item) DO UPDATE SET next_steps=excluded.next_steps,status=excluded.status,"
-                      "updated_at=excluded.updated_at,revision=excluded.revision",
-                      (work_item, json.dumps(item.next_steps), item.status, time.time(), revision))
+                      "updated_at=excluded.updated_at,revision=excluded.revision,"
+                      "contract=COALESCE(excluded.contract,plan_items.contract)",
+                      (work_item, json.dumps(item.next_steps), item.status, time.time(), revision, contract))
         if body.items:
             _bump(c)
     return plan_view()
@@ -117,14 +225,50 @@ def put_plan(body: PlanIn, _: Request) -> dict:
 def update_plan_item(work_item: str, body: PlanItemUpdateIn, _: Request) -> dict:
     work_item = work_item.strip()
     _check_item(body, work_item)
+    contract = _contract_json(body)
     with db() as c:
-        changed = c.execute("UPDATE plan_items SET next_steps=?,status=?,updated_at=?,revision=revision+1 "
-                            "WHERE work_item=? AND revision=?",
-                            (json.dumps(body.next_steps), body.status, time.time(), work_item, body.revision)).rowcount
+        changed = c.execute("UPDATE plan_items SET next_steps=?,status=?,updated_at=?,revision=revision+1,"
+                            "contract=COALESCE(?,contract) WHERE work_item=? AND revision=?",
+                            (json.dumps(body.next_steps), body.status, time.time(), contract, work_item,
+                             body.revision)).rowcount
         if changed != 1:
             raise HTTPException(409, "plan item changed; GET /api/plan and retry with its revision")
         _bump(c)
     return plan_view()
+
+
+@router.get("/api/plan/{work_item}")
+def get_plan_item(work_item: str, _: Request) -> dict:
+    view = item_view(work_item.strip())
+    if view is None:
+        raise HTTPException(404, f"unknown work item {work_item}")
+    return view
+
+
+@router.post("/api/plan/{work_item}/decisions")
+def add_decision(work_item: str, body: DecisionIn, request: Request) -> dict:
+    """Append one decision. Rows are never updated or deleted; a later decision may supersede one of this item."""
+    work_item = work_item.strip()
+    text = body.text.strip()
+    if not 1 <= len(text) <= DECISION_TEXT_MAX:
+        raise HTTPException(400, f"decision text must be 1 to {DECISION_TEXT_MAX} characters")
+    by = (body.by or getattr(request.state, "actor", None) or "")[:100] or None
+    with db() as c:
+        if not c.execute("SELECT 1 FROM plan_items WHERE work_item=?", (work_item,)).fetchone():
+            raise HTTPException(404, f"unknown work item {work_item}")
+        if body.supersedes is not None:
+            target = c.execute("SELECT work_item FROM plan_decisions WHERE id=?", (body.supersedes,)).fetchone()
+            if not target or target["work_item"] != work_item:
+                raise HTTPException(400, f"supersedes {body.supersedes} is not a decision of work item {work_item}")
+            if c.execute("SELECT 1 FROM plan_decisions WHERE supersedes=?", (body.supersedes,)).fetchone():
+                raise HTTPException(400, f"decision {body.supersedes} is already superseded")
+        try:
+            c.execute("INSERT INTO plan_decisions (work_item,at,by,text,supersedes) VALUES (?,?,?,?,?)",
+                      (work_item, time.time(), by, text, body.supersedes))
+        except sqlite3.IntegrityError:  # a concurrent append superseded the same decision first
+            raise HTTPException(400, f"decision {body.supersedes} is already superseded") from None
+        _bump(c)
+    return item_view(work_item)
 
 
 @router.get("/api/leader")

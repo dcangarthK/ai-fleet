@@ -52,6 +52,59 @@ def validate(value: Any, kind: str) -> dict:
             "context_refs": refs, "done_when": done_when, "gate": gate}
 
 
+CONTRACT_BLOCK_BYTES = 1024
+_FIELD_CAP = 250  # chars of one comma-separated list (sources, exclusions) in the block
+
+
+def _line(text: object) -> str:
+    return " ".join(str(text).split())
+
+
+def _joined(values: object) -> str:
+    text = ", ".join(_line(v) for v in values) if isinstance(values, list) else ""
+    return text if len(text) <= _FIELD_CAP else text[:_FIELD_CAP - 1] + "…"
+
+
+def _target_branch(view: dict, repo: str | None) -> str:
+    repos = [r for r in view.get("repos") or [] if isinstance(r, dict)]
+    if repo is not None:
+        repos = [r for r in repos if r.get("repo") == repo.rstrip("/")]
+    elif len(repos) != 1:
+        repos = []
+    return str(repos[0].get("target_branch") or "") if repos else ""
+
+
+def contract_block(view: dict, repo: str | None = None) -> str:
+    """The work-item block prepended to a task prompt (docs/SPEC-controller-intelligence.md C5). Pure: it renders the
+    `leader.contract_view` dict it is given and touches no database. At most 1,024 bytes: the oldest decisions go
+    first and a last line says how many. `repo` picks the target branch; with one listed repo it is that one.
+    An empty string when there is nothing to say (no goal, branch, decisions, sources or exclusions)."""
+    work_item = _line(view.get("work_item") or "")
+    goal, branch = _line(view.get("goal") or ""), _target_branch(view, repo)
+    sources, excluded = _joined(view.get("sources_of_truth")), _joined(view.get("excluded"))
+    decisions = [d for d in view.get("decisions") or [] if isinstance(d, dict)]
+    if not (goal or branch or decisions or sources or excluded):
+        return ""
+    head = [f"Work item: {work_item}"]
+    if goal:
+        head.append(f"Goal: {goal[:300]}")
+    if branch:
+        head.append(f"Target branch: {branch}")
+    tail = ([f"Read first: {sources}"] if sources else []) + ([f"Do not touch: {excluded}"] if excluded else [])
+
+    def build(kept: list[dict]) -> str:
+        lines = head + (["Decisions in force:"] + [f"- {_line(d.get('text'))} (d{d.get('id')})" for d in kept] if kept else [])
+        lines += tail
+        if len(kept) < len(decisions):
+            lines.append(f'(+{len(decisions) - len(kept)} older decisions: get_plan("{work_item}"))')
+        return "\n".join(lines)
+
+    kept = list(decisions)
+    while kept and len(build(kept).encode()) > CONTRACT_BLOCK_BYTES:
+        kept = kept[1:]
+    return build(kept).encode()[:CONTRACT_BLOCK_BYTES].decode("utf-8", "ignore")
+
+
 def render(value: dict, kind: str) -> str:
     """Render a bounded brief using the batch skill's Build or fix / Review structure."""
     label = "Review" if kind in REVIEW_KINDS else "Build or fix"

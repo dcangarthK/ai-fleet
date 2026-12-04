@@ -89,6 +89,48 @@ class Bridge(unittest.TestCase):
                           "independence": "waived", "independence_reason": "owner chose Opus as tester"})
         json.dumps(body)
 
+    def test_complete_task_sends_body_only_when_accept_partial(self):
+        server.complete_task("t-1")
+        method, url, kw = self.last()
+        self.assertEqual((method, url.rsplit("/", 2)[-2:], kw["json"]), ("POST", ["t-1", "complete"], None))
+        server.complete_task("t-1", accept_partial=True, reason="cap hit, work reviewed")
+        self.assertEqual(self.last()[2]["json"], {"accept_partial": True, "reason": "cap hit, work reviewed"})
+
+    def test_record_decision_sends_supersedes_only_when_set(self):
+        server.record_decision("w-1", "use A")
+        method, url, kw = self.last()
+        self.assertEqual((method, url.split("/api/")[1], kw["json"]), ("POST", "plan/w-1/decisions", {"text": "use A"}))
+        self.assertEqual(kw["headers"]["X-Fleet-Scope"], "operate")
+        server.record_decision("w-1", "use B", supersedes=3)
+        self.assertEqual(self.last()[2]["json"], {"text": "use B", "supersedes": 3})
+        server.record_decision("w-1", "use C", supersedes=0)
+        self.assertEqual(self.last()[2]["json"], {"text": "use C", "supersedes": 0})
+
+    def test_get_plan_whole_or_one_item(self):
+        server.get_plan()
+        self.assertEqual(self.last()[1].split("/api/")[1], "plan")
+        server.get_plan("w 1")
+        self.assertEqual(self.last()[1].split("/api/")[1], "plan/w%201")
+        self.assertEqual(self.last()[2]["headers"]["X-Fleet-Scope"], "operate")
+
+    def test_list_tasks_sends_work_item_query_only_when_set(self):
+        server.list_tasks()
+        self.assertNotIn("work_item", self.last()[1])
+        server.list_tasks(state="working", work_item="w-1")
+        self.assertIn("work_item=w-1", self.last()[1])
+        self.assertIn("state=working", self.last()[1])
+
+    def test_capped_task_without_verdict_trims_to_capped_no_verdict(self):
+        out = server.trim_task({"id": "t-1", "state": "capped", "result": "ran out of budget mid-way"})
+        self.assertEqual(out["verdict"], "capped: no verdict")
+
+    def test_capped_task_keeps_its_own_verdict_line(self):
+        out = server.trim_task({"id": "t-1", "state": "capped", "result": "Verdict: APPROVE"})
+        self.assertEqual(out["verdict"], "Verdict: APPROVE")
+
+    def test_non_capped_task_without_verdict_stays_empty(self):
+        self.assertEqual(server.trim_task({"id": "t-1", "state": "review", "result": "x"})["verdict"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

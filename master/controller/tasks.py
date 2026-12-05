@@ -732,7 +732,9 @@ def work_items(limit: int = 50, include_hidden: int = 0) -> list[dict]:
 @router.post("/api/tasks/{task_id}/cleanup")
 async def cleanup(task_id: str, force: bool = False) -> dict:
     """Remove the task's worktree. The branch is only deleted when merged into main; otherwise it is kept.
-    force=true keeps the old behaviour: no merge check and no branch deletion."""
+    force=true keeps the old behaviour: no merge check and no branch deletion. S4: a task whose worktree a
+    continuation took over is cleaned up through the newest task of its chain; both ids are reported."""
+    requested, task_id = task_id, task_run.chain_tip(task_id)
     async with task_state._locks[task_id]:
         task = task_state.get_task(task_id)
         if task["state"] in task_state.ACTIVE:
@@ -789,6 +791,7 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
     view = dict(task_state.get_task(task_id))
     view["job"] = job
     view["cleaned_at_recorded"] = recorded
+    view["cleanup_of"] = {"requested": requested, "acted_on": task_id}
     view.update({k: out[k] for k in ("branch_kept", "reason") if k in out})
     return view
 

@@ -368,7 +368,7 @@ def continuation_prompt(task: dict, task_id: str) -> str:
     messages = [m for m in (task.get("message_history") or []) if isinstance(m, str)]
     intro = (f"Continue the work of capped task {task_id} on branch {task['branch']} (same worktree). Read "
              f"`git log` for what is committed, finish the remaining work, and commit.\n\n"
-             f"Original task:\n{task['prompt']}\n\n")
+             f"Original task:\n{chain_root(task)['prompt']}\n\n")  # S3: the root's brief, never a wrapped one
     # The original prompt stays whole; when the messages don't fit, the oldest go first (newest kept whole).
     budget_left = task_state.CONTINUATION_PROMPT_MAX // 2 - len(intro.encode())
     kept: list[str] = []
@@ -415,6 +415,30 @@ def continuation_depth(task: dict) -> int:
         except HTTPException:
             break
     return depth
+
+
+def chain_root(task: dict) -> dict:
+    """S3: the first task of a continuation chain (walks parent_id while the task was started with continue_job)."""
+    seen = set()
+    while task["id"] not in seen and (task.get("launch_extra") or {}).get("continue_job") and task.get("parent_id"):
+        seen.add(task["id"])
+        task = task_state.get_task(task["parent_id"])
+    return task
+
+
+def chain_tip(task_id: str) -> str:
+    """S4: the newest continuation that took over this task's worktree (follows continue_job children)."""
+    seen = {task_id}
+    while True:
+        with db() as c:
+            rows = c.execute("SELECT id, launch_extra FROM tasks WHERE parent_id=? ORDER BY created_at DESC",
+                             (task_id,)).fetchall()
+        nxt = next((r["id"] for r in rows if (json.loads(r["launch_extra"] or "null") or {}).get("continue_job")
+                    == task_id and r["id"] not in seen), None)
+        if nxt is None:
+            return task_id
+        seen.add(nxt)
+        task_id = nxt
 
 
 async def auto_continue(task_id: str, now: float | None = None) -> str | None:

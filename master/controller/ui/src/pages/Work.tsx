@@ -14,7 +14,7 @@ import { withViewTransition } from "../components/motion/viewTransition";
 import { useNow, useReducedMotion } from "../components/lineage/hooks";
 import { expectedDuration, progressFraction, pushSample, tokenRateSeries, type TokenSample } from "../lib/workMotion";
 import "../components/motion/work-motion.css";
-import { VIEWS, filterOptions, filterWork, findWorkRoot, groupCount, groupOf, GROUP_LABEL, latestAttempt, miniChain, modelsUsed, tokenTotal, workSummary, type Tokens, type WorkFilters } from "../lib/work";
+import { VIEWS, filterOptions, filterWork, findWorkRoot, groupHeading, groupOf, GROUP_LABEL, needsGroups, latestAttempt, miniChain, modelsUsed, tokenTotal, workSummary, type Tokens, type WorkFilters } from "../lib/work";
 
 /** The list endpoint may carry token totals; the sparkline only shows when it does. */
 type WorkRow = WorkItem & { tokens?: Tokens | null };
@@ -122,15 +122,12 @@ function WorkTable({ rows, all, quiet = false }: { rows: WorkRow[]; all: WorkRow
 function NeedsGroups({ rows, all }: { rows: WorkRow[]; all: WorkRow[] }) {
   return (
     <>
-      {(["needs", "check"] as const).map((id, k) => {
-        const part = rows.filter((i) => groupOf(i) === id);
-        return part.length === 0 ? null : (
-          <section key={id} aria-label={GROUP_LABEL[id]}>
-            <h2 className="small">{GROUP_LABEL[id]} <span className="muted">({groupCount(id, part)})</span></h2>
-            <WorkTable rows={part} all={all} quiet={k > 0} />
-          </section>
-        );
-      })}
+      {needsGroups(rows).map((g) => (
+        <section key={g.id} aria-label={GROUP_LABEL[g.id]}>
+          <h2 className="small">{groupHeading(g.id, g.items)}</h2>
+          <WorkTable rows={g.items} all={all} quiet={g.quiet} />
+        </section>
+      ))}
     </>
   );
 }

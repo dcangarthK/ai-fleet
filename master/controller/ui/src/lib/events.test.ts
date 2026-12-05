@@ -36,8 +36,20 @@ describe("collapseEvents", () => {
   });
   it("keeps different types and subjects apart", () => {
     const rows = collapseEvents([e(4, "a"), e(3, "a", "t-1"), e(2, "b"), e(1, "a")]);
-    // The first and last "a" (no task) now fold within the group; the task-bound "a" and "b" stay apart.
-    expect(rows.map((r) => r.count)).toEqual([2, 1, 1]);
+    // With no group given only neighbours fold, so rows separated by another row stay apart.
+    expect(rows.map((r) => r.count)).toEqual([1, 1, 1, 1]);
+  });
+  it("without a group folds only consecutive rows", () => {
+    expect(collapseEvents([e(3, "a"), e(2, "a"), e(1, "b")]).map((r) => r.count)).toEqual([2, 1]);
+  });
+  it("keeps the two state transitions of one subject apart", () => {
+    const d = (id: number, state: string): FleetEvent => ({ id, ts: id, task_id: null, type: "node.disk_low", data: { node: "a", state } });
+    const rows = collapseEvents([d(4, "cleared"), d(3, "low"), d(2, "cleared"), d(1, "low")], () => "g");
+    expect(rows.map((r) => [r.event.id, r.count])).toEqual([[4, 2], [3, 2]]);
+  });
+  it("keeps different task states of one task apart (type differs)", () => {
+    const t = (id: number, type: string): FleetEvent => ({ id, ts: id, task_id: "t-1", type, data: { title: "X" } });
+    expect(collapseEvents([t(3, "task.working"), t(2, "task.blocked"), t(1, "task.working")], () => "g").map((r) => r.count)).toEqual([2, 1]);
   });
   it("folds interleaved repeats from three nodes within one group, keeping the newest", () => {
     const n = (id: number, node: string): FleetEvent => ({ id, ts: id, task_id: null, type: "service.alert", data: { node, service: "ollama" } });

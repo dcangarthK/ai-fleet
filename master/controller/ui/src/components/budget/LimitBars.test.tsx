@@ -24,7 +24,7 @@ describe("LimitBars expired window (E6)", () => {
   });
   it("shows the percentage while the window is open", () => {
     const h = render(status(NOW + 3600));
-    expect(h).toContain("% used");
+    expect(h).toContain("85% used");
     expect(h).not.toContain("no reading since");
   });
   it("treats resets_at equal to now as expired", () => {

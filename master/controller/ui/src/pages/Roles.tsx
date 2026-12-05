@@ -2,29 +2,15 @@ import { useRef, useState, type FormEvent } from "react";
 import "../components/motion/pages-motion.css";
 import { useVisible } from "../components/motion/useVisible";
 import { Link } from "react-router-dom";
-import { del, post, put, type Assignment, type FleetNode } from "../lib/api";
+import { del, post, put, type Assignment } from "../lib/api";
 import { useCan, useFleet, useModels, useRun } from "../lib/data";
-import { explainReason, FIT_LABEL } from "../lib/format";
+import { FIT_LABEL } from "../lib/format";
 import { ErrorBanner, LoadError, PageHead } from "../components/bits";
 import { describeRequest } from "../lib/request";
-import { gatewayDown } from "../lib/roles";
+import { gatewayDown, routing } from "../lib/roles";
 import { Button, Card, Panel, Select, Table, useConfirm } from "../components/ui";
 
 const SUGGESTED = ["coder", "reviewer", "fast"];
-
-function routing(a: Assignment, n: FleetNode | undefined, reason: string | null | undefined, gatewayBanner = false) {
-  if (a.state === "pending_install") return { tone: "accent", label: "Waiting for install", why: "Switches on when the model is installed and tested." };
-  if (a.state === "blocked" || a.state === "failed") return { tone: a.state === "blocked" ? "warn" : "bad", label: a.state === "blocked" ? "Install blocked" : "Install failed", why: explainReason(reason) };
-  // SQLite stores routed as 0/1; treat any non-null value as the gateway's answer.
-  const routed = a.routed == null ? null : Boolean(a.routed);
-  if (routed === true) return { tone: "ok", label: "Live", why: "" };
-  // One banner explains a gateway that is down for every row, so the rows carry no raw error text (spec E5).
-  if (routed === false) return { tone: "bad", label: "Not routed", why: gatewayBanner ? "" : a.route_reason ?? "No deployment exists in the gateway." };
-  // Older controllers don't report routing; fall back to node health.
-  const live = !!n?.healthy && n.models.includes(a.model);
-  if (live) return { tone: "ok", label: "Probably live", why: "The gateway didn't report routing; the node and model are up." };
-  return { tone: "bad", label: "Not routed", why: !n ? "The node is gone." : !n.healthy ? "The node's model server isn't answering." : "The model is no longer on the node." };
-}
 
 export function RolesPage() {
   const fleet = useFleet();

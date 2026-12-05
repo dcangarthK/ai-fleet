@@ -171,12 +171,12 @@ export function modelLabel(key: string): string {
 
 export type Tone = "ok" | "warn" | "bad" | "quiet";
 
-/** The two Codex windows (5-hour, weekly) of an account as display rows; empty when no record. */
-export function rateWindows(r: RateLimits | undefined | null): { label: string; used: string; resets: number }[] {
+/** The two Codex windows (5-hour, weekly) of an account as display rows; empty when no record. A window past its reset is left out (spec E6). */
+export function rateWindows(r: RateLimits | undefined | null, now: number): { label: string; used: string; resets: number }[] {
   if (!r) return [];
   const out: { label: string; used: string; resets: number }[] = [];
   for (const [name, w] of [["5-hour", r.primary], ["Weekly", r.secondary]] as const) {
-    if (w) out.push({ label: name, used: `${Math.round(w.used_percent)}% used`, resets: w.resets_at });
+    if (w && w.resets_at > now) out.push({ label: name, used: `${Math.round(w.used_percent)}% used`, resets: w.resets_at });
   }
   return out;
 }

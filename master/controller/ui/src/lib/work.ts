@@ -2,7 +2,7 @@
 // The list comes from GET /api/work (lineage.ts WorkItem); the detail from GET /api/work/{root} (WorkDetail below).
 import { ApiError, rootIdOf } from "./api";
 import type { WorkItem } from "./lineage";
-import { BAD, LIVE, RUNNING, SETTLED } from "./states";
+import { ACTIVE, BAD, LIVE, RUNNING, SETTLED } from "./states";
 
 // ---------- API shapes (master/controller/ui_api.py) ----------
 
@@ -103,6 +103,15 @@ export function detailRedirect(err: unknown, id: string): string | null {
 export function retryDetail(failures: number, err: unknown): boolean {
   if (err instanceof ApiError && err.status >= 400 && err.status < 500) return false;
   return failures < 1;
+}
+
+/**
+ * How often the detail page refetches: faster while an attempt runs, slower otherwise. Only a 4xx stops it, because it
+ * will not change; a failed refetch after a good load keeps polling so the page recovers by itself.
+ */
+export function detailPollMs(err: unknown, attempts: { state: string }[]): number | false {
+  if (err instanceof ApiError && err.status >= 400 && err.status < 500) return false;
+  return attempts.some((a) => ACTIVE.has(a.state)) ? 5000 : 30_000;
 }
 
 /** The attempt the detail page opens on: the one named in the URL hash, else the newest that needs the owner, else the newest. */
@@ -423,6 +432,21 @@ export function groupOf(item: WorkItem): GroupId {
   if (tone === "resolved" || tone === "muted") return "done";
   if (last && ACTIVE_STATES.has(last.state)) return "check";
   return "done";
+}
+
+/** A group heading. "Need you" counts tasks, so it names its unit; the other groups count work items. */
+export function groupHeading(id: GroupId, items: WorkItem[]): string {
+  if (id !== "needs") return `${GROUP_LABEL[id]} (${items.length})`;
+  const n = needsOwnerCount(items);
+  return `${GROUP_LABEL.needs}: ${n} task${n === 1 ? "" : "s"}`;
+}
+
+/** The "Needs me" view's two groups, only those with rows. Only the first one rendered announces its arrivals. */
+export function needsGroups<T extends WorkItem>(rows: T[]): { id: "needs" | "check"; items: T[]; quiet: boolean }[] {
+  return (["needs", "check"] as const)
+    .map((id) => ({ id, items: rows.filter((i) => groupOf(i) === id) }))
+    .filter((g) => g.items.length > 0)
+    .map((g, k) => ({ ...g, quiet: k > 0 }));
 }
 
 export function groupWork(items: WorkItem[]): { id: GroupId; label: string; items: WorkItem[] }[] {

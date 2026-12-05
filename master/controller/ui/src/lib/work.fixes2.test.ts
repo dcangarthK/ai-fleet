@@ -1,7 +1,7 @@
 // Dashboard fixes round 2 (docs/SPEC-dashboard-fixes-2.md): E2 default attempt, E7 one meaning of "need you".
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { attemptNeedsOwner, defaultAttemptId, deriveChain, detailRedirect, groupCount, groupOf, retryDetail, needsOwnerCount, VIEWS, workSummary, type DetailAttempt } from "./work";
+import { attemptNeedsOwner, defaultAttemptId, deriveChain, detailPollMs, detailRedirect, groupCount, groupHeading, groupOf, needsGroups, retryDetail, needsOwnerCount, VIEWS, workSummary, type DetailAttempt } from "./work";
 import type { WorkItem } from "./lineage";
 
 const att = (o: Partial<DetailAttempt>): DetailAttempt => ({
@@ -12,6 +12,9 @@ const att = (o: Partial<DetailAttempt>): DetailAttempt => ({
 describe("defaultAttemptId (E2)", () => {
   const capped = att({ id: "t-capped", state: "capped" });
   const cancelled = att({ id: "t-cancelled", state: "cancelled" });
+  it("ignores a log-line hash (L12) so a click on a log line cannot move the selection", () => {
+    expect(defaultAttemptId([capped, cancelled], "#L12")).toBe("t-capped");
+  });
   it("prefers the attempt named in the URL hash", () => {
     expect(defaultAttemptId([capped, cancelled], "#t-cancelled")).toBe("t-cancelled");
   });
@@ -57,6 +60,14 @@ describe("work detail load errors (E1)", () => {
   it("never retries a 4xx, so the error state shows at once", () => {
     expect(retryDetail(0, new ApiError(404, "nope"))).toBe(false);
   });
+  it("keeps polling after a failed refetch, and stops only for a 4xx", () => {
+    const running = [{ state: "working" }];
+    expect(detailPollMs(new ApiError(500, "x"), running)).toBe(5000);
+    expect(detailPollMs(new TypeError("Failed to fetch"), [])).toBe(30_000);
+    expect(detailPollMs(null, running)).toBe(5000);
+    expect(detailPollMs(new ApiError(404, "gone"), running)).toBe(false);
+    expect(detailPollMs(new ApiError(403, "no"), [])).toBe(false);
+  });
   it("retries a server or network failure once", () => {
     expect(retryDetail(0, new ApiError(500, "x"))).toBe(true);
     expect(retryDetail(1, new ApiError(500, "x"))).toBe(false);
@@ -90,9 +101,25 @@ describe("needs-you rule (E7)", () => {
   it("a capped attempt with no decision needs the owner even when its tone is not attention", () => {
     expect(groupOf(wi("c", ["capped"], "resolved"))).toBe("needs");
   });
+  it("a capped attempt with a paused tone and no decision still counts", () => {
+    expect(needsOwnerCount([wi("p", ["capped"], "paused")])).toBe(1);
+    expect(groupOf(wi("p", ["capped"], "paused"))).toBe("needs");
+  });
   it("the Need you heading counts tasks (as the summary does); other groups count items", () => {
     expect(groupCount("needs", [wi("b", ["capped", "blocked"])])).toBe(2);
     expect(groupCount("check", [wi("c", ["failed"]), wi("e", ["failed"])])).toBe(2);
+  });
+  it("the heading names its unit, so it cannot read as a count of work items", () => {
+    expect(groupHeading("needs", [wi("b", ["capped", "blocked"])])).toBe("Need you: 2 tasks");
+    expect(groupHeading("needs", [wi("a", ["blocked"])])).toBe("Need you: 1 task");
+    expect(groupHeading("check", [wi("c", ["failed"]), wi("e", ["failed"])])).toBe("To check (2)");
+  });
+  it("the first rendered group of the Needs me view announces, even when it is To check", () => {
+    const onlyCheck = needsGroups([wi("c", ["failed"])]);
+    expect(onlyCheck.map((g) => [g.id, g.quiet])).toEqual([["check", false]]);
+    const both = needsGroups([wi("a", ["blocked"]), wi("c", ["failed"])]);
+    expect(both.map((g) => [g.id, g.quiet])).toEqual([["needs", false], ["check", true]]);
+    expect(needsGroups([])).toEqual([]);
   });
   const items = [wi("a", ["blocked"]), wi("b", ["capped", "blocked"]), wi("c", ["failed"]), wi("d", ["done"], "ok")];
   it("counts attempts that need the owner, like /api/counts", () => {

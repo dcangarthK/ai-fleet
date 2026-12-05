@@ -18,7 +18,7 @@ import { useArrivals } from "../components/motion/Arrive";
 import { Sparkline } from "../components/motion/Sparkline";
 import { parseGateResults, pushSample, settleOrder, severityOrder, staggerDelay, tokenRateSeries, type TokenSample } from "../lib/workMotion";
 import "../components/motion/work-motion.css";
-import { chainSummary, defaultAttemptId, deriveChain, detailRedirect, gateRounds, retryDetail, parseFindings, sameModelWarning, tokenTotal, VERDICT_LABEL, parseVerdict, type DetailAttempt, type Finding, type WorkDetail } from "../lib/work";
+import { chainSummary, defaultAttemptId, deriveChain, detailPollMs, detailRedirect, gateRounds, retryDetail, parseFindings, sameModelWarning, tokenTotal, VERDICT_LABEL, parseVerdict, type DetailAttempt, type Finding, type WorkDetail } from "../lib/work";
 
 const n = (x: number) => x.toLocaleString();
 
@@ -85,8 +85,8 @@ export function WorkDetailPage() {
   const q = useQuery({ queryKey: ["work-detail", root], queryFn: () => get<WorkDetail>(`/api/work/${encodeURIComponent(root)}`), enabled: !!root,
     // A 4xx will not change on retry, so it reaches the error state (or the redirect below) without a wait.
     retry: retryDetail,
-    // Poll faster while something is running so gates, findings and tokens show up as they happen. No polling a failed load.
-    refetchInterval: (query) => (query.state.status === "error" ? false : (query.state.data?.attempts ?? []).some((a) => ACTIVE.has(a.state)) ? 5000 : 30_000) });
+    // Poll faster while something is running so gates, findings and tokens show up as they happen. Only a 4xx stops it.
+    refetchInterval: (query) => detailPollMs(query.state.error, query.state.data?.attempts ?? []) });
   const d = q.data;
   // A child task id: the server answers 404 with the root, so open the root with that attempt selected (spec E1).
   const redirect = q.error ? detailRedirect(q.error, root) : null;
@@ -108,7 +108,9 @@ export function WorkDetailPage() {
   }, [d?.root_id]);
 
   if (q.isLoading || redirect) return <Loading />;
-  if (q.error || !d) return <ErrorState error={q.error} title="Couldn't load this work item" />;
+  // A failed refetch after a good load keeps the data on screen; the error state is for a load that never worked.
+  if (!d) return <ErrorState error={q.error} title="Couldn't load this work item" />;
+  const refreshFailed = !!q.error;
 
   const findings = parseFindings(current?.result_excerpt);
   const verdict = parseVerdict(current?.result_excerpt);
@@ -132,6 +134,7 @@ export function WorkDetailPage() {
         actions={<Link className="button-link" to={`/lineage/${d.root_id}`}>Open trace</Link>}
       />
       <div className="stack stack-lg">
+        {refreshFailed && <div role="status"><Badge tone="warn">Not refreshed</Badge> The last refresh failed. Showing the data from before; it will try again.</div>}
         {warn && <div role="alert"><Badge tone="warn">Same model</Badge> {warn}</div>}
         <Card><ChainStrip chain={chain} selected={current?.id ?? null} onSelect={setSel} /></Card>
         <Card>

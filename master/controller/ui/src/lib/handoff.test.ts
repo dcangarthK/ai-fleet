@@ -48,7 +48,7 @@ describe("planned action", () => {
 describe("handoff timeline", () => {
   const attempt = (over: Partial<Attempt>): Attempt => ({
     id: "t", title: "t", agent: "claude", model: "Opus 5.5", link: null, state: "review",
-    display: { tone: "ok", label: "gate passed" }, failure_reason: null, started_at: null, ended_at: null, ...over,
+    display: { tone: "ok", label: "gate passed" }, failure_reason: null, started_at: null, ended_at: null, resolution: null, superseded_by: null, ...over,
   });
   it("reads as one story across accounts", () => {
     const steps = timelineSteps([

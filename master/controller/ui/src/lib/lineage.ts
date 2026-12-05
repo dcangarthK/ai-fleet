@@ -31,8 +31,8 @@ export interface Attempt {
   /** This attempt stopped at a usage limit and its work moved to a handoff attempt. */
   handed_off?: boolean;
   /** The owner's decision on this attempt, and the task that replaced it; both end the "needs you" state of a capped attempt. */
-  resolution?: { kind: string; [k: string]: unknown } | null;
-  superseded_by?: string | null;
+  resolution: { kind: string; [k: string]: unknown } | null;
+  superseded_by: string | null;
 }
 
 export interface WorkItem {

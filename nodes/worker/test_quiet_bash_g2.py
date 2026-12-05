@@ -116,11 +116,17 @@ class G2(unittest.TestCase):
         self.assertIsNone(self.run_hook(good))
         self.assertEqual(self.run_hook(good)["permissionDecision"], "deny")
 
+    def assert_untouched_or_ask(self, h, c):
+        """No rewrite: the hook is silent, or (T4 redirect/substitution/tee check) asks without rewriting."""
+        if h is not None:
+            self.assertEqual(h.get("permissionDecision"), "ask", c)
+            self.assertNotIn("updatedInput", h, c)
+
     def test_mixed_compound_not_wrapped(self):  # HIGH-2
         for c in ("python3 -m unittest x; cat ~/.ssh/id_rsa", "python3 -m unittest x && ls | tail",
                   "python3 -m unittest x\ncat ~/.ssh/id_rsa", "python3 -m unittest x $(cat ~/.ssh/id_rsa)",
                   "python3 -m unittest x `id`"):
-            self.assertIsNone(self.run_hook(c), c)  # left unchanged, no wrap
+            self.assert_untouched_or_ask(self.run_hook(c), c)  # left unchanged or asked (T4), no wrap
         # after a cd, a rest that fails the allowlist (here `~`) asks instead of being rewritten
         self.asks("cd %s && python3 -m unittest a; cat ~/.ssh/id_rsa" % self.wt)
 
@@ -140,7 +146,7 @@ class G2(unittest.TestCase):
             h = self.run_hook(c)
             self.assertEqual(h and h.get("permissionDecision"), "deny", c)
         for c in ("cat x", "cat a b > /dev/null", "tee f", "cat <<EOF\nhi\nEOF", "tee <<EOF\nhi\nEOF"):
-            self.assertIsNone(self.run_hook(c), c)
+            self.assert_untouched_or_ask(self.run_hook(c), c)  # not a heredoc-write deny; T4 asks for tee/<<
 
     def test_prefixed_cd_asks(self):  # LOW-2
         os.makedirs(os.path.join(self.wt, "a"))
@@ -186,11 +192,7 @@ class G2(unittest.TestCase):
                   "python3 -m unittest {a,b}", "python3 -m unittest x # c", "python3 -m unittest !x",
                   "(python3 -m unittest x)", "python3 -m unittest x &",
                   "python3 -m unittest a | tee out"):  # a pipe into a non-test command is never wrapped (round 3)
-            h = self.run_hook(c)
-            if c == "python3 -m unittest x > out":  # T4 fix: a file redirect is asked, which is stricter
-                self.assertEqual(h and h.get("permissionDecision"), "ask", c)
-            else:
-                self.assertIsNone(h, c)
+            self.assert_untouched_or_ask(self.run_hook(c), c)  # T4: redirect, tee, $( are asked (stricter)
             self.assertFalse(quiet_bash.can_wrap(c), c)
 
     def test_allowlist_still_wrapped(self):

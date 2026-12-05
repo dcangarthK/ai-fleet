@@ -241,10 +241,10 @@ def find_refusal(cmd):
     return None
 
 
-_SAFE_REDIRECT_RE = re.compile(r"(?<![\w>&])(?:(?:[12&]?>>?|>\|)[ \t]*/dev/null(?![\w/.])|[12]?>&[12](?!\w))")
+_SAFE_REDIRECT_RE = re.compile(r"(?<![\w>&])(?:(?:[12&]?>>?|>\|)[ \t]*/dev/null|[12]?>&[12])(?=[ \t;|&]|$)")
 REDIRECT_ASK = {"hookSpecificOutput": {
     "hookEventName": "PreToolUse", "permissionDecision": "ask",
-    "permissionDecisionReason": "output redirection to a file; only 2>&1, >&2 and >/dev/null run unasked"}}
+    "permissionDecisionReason": "output redirection to a file, tee, or command/process substitution or here-string; only 2>&1, >&2 and >/dev/null run unasked"}}
 
 
 def _unquoted(cmd):
@@ -277,6 +277,47 @@ def file_redirect(cmd):
     """True when cmd has an unquoted output redirect other than 2>&1, >&2, >/dev/null or 2>/dev/null (security fix
     for T4: the broad Bash(find:*)/Bash(rg:*)/... prefix rules would otherwise let `find . > ~/x` write anywhere)."""
     return ">" in _SAFE_REDIRECT_RE.sub(" ", _unquoted(cmd or ""))
+
+
+def _outside_single_quotes(cmd):
+    """cmd with single-quoted text blanked; double quotes are kept because the shell still expands $( and ` there."""
+    out, quote = [], None
+    for c in cmd:
+        if quote:
+            out.append(c if c == quote else "_")
+            if c == quote:
+                quote = None
+        elif c == "'":
+            quote = c
+            out.append(c)
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+SHELL_EXPANSIONS = ("$(", "`", "<(", ">(", "<<")
+
+
+def shell_expansion(cmd):
+    """True when cmd has, outside single quotes, command/process substitution or a here-string/here-doc (Codex
+    re-review: `cat x >/dev/null$(touch p)` ran unasked under Bash(cat:*))."""
+    s = _outside_single_quotes(cmd or "")
+    return any(x in s for x in SHELL_EXPANSIONS)
+
+
+def tee_writes(cmd):
+    """True when a `tee` segment names any target other than /dev/null (tee is a writer)."""
+    for seg in split_segments(cmd or ""):
+        toks = _segment_tokens(seg)
+        if toks is None:
+            if re.search(r"(^|\s)tee(\s|$)", seg):
+                return True
+            continue
+        if toks and toks[0] == "tee" and any(t != "/dev/null" for t in toks[1:] if not t.startswith("-")):
+            return True
+        if toks and toks[0] == "tee" and len(toks) == 1:
+            continue
+    return False
 
 
 def mkdir_outside(cmd, base, root):
@@ -574,7 +615,7 @@ def hook_output(payload):
     refusal = find_refusal(cmd)
     if refusal:
         return deny(refusal)
-    if file_redirect(cmd):
+    if file_redirect(cmd) or shell_expansion(cmd) or tee_writes(cmd):
         return REDIRECT_ASK
     action, target, sep, rest = cd_decision(cmd, payload)
     if action == "ask":

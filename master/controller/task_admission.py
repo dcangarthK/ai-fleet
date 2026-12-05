@@ -432,6 +432,9 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     elif not t.prompt.strip():
         raise HTTPException(400, "prompt is empty")
     checks = preflight(t)  # C6: before auto_pick and admission, so a refusal writes and logs nothing
+    if not t.dry_run:
+        import disk_guard
+        disk_guard.admission_check()  # T3: a nearly full disk refuses new tasks; running ones continue
     if t.dry_run:
         return {"dry_run": True, "ok": True, "checked": list(PREFLIGHT_CHECKED),
                 "not_checked": list(PREFLIGHT_NOT_CHECKED), "contract_block": bool(checks["block"]),

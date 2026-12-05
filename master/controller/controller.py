@@ -573,6 +573,9 @@ async def lifespan(_: FastAPI):
                   asyncio.create_task(evaluations.worker()), asyncio.create_task(pipeline_loop()), asyncio.create_task(batch_loop()),
                   asyncio.create_task(retention_loop()), asyncio.create_task(handoff.resume_loop()),
                   asyncio.create_task(live.sweep_loop())]
+    if os.environ.get("FLEET_DISK_GUARD", "1") != "0":  # T3; tests turn it off
+        import disk_guard
+        background.append(asyncio.create_task(disk_guard.loop()))
     if tasks.POLL_SECONDS > 0:  # FLEET_TASK_POLL_SECONDS=0 turns the task poll off; tests then drive ticks themselves
         background.append(asyncio.create_task(tasks.poll_loop()))
         background.append(asyncio.create_task(leader.loop()))
@@ -3015,6 +3018,9 @@ def serve() -> None:
     `tailscale serve` (tokens always required). auth.access_control tells them apart by port."""
     import socket
     import uvicorn
+    import disk_guard
+    from store import DB_PATH
+    disk_guard.single_instance(DB_PATH)  # T3: exits 3 before the DB is opened if another controller holds it
     sockets = []
     for port in (int(os.environ.get("FLEET_PORT", "8700")), auth.PUBLIC_PORT):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

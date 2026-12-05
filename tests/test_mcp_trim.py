@@ -162,5 +162,15 @@ class LinkDoc(unittest.TestCase):  # S2.5
         self.assertIn("link: one of " + ", ".join(LINKS), " ".join(doc.split()))
 
 
+
+class CleanupReport(Stub):  # S4: the trimmed cleanup result keeps which ids were requested and acted on
+    def test_trimmed_cleanup_keeps_cleanup_of(self):
+        of = {"requested": "t-root", "acted_on": "t-tip"}
+        self.reply(Reply(200, {"id": "t-tip", "state": "failed", "prompt": "x" * 500, "branch_kept": True,
+                               "reason": "not merged", "cleanup_of": of}))
+        out = json.loads(server.cleanup_task("t-root"))
+        self.assertEqual(out["cleanup_of"], of)
+        self.assertNotIn("prompt", out)
+
 if __name__ == "__main__":
     unittest.main()

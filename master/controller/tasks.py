@@ -739,6 +739,8 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
         task = task_state.get_task(task_id)
         if task["state"] in task_state.ACTIVE:
             raise HTTPException(409, "task is still active")
+        if task["state"] == "capped" and task.get("kind") in ("build", "fix") and task.get("worktree") and task.get("branch") and not task.get("resolution") and task.get("agent") != "opencode" and (task.get("ended_at") or task.get("updated_at") or 0) > time.time() - task_run.CONTINUE_SWEEP_AGE and task_run.continuation_depth(task) < int((budget.current_rules().get("limits") or {}).get("max_continuations", 3)):  # noqa: E501
+            raise HTTPException(409, "a continuation is pending for this capped task; it needs the worktree")  # mirrors auto_continue/sweep
         import merge_close
         merged_sha = None
         if task["state"] == "review" and not force:  # D4b: read the proof before the worktree and branch go

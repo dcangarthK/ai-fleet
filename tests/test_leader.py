@@ -335,6 +335,30 @@ class LeaderItemChoiceTests(LeaderBase):
         self.assertIsNotNone(self.at(now))
         self.assertEqual(self.lead_count(), self.base + 1)
 
+    def _write_between_choice_and_create(self, sql, args):
+        real = leader._lead_location
+
+        def racing(item):
+            with db() as c:  # a plan PUT commits after tick() chose the item, before the lead is created
+                c.execute(sql, args)
+            return real(item)
+        leader._lead_location = racing
+        self.addCleanup(setattr, leader, "_lead_location", real)
+
+    def test_s1_plan_write_racing_the_lead_create_gets_no_lead(self):
+        self.plan()
+        now = time.time()
+        self._write_between_choice_and_create("UPDATE plan_items SET updated_at=? WHERE work_item='w-1'", (now,))
+        self.assertIsNone(self.at(now))
+        self.assertEqual(self.lead_count(), self.base)
+
+    def test_s1_item_closed_racing_the_lead_create_gets_no_lead(self):
+        self.plan()
+        now = time.time()
+        self._write_between_choice_and_create("UPDATE plan_items SET status='blocked' WHERE work_item='w-1'", ())
+        self.assertIsNone(self.at(now))
+        self.assertEqual(self.lead_count(), self.base)
+
     def test_s1_plan_write_while_a_lead_ran_is_still_eligible(self):
         self.plan()
         now = time.time()

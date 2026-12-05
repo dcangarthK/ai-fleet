@@ -131,4 +131,18 @@ describe("needs-you counts current runs only", () => {
   it("an entry without `current` still counts", () => {
     expect(needsOwnerCount([item("r", [run("t-1", "blocked")])])).toBe(1);
   });
+  it("summary uses the server's need-you count when it is given and equal", () => {
+    const w = item("r", [run("t-1", "blocked")]);
+    expect(workSummary([w], 1)).toContain("1 need you,");
+    expect(workSummary([w], 1)).not.toContain("in the items shown");
+  });
+  it("summary names the loaded count in brackets when the server count differs", () => {
+    const w = item("r", [run("t-1", "blocked")]);
+    expect(workSummary([w], 3)).toContain("3 need you (1 in the items shown)");
+  });
+  it("summary keeps the loaded count when no server count is given", () => {
+    const w = item("r", [run("t-1", "blocked")]);
+    expect(workSummary([w])).toContain("1 need you,");
+    expect(workSummary([w])).not.toContain("in the items shown");
+  });
 });

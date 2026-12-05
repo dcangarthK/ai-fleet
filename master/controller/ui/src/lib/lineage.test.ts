@@ -11,7 +11,7 @@ const task = (over: Partial<Task>): Task => ({
 
 const attempt = (over: Partial<Attempt>): Attempt => ({
   id: "t", title: "t", agent: "claude", model: null, link: null, state: "review",
-  display: { tone: "ok", label: "Ready for review" }, failure_reason: null, started_at: null, ended_at: null, ...over,
+  display: { tone: "ok", label: "Ready for review" }, failure_reason: null, started_at: null, ended_at: null, resolution: null, superseded_by: null, ...over,
 });
 
 describe("status pill", () => {

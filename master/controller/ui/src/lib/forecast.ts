@@ -52,6 +52,9 @@ export function forecastTone(f: Forecast | null): ForecastTone {
   return f.atReset >= 85 ? "warn" : "ok";
 }
 
+/** A rate window whose reset time has passed: its reading is from before the reset, so it says nothing about now. */
+export const windowExpired = (w: { resets_at: number }, now: number): boolean => w.resets_at <= now;
+
 /** "1h 48m", "3d 2h", "now" for a number of seconds. */
 export function countdown(seconds: number): string {
   if (seconds <= 0) return "now";

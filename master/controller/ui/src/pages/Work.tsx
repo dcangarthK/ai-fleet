@@ -14,7 +14,7 @@ import { withViewTransition } from "../components/motion/viewTransition";
 import { useNow, useReducedMotion } from "../components/lineage/hooks";
 import { expectedDuration, progressFraction, pushSample, tokenRateSeries, type TokenSample } from "../lib/workMotion";
 import "../components/motion/work-motion.css";
-import { VIEWS, filterOptions, filterWork, findWorkRoot, groupOf, GROUP_LABEL, latestAttempt, miniChain, modelsUsed, tokenTotal, workSummary, type Tokens, type WorkFilters } from "../lib/work";
+import { VIEWS, filterOptions, filterWork, findWorkRoot, groupHeading, groupOf, GROUP_LABEL, needsGroups, latestAttempt, miniChain, modelsUsed, tokenTotal, workSummary, type Tokens, type WorkFilters } from "../lib/work";
 
 /** The list endpoint may carry token totals; the sparkline only shows when it does. */
 type WorkRow = WorkItem & { tokens?: Tokens | null };
@@ -74,14 +74,14 @@ function useFocusNav() {
 }
 
 /** Mounted once the list has loaded, so rows present then are the baseline and only later ones (or updates) Arrive. */
-function WorkTable({ rows, all }: { rows: WorkRow[]; all: WorkRow[] }) {
+function WorkTable({ rows, all, quiet = false }: { rows: WorkRow[]; all: WorkRow[]; quiet?: boolean }) {
   const goto = useFocusNav();
   const visible = useVisible();
   const reduced = useReducedMotion();
   const live = visible && !reduced;
   const isNew = useArrivals(all.map((i) => `${i.root_id}@${i.updated_at}`));
   const arrived = all.filter((i) => isNew(`${i.root_id}@${i.updated_at}`)).length;
-  useEffect(() => { if (arrived > 0) announce(`${arrived} new work item${arrived === 1 ? "" : "s"}`); }, [arrived]);
+  useEffect(() => { if (!quiet && arrived > 0) announce(`${arrived} new work item${arrived === 1 ? "" : "s"}`); }, [arrived]);
   const now = useNow(live && all.some(isRunning), 5000);
   const series = useTokenSeries(all);
   const expected = useMemo(() => {
@@ -118,6 +118,20 @@ function WorkTable({ rows, all }: { rows: WorkRow[]; all: WorkRow[] }) {
   return <Table columns={cols} rows={rows} rowKey={(i) => i.root_id} onRowClick={(i) => goto(i.root_id)} caption="Work items" />;
 }
 
+/** The "Needs me" view: two labelled groups, "Need you" (the server rule) and "To check" (other attention items). */
+function NeedsGroups({ rows, all }: { rows: WorkRow[]; all: WorkRow[] }) {
+  return (
+    <>
+      {needsGroups(rows).map((g) => (
+        <section key={g.id} aria-label={GROUP_LABEL[g.id]}>
+          <h2 className="small">{groupHeading(g.id, g.items)}</h2>
+          <WorkTable rows={g.items} all={all} quiet={g.quiet} />
+        </section>
+      ))}
+    </>
+  );
+}
+
 export function WorkPage() {
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
@@ -150,6 +164,7 @@ export function WorkPage() {
       <Card>
         {q.isLoading ? <Loading /> : q.error ? <ErrorState error={q.error} /> : rows.length === 0
           ? <Empty title="No work matches">Clear a filter or start a task.</Empty>
+          : f.view === "needs" ? <NeedsGroups rows={rows} all={items} />
           : <WorkTable rows={rows} all={items} />}
       </Card>
     </>

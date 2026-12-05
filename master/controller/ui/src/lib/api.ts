@@ -213,9 +213,17 @@ export interface FleetEvent {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  /** The JSON body of the error response, when it had one (a 404 for a child task id carries `root_id`). */
+  constructor(public status: number, message: string, public body?: unknown) {
     super(message);
   }
+}
+
+/** The root work item a 404 points to: set when the id was a known child task, absent for an unknown id. */
+export function rootIdOf(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 404) return null;
+  const root = (err.body as { root_id?: unknown } | null | undefined)?.root_id;
+  return typeof root === "string" && root ? root : null;
 }
 
 export function errorText(detail: unknown, status: number): string {
@@ -236,7 +244,7 @@ export async function api<T>(path: string, method = "GET", body?: unknown): Prom
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(r.status, errorText((data as { detail?: unknown }).detail, r.status));
+  if (!r.ok) throw new ApiError(r.status, errorText((data as { detail?: unknown }).detail, r.status), data);
   return data as T;
 }
 

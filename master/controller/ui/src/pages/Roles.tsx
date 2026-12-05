@@ -2,27 +2,15 @@ import { useRef, useState, type FormEvent } from "react";
 import "../components/motion/pages-motion.css";
 import { useVisible } from "../components/motion/useVisible";
 import { Link } from "react-router-dom";
-import { del, post, put, type Assignment, type FleetNode } from "../lib/api";
+import { del, post, put, type Assignment } from "../lib/api";
 import { useCan, useFleet, useModels, useRun } from "../lib/data";
-import { explainReason, FIT_LABEL } from "../lib/format";
+import { FIT_LABEL } from "../lib/format";
 import { ErrorBanner, LoadError, PageHead } from "../components/bits";
 import { describeRequest } from "../lib/request";
+import { gatewayDown, routing } from "../lib/roles";
 import { Button, Card, Panel, Select, Table, useConfirm } from "../components/ui";
 
 const SUGGESTED = ["coder", "reviewer", "fast"];
-
-function routing(a: Assignment, n: FleetNode | undefined, reason: string | null | undefined) {
-  if (a.state === "pending_install") return { tone: "accent", label: "Waiting for install", why: "Switches on when the model is installed and tested." };
-  if (a.state === "blocked" || a.state === "failed") return { tone: a.state === "blocked" ? "warn" : "bad", label: a.state === "blocked" ? "Install blocked" : "Install failed", why: explainReason(reason) };
-  // SQLite stores routed as 0/1; treat any non-null value as the gateway's answer.
-  const routed = a.routed == null ? null : Boolean(a.routed);
-  if (routed === true) return { tone: "ok", label: "Live", why: "" };
-  if (routed === false) return { tone: "bad", label: "Not routed", why: a.route_reason ?? "No deployment exists in the gateway." };
-  // Older controllers don't report routing; fall back to node health.
-  const live = !!n?.healthy && n.models.includes(a.model);
-  if (live) return { tone: "ok", label: "Probably live", why: "The gateway didn't report routing; the node and model are up." };
-  return { tone: "bad", label: "Not routed", why: !n ? "The node is gone." : !n.healthy ? "The node's model server isn't answering." : "The model is no longer on the node." };
-}
 
 export function RolesPage() {
   const fleet = useFleet();
@@ -64,6 +52,7 @@ export function RolesPage() {
     if (ok) await run(() => del("/api/roles", { role: a.role, node: a.node_id, model: a.model }));
   }
 
+  const down = gatewayDown(assignments);
   const reasonFor = (a: Assignment) => {
     const m = catalog.find((x) => x.reference === a.model || x.id === a.catalog_id);
     return m?.nodes[a.node_id]?.reason;
@@ -72,7 +61,7 @@ export function RolesPage() {
   const rows = roles.flatMap((r) => {
     const list = assignments.filter((a) => a.role === r);
     if (!list.length) return [{ key: r, role: r, first: true, a: null as Assignment | null, st: null as ReturnType<typeof routing> | null }];
-    return list.map((a, i) => ({ key: r + a.node_id + a.model, role: r, first: i === 0, a: a as Assignment | null, st: routing(a, fleet.data?.nodes.find((x) => x.id === a.node_id), reasonFor(a)) }));
+    return list.map((a, i) => ({ key: r + a.node_id + a.model, role: r, first: i === 0, a: a as Assignment | null, st: routing(a, fleet.data?.nodes.find((x) => x.id === a.node_id), reasonFor(a), !!down) }));
   });
 
   // Arrive: a role-to-model pairing that appeared after the first load (the reassigned model chip slides in).
@@ -90,6 +79,7 @@ export function RolesPage() {
       <LoadError error={fleet.error ?? models.error} />
       <ErrorBanner error={error} onDismiss={clearError} />
 
+      {down && <div role="alert" className="banner" style={{ marginBottom: 12 }}><span className="state tone-bad">Gateway down</span> {down.text}</div>}
       <Panel>
         <Table
           caption="Role assignments"

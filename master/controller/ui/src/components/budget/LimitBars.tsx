@@ -3,11 +3,23 @@ import { Card, CardGrid, Empty, StatusPill } from "../ui";
 import { useCountUp } from "../motion/useCountUp";
 import { createCrossingLatch } from "../../lib/pageMotion";
 import { clockTime, concurrencyText, formatTokens, meter, modelLabel, statusCard, type BudgetStatus, type ModelStatus, type RateWindow } from "../../lib/budget";
-import { countdown } from "../../lib/forecast";
+import { countdown, windowExpired } from "../../lib/forecast";
 import { Bar, usedTone } from "./Bar";
 
 function WindowBar({ name, w, now, account }: { name: string; w: RateWindow; now: number; account: string }) {
   const used = Math.round(useCountUp(w.used_percent)); // Count: source is the account's rate-limit window
+  if (windowExpired(w, now)) {
+    // The reading is from before the reset: show no percentage and an empty bar (spec E6).
+    return (
+      <div style={{ display: "grid", gap: 4 }}>
+        <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+          <span className="small quiet">{name}</span>
+          <span className="small quiet">reset at {clockTime(w.resets_at)}; no reading since</span>
+        </div>
+        <Bar pct={null} tone="quiet" label={`${account} ${name} window`} valueText="reset, no reading since" />
+      </div>
+    );
+  }
   return (
     <div style={{ display: "grid", gap: 4 }}>
       <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>

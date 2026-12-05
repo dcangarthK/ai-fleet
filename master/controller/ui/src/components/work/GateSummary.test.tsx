@@ -5,7 +5,7 @@ import { gateRounds, type DetailAttempt } from "../../lib/work";
 
 const att = (state: string, gate: DetailAttempt["gate"]): DetailAttempt => ({
   id: "t", parent_id: null, title: null, state, kind: null, stage: "build", agent: "claude", model: null, account: null, account_label: null,
-  node: null, branch: null, created_at: 1, ended_at: 2, gate, exit_code: 0, verdict: null, resolution: null, result_excerpt: "", tokens: null,
+  node: null, branch: null, created_at: 1, ended_at: 2, gate, exit_code: 0, verdict: null, resolution: null, superseded_by: null, result_excerpt: "", tokens: null,
 });
 
 describe("Work detail gate line", () => {

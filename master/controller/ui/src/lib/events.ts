@@ -76,18 +76,28 @@ export function describeEvent(type: string, data: Record<string, unknown> | null
 
 export interface EventRow { event: FleetEvent; count: number }
 
-const subjectKey = (d: D): string => JSON.stringify([d.node, d.service, d.account, d.model, d.key].map((v) => v ?? null));
+// `state` and `mode` are part of the subject: "disk low" then "cleared" on one node are two transitions, not a repeat.
+const subjectKey = (d: D): string => JSON.stringify([d.node, d.service, d.account, d.model, d.key, d.state, d.mode].map((v) => v ?? null));
 
 const sameKind = (a: FleetEvent, b: FleetEvent): boolean =>
   a.type === b.type && a.task_id === b.task_id && subjectKey(a.data ?? {}) === subjectKey(b.data ?? {});
 
-/** Collapse consecutive rows with the same type and subject into one row with a count. The first row of a run is kept. */
-export function collapseEvents(rows: FleetEvent[]): EventRow[] {
+/**
+ * Fold rows with the same type and subject into one row with a count, within one group (Activity's time group).
+ * Rows arrive newest first, so the first row of each kind is the newest and is the one kept. Rows in different
+ * groups never fold. With no `groupOf` only consecutive rows fold (the only caller, Activity, passes its time group).
+ */
+export function collapseEvents(rows: FleetEvent[], groupOf?: (e: FleetEvent) => string): EventRow[] {
   const out: EventRow[] = [];
+  const open = new Map<string, EventRow[]>();
   for (const event of rows) {
-    const last = out[out.length - 1];
-    if (last && sameKind(last.event, event)) last.count += 1;
-    else out.push({ event, count: 1 });
+    const g = groupOf ? groupOf(event) : "";
+    const candidates = groupOf ? open.get(g) ?? [] : out.slice(-1);
+    const kept = candidates.find((r) => sameKind(r.event, event));
+    if (kept) { kept.count += 1; continue; }
+    const row = { event, count: 1 };
+    out.push(row);
+    open.set(g, [...(open.get(g) ?? []), row]);
   }
   return out;
 }

@@ -111,12 +111,17 @@ describe("rateWindows", () => {
     const rows = rateWindows({
       primary: { used_percent: 3.2, resets_at: 1000, window_minutes: 300 },
       secondary: { used_percent: 56, resets_at: 2000, window_minutes: 10080 }, seen_at: 1,
-    });
+    }, 0);
     expect(rows.map((r) => [r.label, r.used])).toEqual([["5-hour", "3% used"], ["Weekly", "56% used"]]);
   });
   it("is empty without a record and skips a missing window", () => {
-    expect(rateWindows(undefined)).toEqual([]);
-    expect(rateWindows({ primary: null, secondary: { used_percent: 1, resets_at: 5, window_minutes: null }, seen_at: null })).toHaveLength(1);
+    expect(rateWindows(undefined, 0)).toEqual([]);
+    expect(rateWindows({ primary: null, secondary: { used_percent: 1, resets_at: 5, window_minutes: null }, seen_at: null }, 0)).toHaveLength(1);
+  });
+  it("skips a window whose reset has passed (E6)", () => {
+    const r = { primary: { used_percent: 85, resets_at: 1000, window_minutes: 300 }, secondary: { used_percent: 10, resets_at: 5000, window_minutes: 10080 }, seen_at: 1 };
+    expect(rateWindows(r, 2000).map((x) => x.label)).toEqual(["Weekly"]);
+    expect(rateWindows(r, 1000).map((x) => x.label)).toEqual(["Weekly"]);
   });
 });
 

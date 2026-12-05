@@ -88,6 +88,17 @@ class IntegrityTests(unittest.TestCase):
         self.assertIn("file is not a database", got["result"])
         self.assertEqual(got["reason"], "check_failed")
 
+    def test_check_that_raises_every_pass_still_lets_the_backup_run(self):
+        """A check that cannot run (locked, unreadable) alerts but must not stop backups for good."""
+        with patch("disk_guard.quick_check", side_effect=sqlite3.OperationalError("database is locked")):
+            for n in range(3):
+                self.assertFalse(disk_guard.integrity_if_due(self.db, now=1.0 + n * 6 * 3600))
+        self.assertEqual([e["state"] for e in events("fleet.db_integrity")], ["started"])
+        with patch("disk_guard.shutil.disk_usage", PLENTY):
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=time.time()))
+        self.assertEqual(len(self.backups()), 1)
+        self.assertEqual(events("fleet.backup_skipped"), [])
+
     def test_repeated_failure_emits_one_started_event(self):
         with patch("disk_guard.quick_check", return_value="bad"):
             disk_guard.integrity_if_due(self.db, now=1.0)

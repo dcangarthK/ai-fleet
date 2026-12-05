@@ -23,6 +23,7 @@ _last_backup = 0.0
 _integrity_ok = True
 _last_integrity: float | None = None
 _backup_skip_noted = False
+_corrupt = False  # S5: a real not-ok result; a check that could not run does not stop backups
 
 
 def single_instance(db_path) -> None:
@@ -42,8 +43,8 @@ def single_instance(db_path) -> None:
 
 def reset() -> None:
     """Forget in-memory state (tests)."""
-    global _low, _last_backup, _integrity_ok, _last_integrity, _backup_skip_noted
-    _low, _last_backup = False, 0.0
+    global _low, _last_backup, _integrity_ok, _last_integrity, _backup_skip_noted, _corrupt
+    _low, _last_backup, _corrupt = False, 0.0, False
     _integrity_ok, _last_integrity, _backup_skip_noted = True, None, False
 
 
@@ -58,9 +59,9 @@ def quick_check(db_path) -> str:
 
 def integrity_if_due(db_path, now: float | None = None) -> bool:
     """Run quick_check if 6 h have passed since the last (always on the first call). A result other than ok, or a
-    check that raises, emits fleet.db_integrity (started) and blocks the backup; recovery emits cleared. Never raises.
+    check that raises, emits fleet.db_integrity (started); only a corrupt result (not a check that could not run) blocks the backup; recovery emits cleared. Never raises.
     Returns the current integrity state."""
-    global _integrity_ok, _last_integrity, _backup_skip_noted
+    global _integrity_ok, _last_integrity, _backup_skip_noted, _corrupt
     now = time.time() if now is None else now
     if _last_integrity is not None and now - _last_integrity < INTEGRITY_EVERY:
         return _integrity_ok
@@ -84,6 +85,8 @@ def integrity_if_due(db_path, now: float | None = None) -> bool:
             print(f"fleet.db_integrity event failed: {exc!r}", file=sys.stderr, flush=True)
     if ok:
         _backup_skip_noted = False
+    # Only a real corrupt result skips backups; a check_failed after one keeps the skip until a clean result.
+    _corrupt = (not ok) and (reason == "corrupt" or _corrupt)
     _integrity_ok = ok
     return ok
 
@@ -133,7 +136,7 @@ def backup_if_due(db_path, now: float | None = None) -> bool:
     if now - newest < BACKUP_EVERY:
         return False
     global _backup_skip_noted
-    if not _integrity_ok:  # S5: keep the last good backups; do not rotate them out with a copy of a bad DB
+    if _corrupt:  # S5: keep the last good backups; do not rotate them out with a copy of a bad DB
         if not _backup_skip_noted:
             _backup_skip_noted = True
             import events

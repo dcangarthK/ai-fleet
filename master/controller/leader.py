@@ -605,6 +605,10 @@ async def tick(now: float | None = None) -> dict | None:
             return {"waiting_until": reset}
         slot = slots[0]
         repo, worktree = _lead_location(item["work_item"])
+        if not replace:  # S1: a plan PUT may have committed since the choice; re-read the item just before the create
+            fresh = [i for i in _items() if i["work_item"] == item["work_item"]]
+            if not _next_item(fresh, now):
+                return None
         task = await tasks.create_task(tasks.TaskIn(agent=slot["agent"], model=slot["concrete_model"], profile=slot["profile"],
                                                      node=slot["node"], kind="lead", effort="medium", mode="auto-edit",
                                                      repo=repo, worktree=worktree, title="Controller lead", prompt=prompt(item, plan["revision"]),

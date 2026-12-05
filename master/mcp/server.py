@@ -952,7 +952,7 @@ def complete_task(task_id: str, accept_partial: bool = False, reason: str = "", 
 def cleanup_task(task_id: str, full: bool = False) -> str:
     """Remove a settled task's worktree (its branch is kept for merging). Returns a trimmed row; full=True for the raw row."""
     return _trim_row(_controller("POST", f"/api/tasks/{_q(task_id)}/cleanup"), not full,
-                     keys=ROW_KEYS + ("branch_kept", "reason"))
+                     keys=ROW_KEYS + ("branch_kept", "reason", "cleanup_of"))
 
 
 @mcp.tool()

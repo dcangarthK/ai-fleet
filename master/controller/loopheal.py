@@ -212,18 +212,21 @@ def needs_restart(svc: dict, now: float) -> str | None:
     return None
 
 
-def _alerted(now: float, node: str, service: str) -> bool:
-    """An alert in the window that no later `recovered` row has closed: the dedupe for service.alert."""
+def _alerted(node: str, service: str) -> bool:
+    """An alert that nothing has closed, however old: the dedupe for service.alert (spec E4). A later `recovered` row
+    or a later successful restart (`ok`) closes it, so the next outage alerts again."""
     with db() as c:
-        alert = c.execute("SELECT MAX(id) FROM service_heal WHERE node=? AND service=? AND outcome='alert' AND ts>?",
-                          (node, service, now - RESTART_WINDOW)).fetchone()[0]
-        recovered = c.execute("SELECT MAX(id) FROM service_heal WHERE node=? AND service=? AND outcome='recovered'",
-                              (node, service)).fetchone()[0]
-    return alert is not None and (recovered is None or alert > recovered)
+        alert = c.execute("SELECT MAX(id) FROM service_heal WHERE node=? AND service=? AND outcome='alert'",
+                          (node, service)).fetchone()[0]
+        if alert is None:
+            return False
+        closed = c.execute("SELECT 1 FROM service_heal WHERE node=? AND service=? AND id>? "
+                           "AND outcome IN ('recovered','ok') LIMIT 1", (node, service, alert)).fetchone()
+    return closed is None
 
 
 def _alert(now: float, node: str, name: str, why: str, detail: str) -> None:
-    if not _alerted(now, node, name):  # once per window, and again if the service recovered and failed anew
+    if not _alerted(node, name):  # once per outage, and again if the service recovered and failed anew
         _record(now, node, name, "alert")
         emit(None, "service.alert", {"node": node, "service": name, "reason": why, "detail": detail})
 

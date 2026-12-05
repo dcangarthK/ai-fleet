@@ -131,6 +131,60 @@ class UiApiTests(LiveBase):
         self.assertEqual(self.c.get("/api/work/t-00000000").status_code, 404)
         self.assertEqual(self.c.get(f"/api/work/{CHILD}").status_code, 404)  # a child is not a work item root
 
+    def test_work_detail_attempts_carry_resolution_and_superseded_by(self):
+        ids = ("t-ee11ee11", "t-ee22ee22", "t-ee33ee33", "t-ee44ee44")
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE id IN (?,?,?,?)", ids)
+        root, superseded, resolved, success = ids
+        put_task(root, title="Capped work", state="done", created=time.time() - 30, link="build")
+        put_task(superseded, parent=root, state="capped", created=time.time() - 20, link="fix")
+        put_task(resolved, parent=root, state="capped", created=time.time() - 19, link="other",
+                 resolution='{"kind": "dismissed", "at": 1}')
+        put_task(success, parent=root, state="done", created=time.time() - 10, link="fix")
+        by_id = {a["id"]: a for a in self.c.get(f"/api/work/{root}").json()["attempts"]}
+        self.assertEqual(by_id[superseded]["superseded_by"], success)
+        self.assertIsNone(by_id[superseded]["resolution"])
+        self.assertEqual(by_id[resolved]["resolution"]["kind"], "dismissed")
+        self.assertIsNone(by_id[resolved]["superseded_by"])
+        self.assertIsNone(by_id[success]["superseded_by"])
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE id IN (?,?,?,?)", ids)
+
+    def test_work_list_entries_carry_state_resolution_and_superseded_by(self):
+        ids = ("t-ff11ff11", "t-ff22ff22", "t-ff33ff33", "t-ff44ff44", "t-ff55ff55")
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE id IN (?,?,?,?,?)", ids)
+        root, superseded, resolved, plain, success = ids
+        put_task(root, title="Listed work", state="done", created=time.time() - 40, link="build")
+        put_task(superseded, parent=root, state="capped", created=time.time() - 30, link="fix")
+        put_task(resolved, parent=root, state="capped", created=time.time() - 29, link="other",
+                 resolution='{"kind": "dismissed", "at": 1}')
+        put_task(plain, parent=root, state="capped", created=time.time() - 28, link="third")
+        put_task(success, parent=root, state="done", created=time.time() - 10, link="fix")
+        items = self.c.get("/api/work", params={"limit": 500}).json()
+        entries = {a["id"]: a for i in items if i["root_id"] == root for a in i["attempts"]}
+        self.assertEqual(entries[superseded]["state"], "capped")
+        self.assertEqual(entries[superseded]["superseded_by"], success)
+        self.assertIsNone(entries[superseded]["resolution"])
+        self.assertEqual(entries[resolved]["resolution"]["kind"], "dismissed")
+        self.assertIsNone(entries[resolved]["superseded_by"])
+        self.assertEqual(entries[plain]["state"], "capped")
+        self.assertIsNone(entries[plain]["resolution"])
+        self.assertIsNone(entries[plain]["superseded_by"])
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE id IN (?,?,?,?,?)", ids)
+
+    def test_work_404_for_a_child_names_its_root(self):
+        r = self.c.get(f"/api/work/{CHILD}")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(r.json()["root_id"], ROOT)
+        self.assertIn("detail", r.json())
+
+    def test_work_404_for_an_unknown_id_has_no_root_id(self):
+        r = self.c.get("/api/work/t-00000000")
+        self.assertEqual(r.status_code, 404)
+        self.assertNotIn("root_id", r.json())
+
     def test_search_matches_each_type(self):
         with db() as c:
             c.execute("INSERT OR REPLACE INTO roles (name,fallback,description) VALUES ('zzrole',NULL,'')")

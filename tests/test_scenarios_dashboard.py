@@ -250,5 +250,17 @@ class CountsBeyondTheSlice(Base):
         self.assertEqual((body["total"], sum(body["by_state"].values()), body["needs_you"]), (stored, stored, 3))
 
 
+class ChildIdOpensItsWorkItem(Base):
+    """E1: a child task id answers 404 naming its root; that root opens the work item with the child as an attempt."""
+
+    def test_child_id_points_at_the_root_whose_item_lists_it(self):
+        root = self.put(state="done")
+        child = self.put(state="failed", parent_id=root, kind="fix")
+        miss = self.c.get(f"/api/work/{child}")
+        self.assertEqual((miss.status_code, miss.json()["root_id"]), (404, root))
+        item = self.c.get(f"/api/work/{miss.json()['root_id']}").json()
+        self.assertIn(child, [a["id"] for a in item["attempts"]])
+
+
 if __name__ == "__main__":
     unittest.main()

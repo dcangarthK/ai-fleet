@@ -239,6 +239,13 @@ def outcome_display(value: dict) -> dict:
     return {"tone": "muted", "label": "Abandoned"}
 
 
+def _superseded_by(row: dict, ctx: "DisplayContext | None") -> str | None:
+    """The same rule as the task row in `task_view`: only an unresolved failed/interrupted/blocked/capped task."""
+    if ctx is None or row.get("state") not in ("failed", "interrupted", "blocked", "capped") or row.get("resolution"):
+        return None
+    return ctx.superseded_by(row)
+
+
 def attempt_entries(row: dict, resumed: list[dict], ctx: "DisplayContext | None" = None) -> list[dict]:
     """One entry per run of a task: earlier runs come from task.resumed events, the last from the row."""
     try:
@@ -248,7 +255,8 @@ def attempt_entries(row: dict, resumed: list[dict], ctx: "DisplayContext | None"
     handed_off = ((row.get("resolution") or {}) if isinstance(row.get("resolution"), dict) else {}).get("kind") == "handed_off"
 
     def entry(**kw) -> dict:
-        return {"id": row["id"], "title": row["title"], "agent": row["agent"], "model": row["model"],
+        # Earlier runs were resumed, so they never need the owner: resolution and superseded_by stay null for them.
+        return {"resolution": None, "superseded_by": None, "id": row["id"], "title": row["title"], "agent": row["agent"], "model": row["model"],
                 "link": row["link"], "created_at": row["created_at"], "kind": row.get("kind"),
                 "account_label": row.get("account_label"),
                 # a limit handoff: this attempt continues another's checkpoint / this attempt's work moved on
@@ -274,5 +282,6 @@ def attempt_entries(row: dict, resumed: list[dict], ctx: "DisplayContext | None"
         at = started = event["ts"]
     out.append(entry(state=row["state"], display=live_display(row, ctx=ctx), failure_reason=row["failure_reason"],
                      started_at=started if resumed else row["started_at"], ended_at=row["ended_at"],
-                     run=len(resumed) + 1, at=at))
+                     run=len(resumed) + 1, at=at,
+                     resolution=row.get("resolution") or None, superseded_by=_superseded_by(row, ctx)))
     return out

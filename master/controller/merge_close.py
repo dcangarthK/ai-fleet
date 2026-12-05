@@ -149,27 +149,29 @@ def merged_proof(task: dict, histories: dict | None = None) -> str | None:
 
 
 def _hint(task: dict, cache: dict | None, proofs: dict | None = None) -> str | None:
-    """D4c: "merged" (a gate_failed task whose work is on main), "merged_unproven" or "no_branch" (a review task
-    that can never auto-close), else None. Blocking git."""
+    """D4c: "merged" (work proven on main: a review, gate_failed, blocked or awaiting_approval task), "no_branch"
+    (a review, blocked or awaiting_approval task whose repo or branch is gone with no merge proof), or
+    "merged_unproven" (a review task only), else None. Blocking git."""
     task_id = task["id"]
     if not _build_like(task, task_id):
         return None
     review = task["state"] == "review"
+    waiting = task["state"] in ("blocked", "awaiting_approval")  # hint only: never closed (spec E3)
     repo = task.get("repo")
     if not repo or not os.path.isdir(repo):
-        return "no_branch" if review else None
+        return "no_branch" if review or waiting else None
     target = _checkable(task, task_id)
     if not target:
         return None
     proved = proofs[task_id] if proofs is not None and task_id in proofs else _proof(task, task_id, cache)
     if proved:
         return "merged"
-    if not review:
+    if not (review or waiting):
         return None
     branch = target[1]
     if task_git._branch_ref_missing(repo, branch):
         return "no_branch" if _history(repo, cache) is not None else None
-    if not has_own_commits(repo, branch) and tasks._branch_merged(repo, branch)[0]:
+    if review and not has_own_commits(repo, branch) and tasks._branch_merged(repo, branch)[0]:
         return "merged_unproven"
     return None
 

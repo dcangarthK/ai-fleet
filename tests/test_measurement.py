@@ -66,6 +66,8 @@ class BatchReport(unittest.TestCase):
                       (json.dumps({"state": "passed"}), "chatter\nVERDICT: approve\n",
                        json.dumps({"kind": "merged", "commit": "abc1234"})))
             c.execute("INSERT INTO tasks (id, title, agent, state) VALUES ('zbr-2','b','ollama','review')")
+            c.execute("INSERT INTO tasks (id, title, agent, state, placement) VALUES ('zbr-3','c','claude','done',?)",
+                      (json.dumps({"no_gate_reason": "docs only"}),))
             for run, outcome, cost in ((1, "limit", 0.25), (2, "ok", 0.5)):
                 c.execute("INSERT INTO agent_usage (ts, task_id, run, agent, input, output, cached, cost_usd, outcome,"
                           " account, cost_source) VALUES (0,'zbr-1',?,'claude',10,5,1,?,?,'acct-a','result')",
@@ -82,6 +84,10 @@ class BatchReport(unittest.TestCase):
     def test_no_usage_and_no_gate(self):
         two = batch_report.report(["zbr-2"])[0]
         self.assertEqual((two["gate"], two["spend_usd"], two["limit_hits"]), ("no_gate", 0, 0))
+
+    def test_no_gate_reason_reported(self):
+        three, two = batch_report.report(["zbr-3", "zbr-2"])
+        self.assertEqual((three["no_gate_reason"], two["no_gate_reason"]), ("docs only", None))
 
     def test_unknown_id(self):
         self.assertEqual(batch_report.report(["zbr-missing"]), [{"id": "zbr-missing", "error": "not found"}])

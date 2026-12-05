@@ -104,6 +104,29 @@ class GateEndTest(unittest.TestCase):
 
         self.assertEqual(("passed", 0), (gate["state"], gate["exit_code"]))
 
+    def test_gate_records_worktree_head_commit(self):
+        import subprocess
+        subprocess.run(["git", "init", "-q", self.tmp.name], check=True)
+        subprocess.run(["git", "-C", self.tmp.name, "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        head = subprocess.run(["git", "-C", self.tmp.name, "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        job = make_job([sys.executable, "-c", "pass"], commit="stale")
+        self.manager.gate_timeout = 30
+
+        gate = self.run_gate(job)
+
+        self.assertEqual(("passed", head), (gate["state"], gate["commit"]))
+
+    def test_gate_commit_is_none_outside_a_repo(self):
+        job = make_job([sys.executable, "-c", "pass"], commit="stale")
+        self.manager.gate_timeout = 30
+        with mock.patch.object(runner.subprocess, "run", side_effect=OSError("no git")):
+            commit = self.manager._gate_commit({"cwd": self.tmp.name})
+        self.assertIsNone(commit)
+        gate = self.run_gate(job)
+        self.assertEqual("passed", gate["state"])
+
     def test_lost_running_gate_is_started_again_once(self):
         job = make_job([sys.executable, "-c", "print('again')"], state="running")
         self.register(job)

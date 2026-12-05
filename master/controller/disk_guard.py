@@ -122,7 +122,7 @@ def admission_check(kind: str = "build") -> None:
     from fastapi import HTTPException
     free = free_gb()
     if free < _gb("FLEET_STOP_FREE_GB", 2):
-        raise HTTPException(409, f"disk nearly full ({free:.1f} GB free); free space first")
+        raise HTTPException(409, f"disk nearly full ({free:.1f} GB free); free space first (refused kinds: {', '.join(sorted(DISK_KINDS))})")
 
 
 def backup_if_due(db_path, now: float | None = None) -> bool:

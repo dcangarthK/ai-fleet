@@ -20,8 +20,9 @@ Change role assignments or drain nodes only when the user asks. Node approval is
 
 ## Delegating to agents (fleet tasks)
 Use the `local-llm` MCP task tools instead of running other agents by hand:
-- `spawn_task(agent="codex"|"claude"|"ollama", prompt, repo=<abs path>, gate="<test cmd>", mode=...)` starts work in
+- `spawn_task(agent="codex"|"claude"|"ollama", prompt, repo=<abs path>, gate="<gate profile name, e.g. fleet-gate>", mode=...)` starts work in
   its own worktree/branch (`fleet/<task-id>`) on the least-busy eligible node and returns at once.
+  List valid gate profiles with `fleet_status` → each runner's `gate_profiles`.
 - Start independent tasks together, then `wait_tasks([...])` (don't poll). `any_of=True` to react to the first.
   It is event-based: one long-poll the controller wakes on task events, so nothing loops or prints while you wait.
 - **Orchestrator hygiene** (docs/SPEC-token-budget.md 3.11): `wait_tasks` and `task_status` return a trimmed view
@@ -63,6 +64,29 @@ keeps them here.
   lead on any `open` item that nobody is working (docs/SPEC-leader-item-choice.md M4, 2026-12-05).
 - A task in `working` whose agent has exited and whose gate has shown no result for longer than the gate timeout is stuck:
   report it and verify the branch another way (one gate run on an integration branch).
+
+### Owner asks, device checks, sizing (docs/SPEC-tandem-audit-fixes-2026-12-05.md T1; 2026-12-05)
+Orchestrator rules. Reason: the 2026-12-05 Tandem day audit (docs/research/tandem-day-audit-2026-12-05/AUDIT.md section 4).
+- **Batched owner asks.** One owner question covers spec approval, build, merge and install of one change.
+  "Approve, build" means build, merge on a green gate, and install; never ask again for each step.
+  Record the approval with `record_decision`.
+- **Standing envelope:** small fixes found by a device test (one defect, under about 200 changed lines, no new
+  permissions or wire changes) go spec → build → install without asking; the owner sees them in the next report.
+- While waiting on the owner, queue every step that does not depend on the answer.
+- **Device-check protocol.** Before asking for a device test, confirm the new build is the one running: check the agent
+  audit log for a live session from the new build id. Ask with one numbered checklist of every owed check and its
+  expected result, so the owner replies once.
+- A device defect with no log evidence ships its logging in the same build as the fix.
+- An owed check is never silently dropped: it stays on the plan item until it is done or the owner waives it.
+- **Build sizing.** One build task per spec part. A brief that names more than about 8 files to change, or more than one
+  part, is split. When a task caps, read its `cap` field and report the real cap (for example "context 150k"); never
+  guess "turn cap" or "timed out".
+- **One work item per orchestrator chat.** After `put_plan`, start a fresh session for the next work item. Two chats never
+  write to the same repo at once.
+- **Audit packs.** An input pack over 60 KB is split by area or condensed first, never sent whole. Use `kind="audit"`
+  once the owner has added it to Fable's kinds; until then use `kind="review"` with a condensed pack.
+- **A budget refusal is final.** Never relabel a task's kind to get past it (for example a re-review sent as
+  `security_review`). Use the routed alternative, or ask the owner.
 
 ## Pipeline (every feature or fix)
 1. **Spec.** Write acceptance criteria and test cases. Get the user's OK before building.
@@ -165,6 +189,10 @@ Known traps that have cost gate rounds. Check each before you commit:
   for what you changed before claiming it works.
 - Commit on your task branch before you stop. Uncommitted work is lost to review.
 - Stay inside the task's files. Ask via the task (blocked) instead of guessing at scope.
+- Edit files with the Edit/Write tools, not `sed -i`, heredocs or `python3 -` scripts. Those are denied and cost a
+  stop/resume round. Use one command per Bash call, not `cd x; a; b` chains.
+- Never run install, packaging or login-item scripts against the owner's real machine or real `~/Applications`. Use a
+  temporary prefix or a fake. A review brief checks this.
 - A tool refused once (permission, review read-only mode) stays refused. Don't retry it; report and finish.
 - Codex tasks: `gpt-5.6-terra`, medium effort (see Paid-model budget 1a).
 

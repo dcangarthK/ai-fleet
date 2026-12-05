@@ -522,6 +522,35 @@ class BudgetApiTests(unittest.TestCase):
         decisions = self.c.get("/api/budget/decisions").json()
         self.assertTrue(any(d["decision"] == "rerouted" and d.get("task_id") == t["id"] for d in decisions))
 
+    def full_sonnet(self):
+        self.put_rules(rules(limits__on_limit="fallback", limits__on_slot_full="fallback",
+                             limits__fallbacks={"claude:claude-sonnet-*": ["claude:claude-opus-5-5"]}))
+        held = [self.ok(agent="claude", model="claude-sonnet-5-5", kind="build", gate="pytest") for _ in range(2)]
+        self.assertEqual({h["state"] for h in held}, {"working"})
+        return held
+
+    def test_slot_full_reroutes_a_new_task_and_logs_the_cause(self):
+        self.full_sonnet()
+        t = self.ok(agent="claude", model="claude-sonnet-5-5", kind="build", gate="pytest")
+        self.assertEqual((t["model"], t["state"], t["routed_from"]), ("claude-opus-5-5", "working",
+                                                                     "claude:claude-sonnet-5-5"))
+        got = [e for e in events_of("budget.rerouted") if e["task_id"] == t["id"]]
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["data"]["cause"], "slot_full")
+        self.assertTrue(got[0]["data"]["reason"].startswith("slot full: "))
+
+    def test_slot_full_never_moves_a_pin_or_a_profile_pin(self):
+        self.full_sonnet()
+        t = self.ok(agent="claude", model="claude-sonnet-5-5", kind="build", gate="pytest", pin=True)
+        self.assertEqual((t["model"], t["state"], t["routed_from"]), ("claude-sonnet-5-5", "queued", None))
+
+    def test_a_limit_reroute_logs_cause_limit(self):
+        self.put_rules(rules(limits__on_limit="fallback"))
+        self.limited_codex()
+        t = self.ok(agent="codex", kind="security_review", mode="read-only", worktree=False)
+        got = [e for e in events_of("budget.rerouted") if e["task_id"] == t["id"]]
+        self.assertEqual(got[0]["data"]["cause"], "limit")
+
     def test_limit_refuse(self):
         self.put_rules(rules(limits__on_limit="refuse"))
         self.limited_codex()
@@ -1712,6 +1741,138 @@ class OpenCodeBudgetTests(unittest.TestCase):
             tasks.refuse_if_cost_capped(task)
         self.assertEqual(caught.exception.status_code, 409)
         self.assertIn("opencode_cost_cap", str(caught.exception.detail))
+
+
+class SlotRerouteAdmitTests(unittest.TestCase):
+    """docs/SPEC-slot-reroute-2026-12-06.md Q1-Q4, Q6 at admission (AC1-AC8, AC12-AC14). `admit` is called directly
+    with the rules and the slot counts faked; no runner and no controller."""
+    ACCOUNT = "claude@master/fleet"
+    SONNET, OPUS, HAIKU, FABLE = "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"
+    KEYS = {"claude-sonnet-5-5": "claude:claude-sonnet-*", "claude-opus-5-5": "claude:claude-opus-*",
+            "claude-haiku-5-5": "claude:claude-haiku-*", "claude-fable-5-2": "claude:claude-fable-*"}
+
+    @classmethod
+    def setUpClass(cls):
+        import store
+        store.init_db()
+
+    def body(self, slot_full="fallback", max_tier=None, targets=None, **limits):
+        body = copy.deepcopy(budget.DEFAULT_RULES)
+        body["models"]["claude:claude-fable-*"]["accounts"] = [self.ACCOUNT]
+        body["limits"]["on_limit"] = "fallback"
+        if slot_full is not None:
+            body["limits"]["on_slot_full"] = slot_full
+        if max_tier is not None:
+            body["limits"]["slot_max_tier"] = max_tier
+        body["limits"]["fallbacks"] = {"claude:claude-sonnet-*": [f"claude:{m}" for m in
+                                                                 (targets or [self.OPUS, self.HAIKU])]}
+        body["limits"].update(limits)
+        return body
+
+    def admit(self, body, full=("claude:claude-sonnet-*",), queued=None, kind="review", model=None, **kw):
+        """Every key in `full` has all its slots taken; `queued` maps a key to tasks already waiting for it."""
+        def running(key, exclude=None, account=None):
+            return 99 if key in full else 0
+
+        queue = dict(queued or {})
+        with mock.patch.object(budget, "current_rules", return_value=body), \
+                mock.patch.object(budget, "running_count", side_effect=running), \
+                mock.patch.object(budget, "slot_queue_count", side_effect=lambda key, account=None, **_k: queue.get(key, 0)):
+            return budget.admit(agent="claude", model=model or self.SONNET, kind=kind, effort=None, override=False,
+                                accounts_for=lambda _a: [self.ACCOUNT], **kw)
+
+    def test_ac1_without_the_field_a_full_model_queues_as_today(self):
+        for body in (self.body(slot_full=None), self.body(slot_full="wait")):
+            d = self.admit(body)
+            self.assertEqual((d["model"], d["wait"], d["routed_from"]), (self.SONNET, "slot", None))
+        self.assertEqual(self.admit(self.body(slot_full=None), full=())["wait"], None)
+
+    def test_ac2_a_full_model_reroutes_to_a_free_one(self):
+        d = self.admit(self.body())
+        self.assertEqual((d["model"], d["wait"], d["reason"]), (self.OPUS, None, None))
+        self.assertEqual(d["routed_from"], "claude:claude-sonnet-5-5")
+        self.assertTrue(d["routed_why"].startswith("slot full: "), d["routed_why"])
+        self.assertEqual(d["effort"], budget.OPUS_DEFAULT_EFFORT["review"])
+
+    def test_ac3_every_target_full_keeps_the_original_slot_wait(self):
+        d = self.admit(self.body(), full=("claude:claude-sonnet-*", "claude:claude-opus-*", "claude:claude-haiku-*"))
+        self.assertEqual((d["model"], d["wait"], d["routed_from"]), (self.SONNET, "slot", None))
+
+    def test_ac4_fable_is_skipped_for_a_build(self):
+        body = self.body(targets=[self.FABLE, self.OPUS])
+        d = self.admit(body, kind="build")
+        self.assertEqual(d["model"], self.OPUS)
+        d = self.admit(body, kind="review")
+        self.assertEqual(d["model"], self.FABLE)  # a review may use it, so the skip was rule 0
+        d = self.admit(self.body(targets=[self.FABLE]), kind="build", full=("claude:claude-sonnet-*",))
+        self.assertEqual((d["model"], d["wait"]), (self.SONNET, "slot"))
+
+    def test_ac5_a_forbidden_target_is_skipped(self):
+        d = self.admit(self.body(), forbidden={("claude", self.OPUS)})
+        self.assertEqual(d["model"], self.HAIKU)
+        d = self.admit(self.body(), forbidden={("claude", None)})
+        self.assertEqual((d["model"], d["wait"]), (self.SONNET, "slot"))
+
+    def test_ac6_reroute_false_never_moves(self):
+        d = self.admit(self.body(), reroute=False)
+        self.assertEqual((d["model"], d["wait"], d["routed_from"]), (self.SONNET, "slot", None))
+
+    def test_ac7_slot_max_tier_standard_skips_opus(self):
+        d = self.admit(self.body(max_tier="standard"))
+        self.assertEqual(d["model"], self.HAIKU)
+        d = self.admit(self.body(max_tier="standard", targets=[self.OPUS]))
+        self.assertEqual((d["model"], d["wait"]), (self.SONNET, "slot"))
+        d = self.admit(self.body(max_tier="premium"))  # the default
+        self.assertEqual(d["model"], self.OPUS)
+        d = self.admit(self.body())
+        self.assertEqual(d["model"], self.OPUS)
+
+    def test_ac8_an_older_queued_task_keeps_its_place(self):
+        d = self.admit(self.body(), queued={"claude:claude-opus-*": 1})  # Opus: 0 running, 1 older, max 1
+        self.assertEqual(d["model"], self.HAIKU)
+        d = self.admit(self.body(targets=[self.OPUS]), queued={"claude:claude-opus-*": 1})
+        self.assertEqual((d["model"], d["wait"]), (self.SONNET, "slot"))
+
+    def test_ac12_the_limit_path_is_unchanged_whatever_on_slot_full_says(self):
+        """Every account limited: the target may still only wait for a slot (the limit path's acceptance), the tier
+        cap does not apply, and the cause is the limit."""
+        for slot_full in (None, "wait", "fallback"):
+            body = self.body(slot_full=slot_full, max_tier="cheap", targets=[self.OPUS])
+            limited = {"claude:claude-sonnet-*": (time.time() + 600, "sonnet limited")}
+
+            def blocked(rules, state, agent, key, ident):
+                return limited.get(key, (None, None))
+
+            def running(key, exclude=None, account=None):
+                return 99 if key == "claude:claude-opus-*" else 0
+
+            with self.subTest(slot_full=slot_full), mock.patch.object(budget, "current_rules", return_value=body), \
+                    mock.patch.object(budget, "blocked_by", side_effect=blocked), \
+                    mock.patch.object(budget, "running_count", side_effect=running):
+                d = budget.admit(agent="claude", model=self.SONNET, kind="review", effort=None, override=False,
+                                 accounts_for=lambda _a: [self.ACCOUNT])
+            self.assertEqual((d["model"], d["wait"], d["routed_from"]), (self.OPUS, "slot", "claude:claude-sonnet-5-5"))
+            self.assertFalse((d["routed_why"] or "").startswith("slot full"))
+
+    def test_ac13_validation(self):
+        for field, bad in (("on_slot_full", "maybe"), ("slot_max_tier", "gold"), ("on_slot_full", None),
+                           ("slot_max_tier", 3)):
+            body = self.body()
+            body["limits"][field] = bad
+            with self.subTest(field=field, bad=bad), self.assertRaises(ValueError):
+                budget.validate_rules(body)
+        for slot_full in ("wait", "fallback"):
+            for tier in ("cheap", "standard", "premium"):
+                budget.validate_rules(self.body(slot_full=slot_full, max_tier=tier))
+        budget.validate_rules(self.body(slot_full=None))  # stored rules up to v15 have neither field
+
+    def test_ac14_a_resume_is_never_rerouted(self):
+        task = {"id": "t-resume", "agent": "claude", "model": self.SONNET, "kind": "review", "node_id": "master",
+                "account": self.ACCOUNT, "budget_key": "claude:claude-sonnet-*"}
+        with mock.patch.object(budget, "current_rules", return_value=self.body()), \
+                mock.patch.object(budget, "running_count", side_effect=lambda key, *a, **k: 99 if "sonnet" in key else 0):
+            verdict = budget.admission(task)
+        self.assertEqual((verdict["outcome"], verdict["wait"]), ("defer", "slot"))
 
 
 class StaticChecks(unittest.TestCase):

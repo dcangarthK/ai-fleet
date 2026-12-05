@@ -191,6 +191,20 @@ export function RulesEditor() {
                       <option value="refuse">refuse</option>
                     </Select>
                   )}</Field>
+                  <Field label="When every slot of a model is taken">{(p) => (
+                    <Select {...p} value={form.on_slot_full} onChange={(e) => set({ on_slot_full: e.target.value as RulesForm["on_slot_full"] })}>
+                      <option value="wait">wait for a slot</option>
+                      <option value="fallback">send to a fallback that is free now</option>
+                    </Select>
+                  )}</Field>
+                  <Field label="Slot-full moves go no higher than">{(p) => (
+                    <Select {...p} value={form.slot_max_tier} onChange={(e) => set({ slot_max_tier: e.target.value as RulesForm["slot_max_tier"] })}>
+                      <option value="cheap">cheap tier</option>
+                      <option value="standard">standard tier</option>
+                      <option value="premium">premium tier</option>
+                      <option value="scarce">scarce tier</option>
+                    </Select>
+                  )}</Field>
                   <Field label="Limit scope">{(p) => (
                     <Select {...p} value={form.limit_scope} onChange={(e) => set({ limit_scope: e.target.value as RulesForm["limit_scope"] })}>
                       <option value="auto">automatic (Claude: whole account, Codex: per model)</option>

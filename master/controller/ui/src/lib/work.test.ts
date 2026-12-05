@@ -106,3 +106,29 @@ describe("task B helpers", () => {
     expect(w.rule).toMatch(/builder/);
   });
 });
+
+// docs/SPEC-dashboard-fixes-2.md E7: /api/work sends one entry per RUN; only a task's current run can need the owner.
+import { groupOf, needsOwnerCount, workSummary } from "./work";
+describe("needs-you counts current runs only", () => {
+  const run = (id: string, state: string, current?: boolean) => ({
+    id, title: "t", agent: "claude", model: null, link: null, state, display: { tone: "attention", label: "x" }, failure_reason: null,
+    started_at: null, ended_at: null, resolution: null, superseded_by: null, ...(current === undefined ? {} : { current }),
+  });
+  const item = (root: string, attempts: ReturnType<typeof run>[], tone = "ok"): WorkItem =>
+    ({ root_id: root, title: root, outcome: null, display: { tone, label: "x" }, updated_at: 1, attempts }) as unknown as WorkItem;
+
+  it("earlier blocked runs of a task now in review add nothing and do not put it in needs", () => {
+    const w = item("r", [run("t-1", "blocked", false), run("t-1", "blocked", false), run("t-1", "review", true)], "ok");
+    expect(needsOwnerCount([w])).toBe(0);
+    expect(groupOf(w)).not.toBe("needs");
+    expect(workSummary([w])).toContain("0 need you");
+  });
+  it("a task whose current run is blocked counts exactly once, however many earlier runs it has", () => {
+    const w = item("r", [run("t-1", "blocked", false), run("t-1", "awaiting_approval", false), run("t-1", "blocked", false), run("t-1", "blocked", true)]);
+    expect(needsOwnerCount([w])).toBe(1);
+    expect(groupOf(w)).toBe("needs");
+  });
+  it("an entry without `current` still counts", () => {
+    expect(needsOwnerCount([item("r", [run("t-1", "blocked")])])).toBe(1);
+  });
+});

@@ -419,7 +419,7 @@ class HandoffTests(HandoffBase):
         self.assertEqual(self.get(new)["profile"], "spare")
 
     def test_a_supervised_handoff_still_needs_approval(self):
-        src = self.build(mode="supervised", gate=None)  # a gate needs auto-edit; supervised needs approval
+        src = self.build(mode="supervised", gate=None, no_gate_reason="supervised: no gate")  # a gate needs auto-edit; supervised needs approval
         self.c.post(f"/api/tasks/{src['id']}/approve", headers=W)
         self.limit(src["id"])
         [new] = self.children(src["id"])

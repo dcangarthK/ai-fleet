@@ -573,6 +573,8 @@ async def lifespan(_: FastAPI):
                   asyncio.create_task(evaluations.worker()), asyncio.create_task(pipeline_loop()), asyncio.create_task(batch_loop()),
                   asyncio.create_task(retention_loop()), asyncio.create_task(handoff.resume_loop()),
                   asyncio.create_task(live.sweep_loop())]
+    import disk_guard  # T3
+    background.append(asyncio.create_task(disk_guard.loop()))
     if tasks.POLL_SECONDS > 0:  # FLEET_TASK_POLL_SECONDS=0 turns the task poll off; tests then drive ticks themselves
         background.append(asyncio.create_task(tasks.poll_loop()))
         background.append(asyncio.create_task(leader.loop()))
@@ -2030,6 +2032,8 @@ async def _pipeline_actions(p: dict, actions: list[dict]) -> dict:
             task = await tasks.create_task(tasks.TaskIn(
                 agent=p["builder"]["agent"], model=p["builder"].get("model"), prompt=p["spec"], title=p["title"], mode=p["mode"],
                 repo=p.get("repo"), gate=p.get("gate"), node=p["builder"].get("node"), worktree=True,
+                # T5.2: a pipeline created without a gate still starts; say why the build has none
+                no_gate_reason=None if p.get("gate") else "pipeline created without a gate",
                 trusted_bypass=bool(p.get("bypass")), kind="build", effort=p["builder"].get("effort"),
             ))
             p["build_task"] = task["id"]
@@ -3015,6 +3019,9 @@ def serve() -> None:
     `tailscale serve` (tokens always required). auth.access_control tells them apart by port."""
     import socket
     import uvicorn
+    import disk_guard
+    from store import DB_PATH
+    disk_guard.single_instance(DB_PATH)  # T3: exits 3 before the DB is opened if another controller holds it
     sockets = []
     for port in (int(os.environ.get("FLEET_PORT", "8700")), auth.PUBLIC_PORT):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

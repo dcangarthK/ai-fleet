@@ -71,7 +71,7 @@ class BashRules(unittest.TestCase):
         for r in ("ls:*", "cat:*", "head:*", "tail:*", "wc:*", "grep:*", "diff:*", "pwd",
                   "npm ci --ignore-scripts", "npm run build"):
             self.assertIn("Bash(" + r + ")", rules)
-        for r in ("sed:*", "sed -n:*", "rg:*", "npm run:*", "echo", "echo:*", "test", "test:*", "find", "find:*"):
+        for r in ("sed:*", "npm run:*", "echo", "echo:*", "test", "test:*", "find"):  # sed -n, rg, find:* are T4 (test_worker_bash_t4)
             self.assertNotIn("Bash(" + r + ")", rules)
         self.assertNotIn("Bash", rules)
 

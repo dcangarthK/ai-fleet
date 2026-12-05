@@ -358,6 +358,7 @@ class ModelGuardHttpTests(unittest.TestCase):
 
     def test_opus_build_at_high_is_admitted_without_override(self):
         r = self.c.post("/api/tasks", json={"prompt": "x", "agent": "claude", "model": OPUS, "kind": "build",
+                                            "no_gate_reason": "read-only task runs no gate",
                                             "effort": "high", "mode": "read-only", "worktree": False}, headers=W)
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()["effort"], "high")

@@ -548,7 +548,8 @@ def machine_row(node: dict, now: float) -> dict:
 ALERT_TYPES = ("task.awaiting_approval", "task.blocked", "task.failed", "budget.limit", "budget.rules_invalid",
                "budget.limit_unrecognised", "node.swap_high", "node.disk_low", "node.runner_offline",
                "task.escalated", "task.overrun", "task.stall_alert",
-               "service.alert", "service.restart_failed")  # Part E: a stall left for the owner; a run past 80% of its time
+               "service.alert", "service.restart_failed",
+               "fleet.disk_low")  # T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time
 
 
 TASK_ALERT_STATE = {"task.failed": "failed", "task.blocked": "blocked", "task.awaiting_approval": "awaiting_approval",
@@ -643,6 +644,12 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                     pass  # the stored rules are invalid now, and this event is for that version
                 else:
                     by = "rules_valid"
+            elif r["type"] == "fleet.disk_low":  # T3: open until the guard reports it cleared
+                if (r["type"],) in seen:
+                    continue
+                seen.add((r["type"],))
+                if data.get("state") == "cleared":
+                    by = "disk_recovered"
             elif r["type"].startswith("node."):
                 node = data.get("node") if isinstance(data.get("node"), str) else None
                 if (r["type"], node) in seen:

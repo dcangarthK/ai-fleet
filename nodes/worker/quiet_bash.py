@@ -184,6 +184,222 @@ def cd_decision(cmd, payload):
     return "rewrite", target, m.group(2), m.group(3).strip()
 
 
+# T4 (docs/SPEC-tandem-audit-fixes-2026-12-05.md): the new read-only rules are broad prefixes, so this hook refuses
+# the flags that would make them write or run something.
+FIND_ACTIONS = frozenset(("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"))
+FIND_VALUE_FLAGS = frozenset(("-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex",
+                              "-lname", "-ilname", "-newer", "-type", "-xtype", "-perm", "-user", "-group", "-size",
+                              "-mtime", "-atime", "-ctime", "-mmin", "-amin", "-cmin", "-maxdepth", "-mindepth"))
+SED_PRINT_RE = re.compile(r"^(\d+|\$)(,(\d+|\$))?p$")
+RG_EXEC_FLAGS = ("--pre", "--hostname-bin", "-z", "--search-zip")
+SEGMENT_SEPS = re.compile(r"[;&|]")
+
+
+def deny(reason):
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+def _segment_tokens(seg):
+    """Command words of one segment: shlex words, with leading VAR=x and `env` dropped. None if it cannot be parsed."""
+    try:
+        toks = shlex.split(seg)
+    except ValueError:
+        return None
+    while toks and re.match(r"^\w+=", toks[0]):
+        toks.pop(0)
+    return toks
+
+
+def find_refusal(cmd):
+    """A reason string when a `find`, `sed -n`, `rg` or `mkdir` segment of cmd has a flag that writes or runs
+    something; else None. Looked at every segment of a chain, so `ls; find . -delete` is caught."""
+    for seg in split_segments(cmd or ""):
+        toks = _segment_tokens(seg)
+        if toks is None:
+            if re.match(r"^\s*(?:\w+=\S*\s+)*(find|sed|rg)(?=\s)", seg):
+                return "%s command the quiet_bash hook cannot parse" % seg.split()[0]
+            continue
+        if not toks:
+            continue
+        head = toks[0]
+        if head == "find":
+            skip = False
+            for t in toks[1:]:
+                if skip:
+                    skip = False
+                elif t.lower() in FIND_ACTIONS:
+                    return "find %s is not allowed (it writes or runs commands)" % t
+                elif t.lower() in FIND_VALUE_FLAGS:
+                    skip = True
+        elif head == "sed" and len(toks) > 1 and toks[1] == "-n":
+            if len(toks) < 3 or not SED_PRINT_RE.match(toks[2]) or any(t.startswith("-") for t in toks[3:]):
+                return "only `sed -n <N>p` or `sed -n <N>,<M>p` is allowed (no -i, -e, -f, w or e commands)"
+        elif head == "rg":
+            if any(t == f or t.startswith(f + "=") for t in toks[1:] for f in RG_EXEC_FLAGS):
+                return "rg --pre, --hostname-bin and -z/--search-zip run external programs"
+    return None
+
+
+_SAFE_REDIRECT_RE = re.compile(r"(?<![\w>&])(?:(?:[12&]?>>?|>\|)[ \t]*/dev/null|[12]?>&[12])(?=[ \t;|&]|$)")
+REDIRECT_ASK = {"hookSpecificOutput": {
+    "hookEventName": "PreToolUse", "permissionDecision": "ask",
+    "permissionDecisionReason": "output redirection to a file, tee, or command/process substitution or here-string; only 2>&1, >&2 and >/dev/null run unasked"}}
+
+
+def _unquoted(cmd):
+    """cmd with the inside of quotes (and backslash-escaped chars) replaced by `_`, so `>` in quotes is not seen."""
+    out, quote, i = [], None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < len(cmd):
+                out.append("__")
+                i += 2
+                continue
+            out.append(c if c == quote else "_")
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+        elif c == "\\" and i + 1 < len(cmd):
+            out.append("__")
+            i += 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def file_redirect(cmd):
+    """True when cmd has an unquoted output redirect other than 2>&1, >&2, >/dev/null or 2>/dev/null (security fix
+    for T4: the broad Bash(find:*)/Bash(rg:*)/... prefix rules would otherwise let `find . > ~/x` write anywhere)."""
+    return ">" in _SAFE_REDIRECT_RE.sub(" ", _unquoted(cmd or ""))
+
+
+def _outside_single_quotes(cmd):
+    """cmd with single-quoted text blanked; double quotes are kept because the shell still expands $( and ` there."""
+    out, quote = [], None
+    for c in cmd:
+        if quote:
+            out.append(c if c == quote else "_")
+            if c == quote:
+                quote = None
+        elif c == "'":
+            quote = c
+            out.append(c)
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+SHELL_EXPANSIONS = ("$(", "`", "<(", ">(", "<<")
+
+
+def shell_expansion(cmd):
+    """True when cmd has, outside single quotes, command/process substitution or a here-string/here-doc (Codex
+    re-review: `cat x >/dev/null$(touch p)` ran unasked under Bash(cat:*))."""
+    s = _outside_single_quotes(cmd or "")
+    return any(x in s for x in SHELL_EXPANSIONS)
+
+
+def tee_writes(cmd):
+    """True when a `tee` segment names any target other than /dev/null (tee is a writer)."""
+    for seg in split_segments(cmd or ""):
+        toks = _segment_tokens(seg)
+        if toks is None:
+            if re.search(r"(^|\s)tee(\s|$)", seg):
+                return True
+            continue
+        if toks and toks[0] == "tee" and any(t != "/dev/null" for t in toks[1:] if not t.startswith("-")):
+            return True
+        if toks and toks[0] == "tee" and len(toks) == 1:
+            continue
+    return False
+
+
+def mkdir_outside(cmd, base, root):
+    """True when a `mkdir` segment names a directory that resolves outside the worktree root (or can't be judged)."""
+    for seg in split_segments(cmd or ""):
+        toks = _segment_tokens(seg)
+        if not toks or toks[0] != "mkdir":
+            continue
+        for t in toks[1:]:
+            if t.startswith("-"):
+                continue
+            if any(c in CD_UNSAFE for c in t):
+                return True
+            target = os.path.realpath(os.path.join(base, t))
+            if target != root and not target.startswith(root + os.sep):
+                return True
+    return False
+
+
+GIT_C_RE = re.compile(r"(^|[;&]\s*)git\s+-C\s+('[^']*'|\"[^\"]*\"|[^\s;&|'\"]+)\s+(?=[^\s-]|$)")
+
+
+def rewrite_git_c(cmd, base, root):
+    """`git -C <path> <rest>` becomes `git <rest>` when <path> resolves (symlinks included) to the worktree root or a
+    folder inside it. Any other path, and any `-C` not directly after `git`, is left as it is. The static rules then
+    judge `git <rest>`, so push, remote and config stay refused. Only for commands strict_ok accepts."""
+    if "-C" not in (cmd or "") or not strict_ok(cmd):
+        return cmd
+
+    def sub(m):
+        raw = m.group(2)
+        if raw[0] in "'\"":
+            raw = raw[1:-1]
+        if not raw or raw.startswith("-") or any(c in CD_UNSAFE for c in raw):
+            return m.group(0)
+        target = os.path.realpath(os.path.join(base, raw))
+        if target != root and not target.startswith(root + os.sep):
+            return m.group(0)
+        return m.group(1) + "git "
+    return GIT_C_RE.sub(sub, cmd)
+
+
+def granted_rules():
+    """The Bash rules this job was actually granted: permissions.allow of the settings file the runner rendered into
+    the job dir (so supervised mode, which grants nothing, and a policy that narrows the rules are both respected).
+    Empty when the file is missing or unreadable: no chain is ever auto-allowed on a guess."""
+    d = os.environ.get("FLEET_JOB_DIR")
+    if not d:
+        return []
+    try:
+        with open(os.path.join(d, "settings.json"), encoding="utf-8") as f:
+            allow = json.load(f)["permissions"]["allow"]
+        return [r for r in allow if isinstance(r, str) and r.startswith("Bash(") and r.endswith(")")]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def rule_allows(part, rules):
+    for r in rules:
+        body = r[5:-1]
+        if body.endswith(":*"):
+            prefix = body[:-2]
+            if part == prefix or part.startswith(prefix + " "):
+                return True
+        elif part == body:
+            return True
+    return False
+
+
+def chain_allowed(body, rules):
+    """True for a chain of two or more parts joined only by `;` or `&&`, where every part matches a granted rule.
+    Needs strict_ok (no pipes, `||`, `&`, substitution, redirects, newlines). One unmatched part leaves the whole
+    chain to the normal permission check."""
+    if not rules or not strict_ok(body) or "|" in body:
+        return False
+    parts = [p.strip() for p in split_segments(body)]
+    parts = [p for p in parts if p]
+    if len(parts) < 2:
+        return False
+    return all(rule_allows(re.sub(r"\s+2>&1$", "", p), rules) for p in parts)
+
+
 def job_dir():
     global _private_dir
     d = os.environ.get("FLEET_JOB_DIR")
@@ -396,10 +612,17 @@ def hook_output(payload):
         return {"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny",
             "permissionDecisionReason": "use the Write/Edit tool, not a heredoc"}}
+    refusal = find_refusal(cmd)
+    if refusal:
+        return deny(refusal)
+    if file_redirect(cmd) or shell_expansion(cmd) or tee_writes(cmd):
+        return REDIRECT_ASK
     action, target, sep, rest = cd_decision(cmd, payload)
     if action == "ask":
         return CD_ASK
     prefix, body = "", cmd
+    root = worktree_root(payload)
+    base = os.path.realpath(payload.get("cwd") or os.getcwd())
     if action == "rewrite":
         if not strict_ok(rest):
             return CD_REST_ASK
@@ -407,7 +630,13 @@ def hook_output(payload):
             prefix, body = "", rest  # spec G2.1: cd to the root itself is a no-op
         else:
             prefix, body = "cd %s %s " % (shlex.quote(target), sep), rest
+        base = target
         wstate = wrapper_state(body)
+    if mkdir_outside(body, base, root):
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "ask",
+            "permissionDecisionReason": "mkdir outside the task worktree (or a path the hook cannot judge)"}}
+    body = rewrite_git_c(body, base, root)
     if wstate and wstate[0] == "bad":
         return WRAPPER_ASK
     new = dict(ti)
@@ -426,10 +655,17 @@ def hook_output(payload):
         new["command"] = prefix + (rewrite_command(body, new_log_path()) if can_wrap(body) else body)
     else:
         new["command"] = prefix + body
-    if new["command"] == cmd and action != "rewrite":
+    if new["command"] == cmd and action != "rewrite" and not chain_allowed(body, granted_rules()):
         return None
-    # updatedInput only: no permissionDecision, so normal permission rules still apply
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}
+    out = {"hookEventName": "PreToolUse", "updatedInput": new}
+    # T4.3: a `;`/`&&` chain whose every part matches a granted rule runs unasked. Otherwise no permissionDecision,
+    # so the normal permission rules still apply (Claude Code checks each part of a chain itself).
+    # The kept leading cd must itself be granted, or the hook would approve a cd the policy never allowed.
+    if chain_allowed(body, granted_rules()) and (not prefix or rule_allows("cd " + shlex.quote(target),
+                                                                           granted_rules())):
+        out["permissionDecision"] = "allow"
+        out["permissionDecisionReason"] = "every part of the chain matches a granted Bash rule"
+    return {"hookSpecificOutput": out}
 
 
 def main(argv):

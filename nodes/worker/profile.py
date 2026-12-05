@@ -29,7 +29,7 @@ BASH_RULES = [
     "Bash(npx vitest:*)", "Bash(python3 -m unittest:*)", "Bash(npm test)",
     # Local git only (playbook 3.4). No blanket git:*, so push, remote, config, reset, clean stay ask-first.
     "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)", "Bash(git commit:*)",
-    # Read-only inspection and the two fixed npm commands (not sed, rg, npm run:*, echo, test or find).
+    # Read-only inspection and the two fixed npm commands (not npm run:*, echo or test; sed, rg and find are in the T4 block below).
     "Bash(ls:*)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(grep:*)",
     "Bash(diff:*)", "Bash(pwd)", "Bash(npm ci --ignore-scripts)", "Bash(npm run build)",
     # G2: `cd` (quiet_bash strips a leading in-worktree cd and leaves out-of-tree ones alone) and typecheck/lint.
@@ -44,6 +44,11 @@ BASH_RULES = [
     "Bash(xcrun --find:*)",
     # Local git merge/branch/show: stalled Tandem tasks needed merges; still no push/reset/clean (2026-11-26).
     "Bash(git merge:*)", "Bash(git branch:*)", "Bash(git show:*)",
+    # T4 (docs/SPEC-tandem-audit-fixes-2026-12-05.md; Tandem tasks were denied these on 2026-12-05). Read-only or
+    # local. quiet_bash.py refuses find -exec/-execdir/-ok/-okdir/-delete/-fprint*, sed that is not a plain `-n Np`
+    # print, rg --pre, and mkdir outside the worktree. `npm ci` stays only as the fixed --ignore-scripts form above.
+    "Bash(sed -n:*)", "Bash(find:*)", "Bash(rg:*)", "Bash(mkdir -p:*)",
+    "Bash(git rev-parse:*)", "Bash(git ls-files:*)", "Bash(git worktree list:*)",
 ]
 
 # Placeholder in settings-*.json hook commands; the runner substitutes the absolute path of quiet_bash.py.

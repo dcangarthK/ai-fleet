@@ -422,7 +422,10 @@ def chain_root(task: dict) -> dict:
     seen = set()
     while task["id"] not in seen and (task.get("launch_extra") or {}).get("continue_job") and task.get("parent_id"):
         seen.add(task["id"])
-        task = task_state.get_task(task["parent_id"])
+        try:
+            task = task_state.get_task(task["parent_id"])
+        except HTTPException:  # a missing parent ends the walk at the last task found
+            break
     return task
 
 

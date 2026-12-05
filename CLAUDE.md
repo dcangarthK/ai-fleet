@@ -80,7 +80,7 @@ Paid models share account limits with the owner's own use. Spend them where they
 
 **Source of truth: the console's Budget page** (`/app/budget`, rules versioned in `fleet.db`). The controller enforces
 those rules on every task (kind allowed per model, limits, concurrency, prompt size); the table below is the intent.
-Name `kind` on every `spawn_task` (build, fix, review, re_review, final_review, security_review, merge, benchmark,
+Name `kind` on every `spawn_task` (build, fix, review, re_review, final_review, security_review, audit, merge, benchmark,
 check, draft, test). `budget_override` is the owner's (admin) decision; the orchestrator's operate scope can't use it.
 `fleet_status` returns each paid model's budget status (OK, limited until, at soft budget).
 **Watch it live on the console's Live page** (`/app/live`): who runs what on which account, queue, chains, accounts,

@@ -180,7 +180,8 @@ class ContextCappedTests(ResumeBase):
     def test_a_refused_scheduled_restart_ends_in_error_not_a_retry(self):
         task = self.audit(130_000)
         with db() as c:
-            c.execute("UPDATE tasks SET state='queued' WHERE id=?", (task["id"],))
+            c.execute("UPDATE tasks SET state='queued', not_before=? WHERE id=?",
+                      (time.time() + 3600, task["id"]))  # try_start leaves it alone; the test calls restart_requeued
         self.assertFalse(self.c.portal.call(capacity.restart_requeued, tasks.get_task(task["id"])))
         stored = tasks.get_task(task["id"])
         self.assertEqual(stored["state"], "failed")

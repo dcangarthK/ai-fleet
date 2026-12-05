@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/orchestrator_guard.py\"", "timeout": 2}]}],
+    "PreToolUse": [
+      {"matcher": "mcp__local-llm__spawn_task", "hooks": [{"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/orchestrator_guard.py\"", "timeout": 2}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/orchestrator_guard.py\"", "timeout": 2}]}
+    ]
+  }
+}

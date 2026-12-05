@@ -31,10 +31,18 @@ class LeaderBase(HandoffBase):
             c.execute("DELETE FROM leader")
         super().tearDown()
 
+    def age_plan_writes(self):
+        """S1: a write inside LEAD_QUIET_SECONDS holds the item. These leader tests are about item choice and
+        tick behaviour, so store the write as if its session had already gone quiet."""
+        with db() as c:
+            c.execute("UPDATE plan_items SET updated_at=?",
+                      (time.time() - leader.LEAD_QUIET_SECONDS - 1,))
+
     def plan(self, steps=None):
         body = {"items": [{"work_item": "w-1", "next_steps": steps or ["delegate build"], "status": "open"}]}
         response = self.c.put("/api/plan", json=body, headers={"X-Fleet": "1", "X-Fleet-Scope": "operate"})
         self.assertEqual(response.status_code, 200, response.text)
+        self.age_plan_writes()
         return response.json()
 
     def tick(self):
@@ -151,6 +159,7 @@ class LeaderTests(LeaderBase):
         body = {"items": [{"work_item": build["id"], "next_steps": [], "status": "pending_review"},
                           {"work_item": "w-1", "next_steps": ["delegate build"], "status": "open"}]}
         self.assertEqual(self.c.put("/api/plan", json=body, headers={"X-Fleet": "1", "X-Fleet-Scope": "operate"}).status_code, 200)
+        self.age_plan_writes()
         leader.handoff.resources = lambda **_: [slot("claude", SONNET), slot("codex", "gpt-5.6-terra")]
         original = leader.tasks.create_task
 
@@ -238,9 +247,19 @@ class LeaderItemChoiceTests(LeaderBase):
     def setUp(self):
         super().setUp()
         leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        # The controller's background leader.loop ticks every 3 s on the real clock (controller.lifespan). Between a
+        # test's steps it would act on its own: e.g. replace a lead the test just limited, so the test's replacing
+        # child got 409 "already resolved". loop() looks tick up by name each round, so these tests drive the only
+        # ticks.
+        self.real_tick = leader.tick
+
+        async def idle(now=None):
+            return None
+        leader.tick = idle
         self.base = self.lead_count()
 
     def tearDown(self):
+        leader.tick = self.real_tick
         with db() as c:  # tasks on these items would keep the leader off them in the next test
             c.execute("DELETE FROM tasks WHERE work_item IN ('w-1','w-2','w-a','w-b')")
         super().tearDown()
@@ -251,6 +270,11 @@ class LeaderItemChoiceTests(LeaderBase):
                           for n, steps, status in items]}
         response = self.c.put("/api/plan", json=body, headers=self.H)
         self.assertEqual(response.status_code, 200, response.text)
+        self.age_plan_writes()
+
+    def written(self, at):
+        with db() as c:
+            c.execute("UPDATE plan_items SET updated_at=? WHERE work_item='w-1'", (at,))
 
     def work(self, item, state="working", created=None, ended=None, kind="build"):
         task = self.build(work_item=item)
@@ -260,7 +284,7 @@ class LeaderItemChoiceTests(LeaderBase):
         return task["id"]
 
     def at(self, now):
-        return self.c.portal.call(leader.tick, now)
+        return self.c.portal.call(self.real_tick, now)
 
     def settle_lead(self, task_id, reason="error"):
         with db() as c:
@@ -295,6 +319,29 @@ class LeaderItemChoiceTests(LeaderBase):
         self.plan()
         self.work("w-1", kind="lead")
         self.assertIsNotNone(self.at(time.time()))
+
+    # docs/SPEC-session-audit-fixes-2026-12-06.md S1.1: a recent plan write holds the item.
+    def test_s1_recent_plan_write_gets_no_lead(self):
+        self.plan()
+        now = time.time()
+        self.written(now - 5 * 60)
+        self.assertIsNone(self.at(now))
+        self.assertEqual(self.lead_count(), self.base)
+
+    def test_s1_plan_write_older_than_the_quiet_window_gets_a_lead(self):
+        self.plan()
+        now = time.time()
+        self.written(now - 31 * 60)
+        self.assertIsNotNone(self.at(now))
+        self.assertEqual(self.lead_count(), self.base + 1)
+
+    def test_s1_plan_write_while_a_lead_ran_is_still_eligible(self):
+        self.plan()
+        now = time.time()
+        self.work("w-1", kind="lead", created=now - 10 * 60, ended=None)
+        self.written(now - 5 * 60)
+        self.assertIsNotNone(self.at(now))
+        self.assertEqual(self.lead_count(), self.base + 2)  # the manual lead and the one this tick starts
 
     def halt_on_b(self):
         self.put_items([("w-a", ["x"], "blocked"), ("w-b", ["y"], "open")])
@@ -369,6 +416,14 @@ class LeaderItemChoiceTests(LeaderBase):
         self.assertIsNone(self.at(time.time()))
         self.assertEqual(self.lead_count(), self.base)
 
+    def test_s1_lead_that_ended_before_the_write_does_not_release_the_hold(self):
+        self.plan()
+        now = time.time()
+        self.work("w-1", state="done", created=now - 20 * 60, ended=now - 10 * 60, kind="lead")
+        self.written(now - 5 * 60)
+        self.assertIsNone(self.at(now))
+        self.assertEqual(self.lead_count(), self.base + 1)  # only the ended lead made above
+
     def test_m5_halted_flag_is_cleared_when_the_session_task_is_active_again(self):
         self.plan()
         now = time.time()
@@ -402,7 +457,8 @@ class LeaderItemChoiceTests(LeaderBase):
         with db() as c:
             c.execute("UPDATE tasks SET resets_at=? WHERE id=?", (now + 3600, root))
         leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra"), slot("claude", SONNET)]
-        child = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None, parent_id=root, replaces=root)
+        child = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None, parent_id=root,
+                        replaces=root)
         self.at(now + 1)
         self.assertEqual(leader.record()["session_task_id"], child["id"])
         self.at(now + 2)  # adopting again on a later tick must not count it twice
@@ -431,6 +487,35 @@ class LeaderItemChoiceTests(LeaderBase):
         for n in range(3):
             self.adopt_round(now + n * 100, n, "limit" if n == 0 else "error")
         self.assertIsNotNone(self.at(now + 500))
+
+
+class PlanWarningTests(LeaderBase):
+    """S1.2: warn when an item that names the owner is stored open."""
+    H = {"X-Fleet": "1", "X-Fleet-Scope": "operate"}
+    WARNING = ("w-1 is open but a next step names the owner; store it blocked or the leader may start a paid lead")
+
+    def write(self, steps, status="open"):
+        body = {"items": [{"work_item": "w-1", "next_steps": steps, "status": status}]}
+        response = self.c.put("/api/plan", json=body, headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_open_item_naming_the_owner_warns(self):
+        self.assertEqual(self.write(["Awaiting the OWNER decision"])["warnings"], [self.WARNING])
+
+    def test_blocked_item_naming_the_owner_does_not_warn(self):
+        self.assertEqual(self.write(["Awaiting the OWNER decision"], status="blocked")["warnings"], [])
+
+    def test_open_item_without_owner_text_does_not_warn(self):
+        self.assertEqual(self.write(["delegate build"])["warnings"], [])
+
+    def test_update_route_warns_for_an_open_owner_waiting_item(self):
+        initial = self.write(["delegate build"])
+        response = self.c.put("/api/plan/w-1", json={"next_steps": ["waiting on owner"], "status": "open",
+                                                      "revision": initial["items"][0]["revision"]},
+                             headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["warnings"], [self.WARNING])
 
 
 def json_len(raw):

@@ -2010,10 +2010,10 @@ class JobManager:
                 raise HttpError(400, "gate profile executable is unavailable")
             argv[0] = executable
             return {"profile": value, "argv": argv, "raw": False, "cmd": shlex.join(argv),
-                    "state": "pending", "exit_code": None, "output_tail": ""}
+                    "state": "pending", "exit_code": None, "output_tail": "", "commit": None}
         if self.allow_raw_gates and not args:
             return {"profile": None, "argv": None, "raw": True, "cmd": value,
-                    "state": "pending", "exit_code": None, "output_tail": ""}
+                    "state": "pending", "exit_code": None, "output_tail": "", "commit": None}
         self.audit("gate_denied", "unknown gate profile")
         if GATE_PROFILE.fullmatch(value):
             raise HttpError(400, "unknown gate profile %s; raw gate commands are disabled on this node" % value)
@@ -3634,6 +3634,16 @@ class JobManager:
                 # Must not raise: the caller is a finally-path that frees the gate thread id. Leave a trace on stderr.
                 print("gate save/audit failed for %s: %s" % (job.get("id"), error_line(audit_exc)), file=sys.stderr)
 
+    def _gate_commit(self, job):
+        """HEAD of the job's worktree when the gate starts; None on any failure (never breaks the gate)."""
+        try:
+            result = subprocess.run(["git", "-C", job["cwd"], "rev-parse", "HEAD"],
+                                    capture_output=True, text=True, timeout=10)
+            value = result.stdout.strip()
+            return value if result.returncode == 0 and value else None
+        except Exception:
+            return None
+
     def _start_gate(self, job):
         gate = job["gate"]
         if (gate.get("raw") is True or not gate.get("argv")) and not self.allow_raw_gates:
@@ -3641,10 +3651,11 @@ class JobManager:
                          "output_tail": "raw gate commands are disabled on this node"})
             self._save(job)
             return
+        commit = self._gate_commit(job)
         with self.lock:
             if gate.get("state") == "running" or job["id"] in self.gate_threads:
                 return
-            gate.update({"state": "running", "exit_code": None, "output_tail": ""})
+            gate.update({"state": "running", "exit_code": None, "output_tail": "", "commit": commit})
             self.gate_threads.add(job["id"])
             try:
                 self._save(job)
@@ -4325,7 +4336,8 @@ class JobManager:
                 "run_started_at": now(), "group_gone": None,
             })
             if job.get("gate"):
-                job["gate"].update({"state": "pending", "exit_code": None, "output_tail": "", "restarts": 0})
+                job["gate"].update({"state": "pending", "exit_code": None, "output_tail": "", "restarts": 0,
+                                    "commit": None})
             self._save(job)
             try:
                 self._launch(job, text, job["allowed_tools"], True)

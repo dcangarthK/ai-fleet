@@ -4,6 +4,7 @@
 All unexpected failures deliberately fail open.  A hook must never prevent work
 because its local state or the fleet controller is unavailable.
 """
+import fcntl
 import json
 import os
 import re
@@ -34,6 +35,30 @@ def fleet_dir() -> Path:
 
 def state_path() -> Path:
     return fleet_dir() / "orchestrator-sessions.json"
+
+
+LOCK_TIMEOUT_SECONDS = 1.5
+
+
+class LockTimeout(Exception):
+    pass
+
+
+def acquire_lock(timeout: float = LOCK_TIMEOUT_SECONDS):
+    """Exclusive flock on the state lock file; polls non-blocking so a stuck holder cannot hang the hook."""
+    directory = fleet_dir()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle = open(directory / "orchestrator-sessions.lock", "a+")
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                raise LockTimeout("state lock busy")
+            time.sleep(0.02)
 
 
 def log(message: str) -> None:
@@ -263,13 +288,16 @@ def handle_merge(payload: dict, state: dict, sid: str, now: float) -> int:
     if gate_state(task) != "passed":
         return message(f"gate did not pass for {task_id}", 2)
     task_branch = task.get("branch") if isinstance(task.get("branch"), str) else branch
-    # Inert until the runner records the gate commit in gate_result.
     ran_on, head = gate_commit(task), branch_head(repo, task_branch)
     if ran_on and head and ran_on != head:
         return message(f"gate ran on a commit other than {task_branch}'s head", 2)
+    notes = []
+    if not ran_on:
+        notes.append("gate commit unknown: verify the gate ran on the branch head")
     if branch_behind(repo, task_branch):
-        return message("branch is behind main: run the gate on the merged tree before the next merge",
-                       context_event="PreToolUse")
+        notes.append("branch is behind main: run the gate on the merged tree before the next merge")
+    if notes:
+        return message("; ".join(notes), context_event="PreToolUse")
     return 0
 
 
@@ -282,22 +310,35 @@ def main(_argv: list[str]) -> int:
         sid = session_id(payload)
         if not sid:
             return 0
-        state, now = load_state(), time.time()
-        if payload.get("source") == "compact" or payload.get("hook_event_name") == "SessionStart":
-            return handle_compaction(payload, state, sid, now)
-        if payload.get("tool_name") == "mcp__local-llm__spawn_task":
-            return handle_spawn(payload, state, sid, now)
-        if payload.get("tool_name") == "Bash":
-            return handle_merge(payload, state, sid, now)
-        refresh(state, sid, now)
-        save_state(state)
-        return 0
+        try:
+            lock = acquire_lock()
+        except (OSError, LockTimeout) as exc:
+            log(f"fail open: lock unavailable: {exc}")
+            return 0
+        try:
+            return dispatch(payload, sid)
+        finally:
+            lock.close()
     except Exception as exc:  # Hooks must never block work on their own faults.
         log(f"fail open: {exc}")
         return 0
     finally:
         if time.monotonic() - started > HOOK_DEADLINE_SECONDS:
             log("hook exceeded its time budget")
+
+
+def dispatch(payload: dict, sid: str) -> int:
+    """Load, check, update and save state; the caller holds the state lock for the whole call."""
+    state, now = load_state(), time.time()
+    if payload.get("source") == "compact" or payload.get("hook_event_name") == "SessionStart":
+        return handle_compaction(payload, state, sid, now)
+    if payload.get("tool_name") == "mcp__local-llm__spawn_task":
+        return handle_spawn(payload, state, sid, now)
+    if payload.get("tool_name") == "Bash":
+        return handle_merge(payload, state, sid, now)
+    refresh(state, sid, now)
+    save_state(state)
+    return 0
 
 
 if __name__ == "__main__":

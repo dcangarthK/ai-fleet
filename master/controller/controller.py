@@ -2030,6 +2030,8 @@ async def _pipeline_actions(p: dict, actions: list[dict]) -> dict:
             task = await tasks.create_task(tasks.TaskIn(
                 agent=p["builder"]["agent"], model=p["builder"].get("model"), prompt=p["spec"], title=p["title"], mode=p["mode"],
                 repo=p.get("repo"), gate=p.get("gate"), node=p["builder"].get("node"), worktree=True,
+                # T5.2: a pipeline created without a gate still starts; say why the build has none
+                no_gate_reason=None if p.get("gate") else "pipeline created without a gate",
                 trusted_bypass=bool(p.get("bypass")), kind="build", effort=p["builder"].get("effort"),
             ))
             p["build_task"] = task["id"]

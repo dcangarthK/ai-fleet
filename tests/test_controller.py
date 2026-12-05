@@ -1389,12 +1389,24 @@ Imported body.
             FakeRunner.agents["codex"] = None
             self.c.post("/api/refresh", headers=W)
 
+    def test_a_gateless_pipeline_still_starts(self):
+        # T5.2: the builder spawn carries no_gate_reason when the pipeline has no gate, so it isn't refused
+        response = self.c.post("/api/pipelines", json={
+            "title": "No gate", "spec": "x", "repo": "/r/ng", "builder": {"agent": "claude"}, "max_rounds": 1,
+            "reviewers": [{"kind": "agent", "agent": "claude", "model": "claude-fable-5-1"}]}, headers=W)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["state"], "building", response.text)
+        build = self.c.get(f"/api/tasks/{response.json()['build_task']}").json()
+        self.assertIsNone(build["gate"])
+        self.assertEqual(build["placement"]["no_gate_reason"], "pipeline created without a gate")
+        self.c.post(f"/api/pipelines/{response.json()['id']}/cancel", headers=W)
+
     def test_pipeline_loop_isolates_a_failing_pipeline(self):
         p1 = self.c.post("/api/pipelines", json={
-            "title": "A", "spec": "x", "repo": "/r/a", "builder": {"agent": "claude"}, "max_rounds": 1, "gate": "pytest",
+            "title": "A", "spec": "x", "repo": "/r/a", "builder": {"agent": "claude"}, "max_rounds": 1,
             "reviewers": [{"kind": "agent", "agent": "claude", "model": "claude-fable-5-1"}]}, headers=W).json()
         p2 = self.c.post("/api/pipelines", json={
-            "title": "B", "spec": "x", "repo": "/r/b", "builder": {"agent": "claude"}, "max_rounds": 1, "gate": "pytest",
+            "title": "B", "spec": "x", "repo": "/r/b", "builder": {"agent": "claude"}, "max_rounds": 1,
             "reviewers": [{"kind": "agent", "agent": "claude", "model": "claude-fable-5-1"}]}, headers=W).json()
         seen = []
         real_poll, real_secs = controller.poll_pipeline, controller.POLL_SECONDS

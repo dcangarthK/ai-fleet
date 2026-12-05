@@ -33,7 +33,7 @@ NEEDS_APPROVAL = {"supervised", "full"}
 AGENTS = {"claude", "codex", "opencode", "ollama"}
 ROLE_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 ACTIVE = {"queued", "awaiting_approval", "starting", "working"}
-CONTINUATION_PROMPT_MAX = 4096  # Part H 3.3: bytes
+CONTINUATION_PROMPT_MAX = 16384  # T2, 2026-12-05 Tandem audit: bytes
 SETTLED = {"review", "failed", "blocked", "interrupted", "done", "cancelled", "capped"}  # capped: Part H, not a failure
 RESUMABLE = {"review", "failed", "blocked", "interrupted", "capped"}
 
@@ -175,6 +175,8 @@ def job_fields(job: dict, task: dict | None = None) -> dict:
             "usage": json.dumps(job["usage"]) if isinstance(job.get("usage"), dict) else None,
             "num_turns": job.get("num_turns") if isinstance(job.get("num_turns"), int) else None,
             "limits_applied": json.dumps(job["limits_applied"]) if isinstance(job.get("limits_applied"), dict) else None}
+    if job.get("state") == "capped" and isinstance(job.get("cap"), dict):
+        fields["cap"] = json.dumps(job["cap"])
     context = job.get("last_context")
     if isinstance(context, int) and not isinstance(context, bool) and context >= 0:
         fields["last_context"] = context  # kept when the runner (an older one) reports none

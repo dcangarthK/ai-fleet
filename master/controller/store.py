@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     state TEXT, created_at REAL, updated_at REAL, started_at REAL, ended_at REAL,
     session_id TEXT, result TEXT, denials TEXT DEFAULT '[]', gate_result TEXT,
     exit_code INTEGER, branch TEXT, cwd TEXT, runs INTEGER DEFAULT 0, error TEXT,
-    pending_message TEXT, agent_seconds REAL DEFAULT 0, run_started_at REAL);
+    pending_message TEXT, agent_seconds REAL DEFAULT 0, run_started_at REAL,
+    cap TEXT, message_history TEXT DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS instructions (
     scope TEXT, scope_id TEXT, version INTEGER, text TEXT, author TEXT, created_at REAL,
     PRIMARY KEY (scope, scope_id, version));
@@ -143,7 +144,9 @@ MIGRATIONS = {
               # Part G 4: a queued task that failed on a limit waits until this time (the limit's reset)
               "not_before": "REAL",
               # work-item linkage (docs/SPEC-controller-intelligence.md C3): nullable; task admission writes it
-              "work_item": "TEXT"},
+              "work_item": "TEXT",
+              # T2, 2026-12-05 Tandem audit: runner cap and durable owner follow-up messages.
+              "cap": "TEXT", "message_history": "TEXT DEFAULT '[]'"},
     # the run's budget identity and, for a usage-limit failure, when it resets: the breaker's evidence, which
     # later cancelling, completing or resuming of the task cannot erase; `account` is whose limit it was
     # (null on older rows, which then hold every account of the agent)

@@ -832,16 +832,17 @@ class BudgetApiTests(unittest.TestCase):
         t = self.ok(agent="claude", kind="draft")
         self.assertIn("default_model", t["placement"])  # a new kind-without-model task always stores the key
 
-    def test_a_continuation_prompt_over_4_kb_is_refused(self):
+    def test_a_continuation_prompt_over_its_limit_is_refused(self):
         first = self.ok(agent="claude", kind="build", mode="read-only", worktree=True)
         self.settle_all()
         big = self.post(agent="claude", kind="build", continue_job=first["id"], replaces=first["id"], worktree=True,
-                        prompt="x" * 4097)
+                        prompt="x" * (tasks.CONTINUATION_PROMPT_MAX + 1))
         self.assertEqual(big.status_code, 400, big.text)
-        self.assertIn("4 KB", big.text)
+        limit_message = f"under {tasks.CONTINUATION_PROMPT_MAX // 1024} KB"
+        self.assertIn(limit_message, big.text)
         small = self.post(agent="claude", kind="build", continue_job=first["id"], replaces=first["id"],
-                          worktree=True, prompt="x" * 4096)
-        self.assertNotIn("4 KB", small.text)  # the size check passes; other admission rules are not under test
+                          worktree=True, prompt="x" * tasks.CONTINUATION_PROMPT_MAX)
+        self.assertNotIn(limit_message, small.text)  # other admission rules are not under test
 
     def test_tasks_record_the_profile_and_account_label_when_known(self):
         plain = self.ok(agent="codex", kind="build", gate="pytest")

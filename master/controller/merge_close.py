@@ -33,7 +33,8 @@ _failed_seen: set[str] = set()  # tasks whose auto_close_failed was already emit
 PROTECTED = {"main", "master"}
 READ_ONLY_KINDS = {"review", "re_review", "final_review", "security_review", "check"}
 HISTORY_LIMIT = 2000  # first-parent commits of main read per repository per sweep
-HINT_LIMIT = 300  # tasks that get a merge hint per sweep, newest first
+HINT_LIMIT = 300  # review and gate-failed tasks that get a merge hint per sweep, newest first
+WAITING_HINT_LIMIT = 300  # blocked / awaiting_approval tasks that get a hint per sweep, newest first
 OPEN_STATES = task_state.ACTIVE | {"review", "blocked"}  # a chain member in one of these still needs a decision
 
 
@@ -239,14 +240,21 @@ async def sweep() -> list[str]:
     """One pass over the review tasks; returns the ids closed. Then publishes the merge hints."""
     with db() as c:
         ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE state='review' ORDER BY updated_at, rowid")]
-        hint_ids = [r[0] for r in c.execute(
-            "SELECT id FROM tasks WHERE (state='review' OR (state='failed' AND failure_reason='gate_failed' "
-            "AND (resolution IS NULL OR resolution='')) OR state IN ('blocked','awaiting_approval')) "
-            "AND review_of IS NULL "
-            "AND (kind IS NULL OR kind NOT IN (" + ",".join("?" * len(READ_ONLY_KINDS)) + ")) "
-            # blocked / awaiting rows (spec E3) are hint-only and sort after review and gate-failed rows, so they
-            # can never push those out of HINT_LIMIT
-            "ORDER BY state IN ('blocked','awaiting_approval'), updated_at DESC, rowid DESC LIMIT ?", (*sorted(READ_ONLY_KINDS), HINT_LIMIT))]
+
+        def hint_rows(where: str, limit: int) -> list[str]:
+            """Newest ids matching `where`, capped at `limit`, with the filters every hint row shares."""
+            return [r[0] for r in c.execute(
+                "SELECT id FROM tasks WHERE " + where + " AND review_of IS NULL "
+                "AND (kind IS NULL OR kind NOT IN (" + ",".join("?" * len(READ_ONLY_KINDS)) + ")) "
+                "ORDER BY updated_at DESC, rowid DESC LIMIT ?", (*sorted(READ_ONLY_KINDS), limit))]
+
+        # Review and gate-failed rows keep HINT_LIMIT; blocked / awaiting rows (spec E3, hint-only, never closed) get
+        # WAITING_HINT_LIMIT of their own, so neither group can push the other out of the hint set however many rows
+        # the other has. Both newest first.
+        hint_ids = hint_rows(
+            "(state='review' OR (state='failed' AND failure_reason='gate_failed' "
+            "AND (resolution IS NULL OR resolution='')))", HINT_LIMIT)
+        hint_ids += hint_rows("state IN ('blocked','awaiting_approval')", WAITING_HINT_LIMIT)
     histories: dict = {}
     proofs: dict = {}
     closed = []

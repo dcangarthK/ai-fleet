@@ -117,6 +117,31 @@ class ParseResetTests(unittest.TestCase):
         after = epoch(2026, 11, 11, 15, 0)
         self.assertIsNone(tasks.parse_reset(LIMIT_TEXT, after))  # already passed today: never rolled to tomorrow
 
+    def test_dated_reset_is_read_in_the_named_zone(self):
+        text = "You've hit your weekly limit \u00b7 resets Dec 7 at 9am (Africa/Johannesburg)"
+        self.assertEqual(tasks.parse_reset(text, epoch(2026, 12, 5, 12, 53)), epoch(2026, 12, 7, 9, 0))
+
+    def test_dated_reset_forms(self):
+        seen, want = epoch(2026, 12, 5, 12, 53), epoch(2026, 12, 7, 9, 0)
+        for text in ("resets Dec 7, 9am (Africa/Johannesburg)", "resets December 7 at 9:00am (Africa/Johannesburg)",
+                     "resets Dec 7 at 09:00 (Africa/Johannesburg)"):
+            self.assertEqual(tasks.parse_reset(text, seen), want, text)
+        self.assertEqual(tasks.parse_reset("resets December 7 at 9:30am (Africa/Johannesburg)", seen),
+                         epoch(2026, 12, 7, 9, 30))
+
+    def test_dated_reset_earlier_in_the_year_rolls_to_next_year_and_is_not_cut_at_five_hours(self):
+        seen = epoch(2026, 12, 5, 12, 53)
+        self.assertEqual(tasks.parse_reset("resets Jan 2 at 9am (Africa/Johannesburg)", seen), epoch(2027, 1, 2, 9, 0))
+        self.assertEqual(tasks.parse_reset("resets Dec 5 at 9am (Africa/Johannesburg)", seen), epoch(2027, 12, 5, 9, 0))
+
+    def test_impossible_dated_reset_is_none(self):
+        self.assertIsNone(tasks.parse_reset("resets Feb 30 at 9am (Africa/Johannesburg)", epoch(2026, 12, 5, 12, 53)))
+
+    def test_dated_reset_without_a_zone_uses_the_local_zone(self):
+        utc = ZoneInfo("UTC")
+        got = tasks.parse_reset("resets Dec 7 at 9am", epoch(2026, 12, 5, 10, 0, utc), utc)
+        self.assertEqual(got, epoch(2026, 12, 7, 9, 0, utc))
+
     def test_try_again_uses_local_timezone(self):
         utc = ZoneInfo("UTC")
         got = tasks.parse_reset(CODEX_LIMIT, epoch(2026, 11, 11, 10, 0, utc), utc)

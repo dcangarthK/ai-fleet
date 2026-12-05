@@ -192,6 +192,20 @@ class SlotTests(HandoffBase):
         self.assertFalse(self.posts(t["id"], "checkpoint"))
         self.assertIsNotNone(self.schedule(t["id"]))
 
+    def test_a_dated_weekly_limit_sets_resets_at_and_limits_the_account(self):
+        """docs/SPEC-lead-loop-limit.md criterion 3: "resets Dec 7 at 9am" was unreadable, so nothing was limited."""
+        import datetime
+        from zoneinfo import ZoneInfo
+        t = self.build()
+        due = datetime.datetime.now(ZoneInfo("Africa/Johannesburg")) + datetime.timedelta(days=2)
+        text = f"You've hit your weekly limit \u00b7 resets {due:%b} {due.day} at 9am (Africa/Johannesburg)"
+        got = self.limit(t["id"], text)
+        want = due.replace(hour=9, minute=0, second=0, microsecond=0).timestamp()
+        self.assertEqual((got["failure_reason"], got["resets_at"]), ("limit", want))
+        limited = [r for r in handoff.resources() if r.get("account") == got["account"] and r["state"] == "limited"]
+        self.assertTrue(limited)
+        self.assertEqual(limited[0]["until"], want)
+
     def test_same_label_on_two_nodes_shares_one_limit_and_one_concurrency_count(self):
         node2 = {"id": "n2", "name": "laptop2", "status": "approved", "runner_fails": 0, "models": [], "inventory": None,
                  "runner": {"agents": {"claude": "/x/claude"}, "max_mode": "auto-edit", "budget": True, "checkpoint": True,

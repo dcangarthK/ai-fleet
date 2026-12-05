@@ -122,12 +122,59 @@ _RESET_RE = re.compile(
     r"|(?:resets?|try again)(?:\s+at)?\s+(\d{1,2}):(\d{2})()()", re.IGNORECASE)
 
 
+# A reset that names a date: "resets Dec 7 at 9am (Zone)", "resets December 7, 9:30am", "resets Dec 7 at 09:00".
+_DATED_RESET_RE = re.compile(
+    r"(?:resets?|try again)(?:\s+on)?\s+([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*(?:,|\bat\b)?\s*"
+    r"(?:(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\b|(\d{1,2}):(\d{2}))(?:\s*\(([^)\n]+)\))?", re.IGNORECASE)
+_MONTHS = {name: number for number, name in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+     "december"), 1)}
+
+
+def _parse_dated_reset(text: str, after: float, local_tz: datetime.tzinfo | None) -> float | None:
+    """The first dated reset in `text` as epoch seconds, in the year of `after` (next year if that is not after
+    `after`); None if there is none or the date is impossible. Never cut by LIKELY_RESET_SECONDS."""
+    for m in _DATED_RESET_RE.finditer(text):
+        word = m.group(1).lower()
+        month = next((n for name, n in _MONTHS.items() if word in (name, name[:3])), None)
+        if month is None:
+            continue
+        if m.group(3):
+            hour, minute = int(m.group(3)), int(m.group(4) or 0)
+            if not 1 <= hour <= 12:
+                continue
+            hour = hour % 12 + (12 if m.group(5).lower() == "p" else 0)
+        else:
+            hour, minute = int(m.group(6)), int(m.group(7))
+        if hour > 23 or minute > 59:
+            continue
+        tz = local_tz or datetime.datetime.fromtimestamp(after).astimezone().tzinfo
+        if m.group(8):
+            try:
+                tz = ZoneInfo(m.group(8).strip())
+            except (ZoneInfoNotFoundError, ValueError, OSError):
+                pass
+        year, day = datetime.datetime.fromtimestamp(after, tz).year, int(m.group(2))
+        try:
+            moment = datetime.datetime(year, month, day, hour, minute, tzinfo=tz)
+            if moment.timestamp() <= after:
+                moment = datetime.datetime(year + 1, month, day, hour, minute, tzinfo=tz)
+        except ValueError:
+            return None  # an impossible date (Feb 30) is never guessed at
+        return moment.timestamp()
+    return None
+
+
 def parse_reset(text: str | None, after: float, local_tz: datetime.tzinfo | None = None) -> float | None:
-    """The time a limit message says it resets today, as epoch seconds after `after`; None if it can't be read or
-    that time has already passed and tomorrow's is more than LIKELY_RESET_SECONDS (5 h) away.
+    """The time a limit message says it resets, as epoch seconds after `after`; None if it can't be read.
+
+    A dated reset ("resets Dec 7 at 9am (Zone)") is that date, next year if it is not after `after`, and is never cut
+    by the 5-hour rule. An undated one means today, or tomorrow when that is within LIKELY_RESET_SECONDS (5 h), else None.
 
     "resets 2:30pm (Africa/Johannesburg)" uses the named zone; without one the machine's (or `local_tz`).
     """
+    if _DATED_RESET_RE.search(text or ""):
+        return _parse_dated_reset(text or "", after, local_tz)
     for m in _RESET_RE.finditer(text or ""):
         hour_text, minute_text, meridiem, zone = (m.group(1), m.group(2), m.group(3), m.group(4)) if m.group(1) \
             else (m.group(5), m.group(6), None, None)

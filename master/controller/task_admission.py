@@ -623,7 +623,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         decision = budget.admit(agent=t.agent, model=t.model or kind_default, kind=kind, effort=t.effort, override=bool(override),
                                 failures=failures, node_id=t.node, origin_kind=t.origin_kind, repo=t.repo,
                                 accounts_for=lambda of_agent: task_nodes.accounts_of(slots_for(of_agent), of_agent),
-                                forbidden=forbidden, reroute=not t.profile)  # a pinned profile never moves
+                                forbidden=forbidden, reroute=not (t.profile or t.pin))  # a pinned profile or pin: never moves
     except budget.Refusal as refusal:
         budget.log_decision("refused", refusal.detail, agent=t.agent, model=t.model, kind=kind,
                             title=(t.title or title_source.strip().splitlines()[0])[:80])
@@ -803,10 +803,11 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                 budget.log_decision("override", decision["routed_why"], task_id=task_id, title=part_title,
                                     kind=kind, routed_why=decision["routed_why"], identity=decision["identity"])
             if decision["routed_from"]:
-                budget.log_decision("rerouted", decision.get("routed_why")
-                                    or f"{decision['routed_from']} is limited; sent to {decision['identity']}",
+                why = decision.get("routed_why") or ""
+                cause = "slot_full" if why.startswith("slot full: ") else ("draft" if why.startswith("draft kind") else "limit")
+                budget.log_decision("rerouted", why or f"{decision['routed_from']} is limited; sent to {decision['identity']}",
                                     task_id=task_id, title=part_title, routed_from=decision["routed_from"],
-                                    to=decision["identity"], kind=kind)
+                                    to=decision["identity"], kind=kind, cause=cause)
             if decision["wait"]:
                 budget.log_decision("queued", decision["reason"], task_id=task_id, title=part_title,
                                     wait=decision["wait"], kind=kind, key=decision["key"])

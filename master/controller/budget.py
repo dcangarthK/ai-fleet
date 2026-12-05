@@ -292,7 +292,12 @@ def validate_rules(body) -> dict:
     if not isinstance(limits, dict):
         raise ValueError("limits must be an object")
     _unknown(limits, {"on_limit", "fallbacks", "on_task_limit", "max_handoffs", "allow_cross_vendor", "on_task_stall",
-                      "max_stall_handoffs", "near_limit_percent", "max_continuations"}, "limits")
+                      "max_stall_handoffs", "near_limit_percent", "max_continuations", "on_slot_full",
+                      "slot_max_tier"}, "limits")
+    if "on_slot_full" in limits and limits["on_slot_full"] not in ("wait", "fallback"):
+        raise ValueError("limits.on_slot_full must be wait or fallback")
+    if "slot_max_tier" in limits and limits["slot_max_tier"] not in TIERS:
+        raise ValueError(f"limits.slot_max_tier must be one of {list(TIERS)}")
     if "near_limit_percent" in limits and (not _number(limits["near_limit_percent"], 0)
                                             or limits["near_limit_percent"] > 100):
         raise ValueError("limits.near_limit_percent must be greater than 0 and at most 100")
@@ -1183,6 +1188,110 @@ def blocked_by(rules: dict, state: dict, agent: str, key: str | None, ident: str
     return None, None
 
 
+def slot_policy(rules: dict) -> tuple[str, str]:
+    """(limits.on_slot_full, limits.slot_max_tier) with the defaults for rules stored before they existed:
+    "wait" (today's behaviour) and "premium" (docs/SPEC-slot-reroute-2026-12-06.md Q1, Q3)."""
+    limits = rules.get("limits") or {}
+    return limits.get("on_slot_full") or "wait", limits.get("slot_max_tier") or "premium"
+
+
+def slot_queue_count(key: str, account: str | None = None, *, before: dict | None = None,
+                     exclude: str | None = None) -> int:
+    """Tasks queued for one of this model's slots (budget_wait 'slot'), on `account` when given. With `before` (a
+    task row) only those that queued ahead of it, in start_wait's FIFO order; `exclude` leaves one task out."""
+    query = "SELECT COUNT(*) FROM tasks WHERE budget_key=? AND state='queued' AND budget_wait='slot' AND id IS NOT ?"
+    args: tuple = (key, exclude)
+    if account:
+        query += f" AND {ACCOUNT_SQL}=?"
+        args += (account,)
+    if before:
+        query += " AND (created_at < ? OR (created_at = ? AND rowid < (SELECT rowid FROM tasks WHERE id=?)))"
+        args += (before["created_at"], before["created_at"], before["id"])
+    with db() as c:
+        return c.execute(query, args).fetchone()[0]
+
+
+def make_placer(rules: dict, now: float, snapshot, accounts):
+    """The `place` function admission uses, built once so capacity.slot_reroute_tick can use the same one.
+    `snapshot(account)` is the limit snapshot, `accounts(agent)` the accounts that agent's task may use.
+
+    place(agent, key, identity, entry) returns ((account, wait, reason) or None, (until, why, account, watched)):
+    the first account that isn't limited, preferring one with a free slot; None when every account is unavailable.
+    A watcher hold returns its earliest eligible account reset, while an ordinary limit retains its historical
+    first-limit reason. With `free_only` the answer is a slot to start on right now: the model must have
+    `running + queued_ahead(key, account) < max` on an account that isn't limited, or None (Q6: a reroute does not
+    jump ahead of tasks already queued for the target; the default queued_ahead counts every task queued for it)."""
+    def place(of_agent, of_key, of_ident, of_entry, *, free_only=False, queued_ahead=None):
+        chosen, first_limit, first_watch = None, (None, None, None, False), (None, None, None, False)
+        for account in accounts(of_agent):
+            if not account_allowed(of_entry, account):
+                continue  # the model's rule lists the accounts it may run on
+            until, why = blocked_by(rules, snapshot(account), of_agent, of_key, of_ident)
+            # Fresh provider usage near the window limit reserves the remaining headroom before dispatch.
+            near = near_limit_until(rules, account, of_agent, now) if usage.is_live() else None
+            watched = near is not None
+            if near and not until:
+                until, why = near, f"waiting for {label(of_key)} at {clock(near)}"
+            if until:
+                if watched:
+                    if first_watch[0] is None or until < first_watch[0]:
+                        first_watch = (until, why, account, True)
+                elif first_limit[0] is None:
+                    # Preserve the historical first-limit reason for the ordinary limit/refuse path.
+                    first_limit = (until, why, account, False)
+                continue
+            maximum = of_entry.get("max_concurrent")
+            # opencode has one Zen login for the whole fleet: its limit is global, not per account.
+            counted = None if of_agent == "opencode" else account
+            ahead = 0
+            if free_only and maximum is not None and of_key is not None:
+                ahead = (queued_ahead or slot_queue_count)(of_key, counted)
+            if maximum is None or of_key is None or running_count(of_key, account=counted) + ahead < maximum:
+                return (account, None, None), (first_watch if first_watch[0] is not None else first_limit)
+            chosen = chosen or (account, "slot", f"waiting for a {label(of_key)} slot")
+        if free_only:
+            return None, (None, None, None, False)
+        return chosen, (first_watch if first_watch[0] is not None else first_limit)
+    return place
+
+
+def first_fallback(rules: dict, place, *, key: str, kind: str, origin_kind: str | None = None,
+                   node_id: str | None = None, forbidden=None, need_free_slot: bool = False,
+                   max_tier: str | None = None, queued_ahead=None, same_agent: str | None = None) -> dict | None:
+    """The first entry of `limits.fallbacks[key]` this work may move to, as {agent, model, key, placed}, else None.
+    One loop for both causes (the limit path and the slot-full path), so they cannot drift apart.
+
+    Every target must pass: reviewer independence (`forbidden`), rule 0, the model guard, the target's kinds, and
+    `place`. The limit path (need_free_slot False) takes a target that only waits for a slot. The slot path
+    (need_free_slot True) takes only one that starts at once (see make_placer) and, with `max_tier`, one no scarcer
+    than that tier. `same_agent` keeps a task that is already queued on its own agent."""
+    for target in (rules["limits"].get("fallbacks") or {}).get(key) or []:
+        f_agent, _, f_model = target.partition(":")
+        if same_agent and f_agent != same_agent:
+            continue
+        if forbidden and ((f_agent, None) in forbidden or (
+                f_agent, f_model or node_default_model(f_agent, node_id)) in forbidden):
+            continue
+        f_key = match_key(rules, f_agent, f_model)
+        f_resolved = f_model or node_default_model(f_agent, node_id)
+        if rule0_blocks(f_agent, f_resolved, kind) or rule0_blocks(f_agent, f_key, kind):
+            continue  # rule 0: never reroute a build, fix or test onto Fable
+        # The model guard skips a refused identity (Fable without accounts).
+        if model_guard(f_agent, f_resolved, kind, None, rules) or model_guard(f_agent, f_key, kind, None, rules):
+            continue
+        if f_key and not kind_allowed(rules["models"][f_key], kind, origin_kind):
+            continue
+        f_entry = entry_for(rules, f_key, f_agent)
+        if max_tier is not None and TIERS.index(f_entry.get("tier", "scarce")) > TIERS.index(max_tier):
+            continue
+        f_placed, _ = place(f_agent, f_key, identity(f_agent, f_model), f_entry, free_only=need_free_slot,
+                            queued_ahead=queued_ahead)
+        if not f_placed:
+            continue
+        return {"agent": f_agent, "model": f_model, "key": f_key, "placed": f_placed}
+    return None
+
+
 def admit(*, agent: str, model: str | None, kind: str, effort: str | None, override: bool, failures: int = 0,
           now: float | None = None, node_id: str | None = None, origin_kind: str | None = None,
           accounts_for=None, reroute: bool = True, forbidden=None, repo: str | None = None) -> dict:
@@ -1206,35 +1315,7 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
         found = list(accounts_for(of_agent)) if accounts_for else []
         return found or [None]
 
-    def place(of_agent, of_key, of_ident, of_entry):
-        """(account, wait, reason) on the first account that isn't limited, preferring one with a free slot;
-        None when every account is unavailable. A watcher hold returns its earliest eligible account reset,
-        while an ordinary limit retains its historical first-limit reason."""
-        chosen, first_limit, first_watch = None, (None, None, None, False), (None, None, None, False)
-        for account in accounts(of_agent):
-            if not account_allowed(of_entry, account):
-                continue  # the model's rule lists the accounts it may run on
-            until, why = blocked_by(rules, snapshot(account), of_agent, of_key, of_ident)
-            # Fresh provider usage near the window limit reserves the remaining headroom before dispatch.
-            near = near_limit_until(rules, account, of_agent, now) if usage.is_live() else None
-            watched = near is not None
-            if near and not until:
-                until, why = near, f"waiting for {label(of_key)} at {clock(near)}"
-            if until:
-                if watched:
-                    if first_watch[0] is None or until < first_watch[0]:
-                        first_watch = (until, why, account, True)
-                elif first_limit[0] is None:
-                    # Preserve the historical first-limit reason for the ordinary limit/refuse path.
-                    first_limit = (until, why, account, False)
-                continue
-            maximum = of_entry.get("max_concurrent")
-            # opencode has one Zen login for the whole fleet: its limit is global, not per account.
-            counted = None if of_agent == "opencode" else account
-            if maximum is None or of_key is None or running_count(of_key, account=counted) < maximum:
-                return (account, None, None), (first_watch if first_watch[0] is not None else first_limit)
-            chosen = chosen or (account, "slot", f"waiting for a {label(of_key)} slot")
-        return chosen, (first_watch if first_watch[0] is not None else first_limit)
+    place = make_placer(rules, now, snapshot, accounts)
     paid = agent in PAID_AGENTS
     if agent == "opencode":
         # Hard refusals: budget_override (the owner's kind-check bypass) never lifts these (Codex review t-fc012609).
@@ -1290,6 +1371,15 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
         placed, (until, why, wait_account, watched) = place(agent, key, decision["identity"], entry)
         if placed:
             decision.update(account=placed[0], wait=placed[1], reason=placed[2])
+            if placed[1] == "slot" and reroute and agent != "opencode" and slot_policy(rules)[0] == "fallback":
+                # Every allowed account of this model is full: another allowed model with a free slot takes it.
+                found = first_fallback(rules, place, key=key, kind=kind, origin_kind=origin_kind, node_id=node_id,
+                                       forbidden=forbidden, need_free_slot=True, max_tier=slot_policy(rules)[1])
+                if found:
+                    decision.update(agent=found["agent"], model=found["model"], key=found["key"],
+                                    identity=identity(found["agent"], found["model"]),
+                                    routed_from=decision["identity"], account=found["placed"][0], wait=None,
+                                    reason=None, routed_why=f"slot full: {label(key)}")
         else:
             on_limit = rules["limits"]["on_limit"]
             # A watcher hold is a timed queue, never an admission failure; `refuse` remains the historical
@@ -1298,30 +1388,14 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
                 raise Refusal(409, why)
             rerouted = False
             if on_limit == "fallback" and reroute and agent != "opencode":
-                for target in (rules["limits"].get("fallbacks") or {}).get(key) or []:
-                    f_agent, _, f_model = target.partition(":")
-                    if forbidden and ((f_agent, None) in forbidden or (
-                            f_agent, f_model or node_default_model(f_agent, node_id)) in forbidden):
-                        continue
-                    f_key = match_key(rules, f_agent, f_model)
-                    f_resolved = f_model or node_default_model(f_agent, node_id)
-                    if rule0_blocks(f_agent, f_resolved, kind) or rule0_blocks(f_agent, f_key, kind):
-                        continue  # rule 0: never reroute a build, fix or test onto Fable
-                    # The model guard skips a refused identity (Fable without accounts).
-                    if model_guard(f_agent, f_resolved, kind, None, rules) or \
-                            model_guard(f_agent, f_key, kind, None, rules):
-                        continue
-                    if f_key and not kind_allowed(rules["models"][f_key], kind, origin_kind):
-                        continue
-                    f_entry = entry_for(rules, f_key, f_agent)
-                    f_placed, _ = place(f_agent, f_key, identity(f_agent, f_model), f_entry)
-                    if not f_placed:
-                        continue
-                    decision.update(agent=f_agent, model=f_model, key=f_key, identity=identity(f_agent, f_model),
-                                    routed_from=decision["identity"], account=f_placed[0], wait=f_placed[1],
-                                    reason=f_placed[2])
+                found = first_fallback(rules, place, key=key, kind=kind, origin_kind=origin_kind, node_id=node_id,
+                                       forbidden=forbidden, need_free_slot=False)
+                if found:
+                    decision.update(agent=found["agent"], model=found["model"], key=found["key"],
+                                    identity=identity(found["agent"], found["model"]),
+                                    routed_from=decision["identity"], account=found["placed"][0],
+                                    wait=found["placed"][1], reason=found["placed"][2])
                     rerouted = True
-                    break
             if not rerouted:
                 decision.update(account=wait_account if watched else decision["account"], wait="limit", reason=why,
                                 until=until, not_before=until if watched else None)

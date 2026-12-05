@@ -140,6 +140,7 @@ class FakeRunner(BaseHTTPRequestHandler):
                                     "gate_profiles": ["pytest"], "allow_raw_gates": False,
                                     "models": {"remote_management": True, "disk_reserve_gb": 8},
                                     "agents": dict(FakeRunner.agents), "budget": True,
+                                    "kinds": ["audit"],
                                     **({"profiles": FakeRunner.profiles, "checkpoint": True}
                                        if FakeRunner.profiles is not None else {})})
         jid = self.path.split("/")[2].split("?")[0]

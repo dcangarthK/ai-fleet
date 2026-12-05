@@ -225,6 +225,16 @@ class AuditCaps(CapsHelpers, Base):
         self.m.message(job, {"text": "go on"})
         self.assertEqual(len(launched), 1)
 
+    def test_a_build_at_90_percent_of_its_cap_still_resumes(self):
+        # Fix round 1, MED 2: the refusal is for review kinds only; builds and fixes resume as before.
+        launched = []
+        self.m._launch = lambda *args, **kw: launched.append(args)
+        for kind in ("build", "fix"):
+            cap = runner.token_caps(kind)["context"]
+            job = self.capped_job("turns", int(cap * 0.9), kind=kind)
+            self.m.message(job, {"text": "go on"})
+        self.assertEqual(len(launched), 2)
+
     def test_t8_a_15k_report_is_kept_whole(self):
         report = "R" * 15_000
         job = self.job(kind="audit", state="exited", result=report)

@@ -149,7 +149,7 @@ class AuditCapsTests(unittest.TestCase):
         saved = os.environ.pop("FLEET_TOKEN_CAPS", None)
         try:
             self.assertEqual(runner.token_caps("audit"), {"turns": 60, "context": 150000})
-            # An override without `audit` falls back to the review caps, as an older runner does.
+            # An override without `audit` leaves the audit's own default caps in place (nothing falls back to build).
             os.environ["FLEET_TOKEN_CAPS"] = json.dumps({"review": {"turns": 7}})
             self.assertEqual(runner.token_caps("audit"), {"turns": 60, "context": 150000})
         finally:

@@ -337,6 +337,21 @@ class Commands(Base):
         cmd = self.m._command(job, "p", [], False)
         self.assertEqual(cmd[cmd.index("--tools") + 1], "Read")
 
+    def test_review_tools_are_cut_to_the_read_only_allowlist(self):
+        # Fix round 1, HIGH 2: a stored review_exec.tools naming Bash or a write tool must not reach the CLI.
+        self.m.cli_help = lambda agent: "--tools <tools...>\n--allowedTools\n"
+        job = self.job(mode="read-only", tools=["Read", "Bash", "Edit", "Bash(git *)", "Grep(x)"])
+        cmd = self.m._command(job, "p", [], False)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Grep(x)")
+        self.assertEqual(self.m.limits_applied(job)["tools"], ["Read", "Grep(x)"])
+        job = self.job(mode="read-only", tools=["Bash"])
+        cmd = self.m._command(job, "p", [], False)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+
+    def test_health_reports_the_kinds_this_runner_supports(self):
+        # Fix round 1, HIGH 1: the controller refuses an audit on a node that does not report it.
+        self.assertIn("audit", self.m.supported_kinds())
+
     def test_an_explicitly_empty_review_tool_list_means_no_tools(self):
         self.m.cli_help = lambda agent: "--tools <tools...>\n--allowedTools\n"
         job = self.job(mode="read-only", tools=[])

@@ -21,6 +21,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 import auth  # noqa: E402
 import controller  # noqa: E402
 import events  # noqa: E402
+import lineage  # noqa: E402
+import live  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
 from store import db  # noqa: E402
@@ -381,6 +383,21 @@ class LineageApiTests(unittest.TestCase):
         unmetered_claude_rules()
         wait_for(lambda: any(n["id"] == "master" and n["runner_ok"] for n in cls.c.get("/api/fleet").json()["nodes"]))
 
+        # Race: the app's live.sweep_loop runs merge_close, which publishes lineage.MERGE_HINTS; a sweep landing
+        # mid-test relabels a review task "Branch gone: check" where the test expects "Ready for review". Stop that
+        # one background task (sweeps stay available on demand) and start from no hints left by an earlier suite.
+        async def stop_sweep():
+            mine = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__ == live.sweep_loop.__qualname__
+                    and getattr(t.get_coro(), "cr_code", None) is not None
+                    and t.get_coro().cr_code.co_filename == live.sweep_loop.__code__.co_filename]
+            for task in mine:
+                task.cancel()
+            await asyncio.gather(*mine, return_exceptions=True)
+            return len(mine)
+        cls.stopped_sweeps = cls.c.portal.call(stop_sweep)
+        assert cls.stopped_sweeps == 1, cls.stopped_sweeps
+        lineage.MERGE_HINTS = {}
+
     @classmethod
     def tearDownClass(cls):
         cls.ctx.__exit__(None, None, None)
@@ -399,7 +416,7 @@ class LineageApiTests(unittest.TestCase):
     def get(self, tid):
         return self.c.get(f"/api/tasks/{tid}").json()
 
-    def fail(self, tid, result="it broke", **job):
+    def fail_task(self, tid, result="it broke", **job):  # not `fail`: that shadows unittest.TestCase.fail
         FakeRunner.jobs[tid].update(state="exited", exit_code=1, result=result, **job)
         wait_for(lambda: self.get(tid)["state"] == "failed")
         return self.get(tid)
@@ -419,7 +436,7 @@ class LineageApiTests(unittest.TestCase):
     def test_limit_failure_is_paused_with_reset_time(self):
         t = self.task(title="Limit hit")
         text = limit_text_ahead(self)
-        failed = self.fail(t["id"], text)
+        failed = self.fail_task(t["id"], text)
         self.assertEqual(failed["failure_reason"], "limit")
         resets = datetime.datetime.fromtimestamp(failed["resets_at"], SAST)
         self.assertEqual(f"{resets.hour % 12 or 12}:{resets.minute:02d}", text.split("resets ")[1].split("pm")[0].split("am")[0])
@@ -447,7 +464,7 @@ class LineageApiTests(unittest.TestCase):
         self.assertEqual(self.get(lost["id"])["failure_reason"], "interrupted")
 
         plain = self.task()
-        self.assertEqual(self.fail(plain["id"])["failure_reason"], "error")
+        self.assertEqual(self.fail_task(plain["id"])["failure_reason"], "error")
         self.assertEqual(self.c.post(f"/api/tasks/{plain['id']}/cancel", headers=W).json()["failure_reason"], "cancelled")
 
     # --- creation, links ---
@@ -472,7 +489,7 @@ class LineageApiTests(unittest.TestCase):
     def test_replaces_links_the_new_task_and_hands_off_the_old_one(self):
         """Part F 5: `replaces` sets parent_id and link=retry, records link_reason, resolves the old task handed_off."""
         old = self.task(title="Old attempt")
-        self.fail(old["id"])
+        self.fail_task(old["id"])
         new = self.task(title="Replacement", replaces=old["id"], link_reason="reroute")
         self.assertEqual((new["parent_id"], new["link"], new["link_reason"]), (old["id"], "retry", "reroute"))
         settled = self.get(old["id"])
@@ -480,14 +497,14 @@ class LineageApiTests(unittest.TestCase):
         self.assertEqual(settled["resolution"]["task_id"], new["id"])
         self.assertEqual(settled["resolution"]["link"], "retry")
         self.assertTrue(settled["display"]["label"].startswith("Handed off"), settled["display"])
-        self.assertEqual(self.task(replaces=self.fail(self.task()["id"])["id"])["link_reason"], "requeue")
+        self.assertEqual(self.task(replaces=self.fail_task(self.task()["id"])["id"])["link_reason"], "requeue")
 
     def test_replaces_validation(self):
         post = lambda **kw: self.c.post("/api/tasks", json={"agent": "claude", "prompt": "x"} | kw, headers=W)  # noqa: E731
         self.assertEqual(post(replaces="t-nope").status_code, 400)
         self.assertEqual(post(link_reason="retry").status_code, 400)
         old = self.task()
-        self.fail(old["id"])
+        self.fail_task(old["id"])
         self.assertEqual(post(replaces=old["id"], link_reason="sideways").status_code, 400)
         self.assertEqual(post(replaces=old["id"], link="review").status_code, 400)
         self.assertEqual(self.get(old["id"])["resolution"], None)  # refused requests leave it alone
@@ -508,7 +525,7 @@ class LineageApiTests(unittest.TestCase):
 
     def test_retry_that_succeeds_resolves_the_failed_attempt(self):
         first = self.task(title="First go")
-        self.fail(first["id"])
+        self.fail_task(first["id"])
         retry = self.task(title="Second go", parent_id=first["id"], link="retry")
         self.succeed(retry["id"])
         resolved = self.get(first["id"])
@@ -521,7 +538,7 @@ class LineageApiTests(unittest.TestCase):
         build = self.task(title="Build")
         self.succeed(build["id"])
         review = self.task(title="Review", parent_id=build["id"], link="review")
-        self.fail(review["id"])
+        self.fail_task(review["id"])
         fix = self.task(title="Fix", parent_id=build["id"], link="fix")
         self.succeed(fix["id"])
         self.assertIsNone(self.get(review["id"])["resolution"])
@@ -530,7 +547,7 @@ class LineageApiTests(unittest.TestCase):
 
     def test_resumed_build_is_one_work_item_with_both_runs(self):
         t = self.task(title="Resumable build")
-        self.fail(t["id"], LIMIT_TEXT)
+        self.fail_task(t["id"], LIMIT_TEXT)
         with db() as c:  # the account's limit has reset (a resume passes admission, docs/SPEC-limit-handoff.md 4.5)
             c.execute("UPDATE agent_usage SET resets_at=? WHERE task_id=?", (time.time() - 1, t["id"]))
         r = self.c.post(f"/api/tasks/{t['id']}/message", json={"text": "carry on"}, headers=W)
@@ -555,7 +572,7 @@ class LineageApiTests(unittest.TestCase):
 
     def test_resolve_done_elsewhere(self):
         t = self.task(title="Finished by hand")
-        self.fail(t["id"])
+        self.fail_task(t["id"])
         post = lambda body: self.c.post(f"/api/tasks/{t['id']}/resolve", json=body, headers=W)  # noqa: E731
         self.assertEqual(post({"kind": "done_elsewhere", "by": "Sonnet", "commit": "not-hex"}).status_code, 400)
         self.assertEqual(post({"kind": "done_elsewhere", "commit": "ec2ab20"}).status_code, 400)  # needs by
@@ -575,7 +592,7 @@ class LineageApiTests(unittest.TestCase):
         working = self.task()
         self.assertEqual(self.c.post(f"/api/tasks/{working['id']}/resolve", json={"kind": "dismissed"}, headers=W).status_code, 409)
         failed = self.task()
-        self.fail(failed["id"])
+        self.fail_task(failed["id"])
         r = self.c.post(f"/api/tasks/{failed['id']}/resolve", json={"kind": "dismissed", "note": "check"}, headers=W)
         self.assertEqual(r.json()["display"], {"tone": "muted", "label": "Dismissed"})
         self.assertEqual(self.c.post("/api/tasks/t-nope/resolve", json={"kind": "dismissed"}, headers=W).status_code, 404)
@@ -604,7 +621,7 @@ class LineageApiTests(unittest.TestCase):
 
     def test_resolve_and_outcome_need_admin(self):
         t = self.task()
-        self.fail(t["id"])
+        self.fail_task(t["id"])
         remote = TestClient(controller.app, base_url="https://master.tail.ts.net:8701")
         operate, admin = auth.create_token("operate", "op"), auth.create_token("admin", "ad")
         h = lambda tok: {"Authorization": f"Bearer {tok}", **W}  # noqa: E731
@@ -640,7 +657,7 @@ class LineageApiTests(unittest.TestCase):
 
     def test_abandoned_leaves_the_task_alone(self):
         t = self.task()
-        self.fail(t["id"])
+        self.fail_task(t["id"])
         r = self.c.post(f"/api/tasks/{t['id']}/outcome", json={"kind": "abandoned"}, headers=W)
         self.assertEqual((r.json()["state"], r.json()["outcome"]["kind"]), ("failed", "abandoned"))
         self.assertEqual(self.work_item(t["id"])["display"]["label"], "Abandoned")
@@ -649,7 +666,7 @@ class LineageApiTests(unittest.TestCase):
 
     def test_work_groups_orders_and_lists_attempts(self):
         root = self.task(title="Grouped work", agent="claude")
-        self.fail(root["id"], LIMIT_TEXT)
+        self.fail_task(root["id"], LIMIT_TEXT)
         reset_limits()  # the retry starts after the limit has reset
         time.sleep(0.02)
         retry = self.task(title="Grouped retry", parent_id=root["id"], link="retry")

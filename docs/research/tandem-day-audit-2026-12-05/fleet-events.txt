@@ -1,0 +1,349 @@
+2026-12-05 08:14:27 | t-17cfe6c3 | budget.queued | {"decision": "queued", "reason": "waiting for a opencode:* slot", "title": "Map: iPad app controls to messages", "wait": "slot", "kind": "map", "key": "opencode:*"}
+2026-12-05 08:15:26 | t-116b359d | budget.queued | {"decision": "queued", "reason": "waiting for a opencode:* slot", "title": "Map: Mac agent command handlers", "wait": "slot", "kind": "map", "key": "opencode:*"}
+2026-12-05 08:15:51 | t-6c79c2b7 | task.capped | {"title": "Audit: product, design and UX vs intent", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 08:16:58 | t-ee197b2b | task.capped | {"title": "Audit: functionality and why buttons do nothing", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 08:28:40 | t-17cfe6c3 | task.review | {"title": "Map: iPad app controls to messages", "from": "working", "node": "master", "agent": "opencode"}
+2026-12-05 08:32:17 | t-116b359d | task.review | {"title": "Map: Mac agent command handlers", "from": "working", "node": "master", "agent": "opencode"}
+2026-12-05 08:33:56 | t-6c79c2b7 | task.resumed | {"title": "Audit: product, design and UX vs intent", "run": 2, "from": "capped", "ended_at": 1796451351.3126059, "failure_reason": null, "display": {"tone": "attention", "label": "Capped, needs a decision"}, "auto_approv
+2026-12-05 08:33:56 | t-ee197b2b | task.resumed | {"title": "Audit: functionality and why buttons do nothing", "run": 2, "from": "capped", "ended_at": 1796451418.124869, "failure_reason": null, "display": {"tone": "attention", "label": "Capped, needs a decision"}, "auto
+2026-12-05 08:34:02 | t-17cfe6c3 | task.done | {"title": "Map: iPad app controls to messages", "from": "review", "node": "master", "agent": "opencode"}
+2026-12-05 08:34:02 | t-116b359d | task.done | {"title": "Map: Mac agent command handlers", "from": "review", "node": "master", "agent": "opencode"}
+2026-12-05 08:35:03 | t-6c79c2b7 | task.capped | {"title": "Audit: product, design and UX vs intent", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 08:35:08 | t-ee197b2b | task.capped | {"title": "Audit: functionality and why buttons do nothing", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 08:36:47 | t-6c79c2b7 | task.done | {"title": "Audit: product, design and UX vs intent", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 08:36:47 | t-6c79c2b7 | task.accepted_partial | {"title": "Audit: product, design and UX vs intent", "from_state": "capped", "reason": "Capped twice at the 8-turn review cap. Partial output covers all 7 screenshots, specs, mock structure and the gap list; orchestrator
+2026-12-05 08:36:48 | t-ee197b2b | task.done | {"title": "Audit: functionality and why buttons do nothing", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 08:36:48 | t-ee197b2b | task.accepted_partial | {"title": "Audit: functionality and why buttons do nothing", "from_state": "capped", "reason": "Capped twice at the 8-turn review cap. Partial output confirms both HIGH causes at file:line (shortcut table mismatch, playp
+2026-12-05 08:38:37 | t-fe0c6bee | task.unreachable | {"title": "Tandem: fix iPad host actions (F1-F6)", "node": "master"}
+2026-12-05 08:44:19 | t-fe0c6bee | task.unreachable | {"title": "Tandem: fix iPad host actions (F1-F6)", "node": "master"}
+2026-12-05 08:47:02 | t-fe0c6bee | task.unreachable | {"title": "Tandem: fix iPad host actions (F1-F6)", "node": "master"}
+2026-12-05 08:49:20 | t-fe0c6bee | task.blocked | {"title": "Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 08:49:20 | t-fe0c6bee | task.resumed | {"title": "Tandem: fix iPad host actions (F1-F6)", "run": 2, "from": "blocked", "ended_at": 1796453360.057502, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "auto_appro
+2026-12-05 08:50:42 | t-fe0c6bee | task.review | {"title": "Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 08:54:09 | t-e682dcd6 | task.review | {"title": "Codex security review: Tandem host-actions fix (t-fe0c6bee)", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 08:55:08 | t-fe0c6bee | task.resumed | {"title": "Tandem: fix iPad host actions (F1-F6)", "run": 3, "from": "review", "ended_at": 1796453442.801916, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved": false}
+2026-12-05 08:57:10 | t-fe0c6bee | task.blocked | {"title": "Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 08:57:11 | t-fe0c6bee | task.resumed | {"title": "Tandem: fix iPad host actions (F1-F6)", "run": 4, "from": "blocked", "ended_at": 1796453830.824343, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "auto_appro
+2026-12-05 08:58:07 | t-fe0c6bee | task.unreachable | {"title": "Tandem: fix iPad host actions (F1-F6)", "node": "master"}
+2026-12-05 08:58:53 | t-fe0c6bee | task.review | {"title": "Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 09:02:02 | t-c94b8c40 | task.review | {"title": "Codex security re-review (delta): Tandem close/revoke race fix (8f14644)", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 09:04:08 | t-fe0c6bee | task.resumed | {"title": "Tandem: fix iPad host actions (F1-F6)", "run": 5, "from": "review", "ended_at": 1796453933.4972641, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved": false}
+2026-12-05 09:06:50 | t-fe0c6bee | task.capped | {"title": "Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 09:09:19 | t-bd7c16a9 | task.blocked | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 09:09:20 | t-bd7c16a9 | task.resumed | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "run": 2, "from": "blocked", "ended_at": 1796454559.482948, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "
+2026-12-05 09:10:08 | t-d8606cf0 | task.cancelled | {"title": "Build: Tandem desk-hub v2 interactive mock", "from": "queued", "node": "njQNgvoQiz11CNTRL", "agent": "opencode", "failure_reason": "cancelled"}
+2026-12-05 09:12:41 | t-bd7c16a9 | task.unreachable | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "node": "master"}
+2026-12-05 09:12:41 | t-89842616 | task.unreachable | {"title": "Build: Tandem desk-hub v2 interactive mock", "node": "master"}
+2026-12-05 09:16:03 | t-bd7c16a9 | task.review | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 09:20:30 | t-03413388 | task.review | {"title": "Codex security re-review (delta 2): Tandem effect-site cancel ticket (1573f61)", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 09:21:08 | t-bd7c16a9 | task.resumed | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "run": 3, "from": "review", "ended_at": 1796454963.313005, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved": fal
+2026-12-05 09:25:06 | t-bd7c16a9 | task.unreachable | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "node": "master"}
+2026-12-05 09:25:06 | t-89842616 | task.unreachable | {"title": "Build: Tandem desk-hub v2 interactive mock", "node": "master"}
+2026-12-05 09:26:30 | t-bd7c16a9 | task.review | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 09:29:37 | t-708f56a6 | task.review | {"title": "Codex security re-review (delta 3): Tandem async gate propagation (86f7636)", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 09:29:55 | t-bd7c16a9 | task.resumed | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "run": 4, "from": "review", "ended_at": 1796455590.1722171, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved": fa
+2026-12-05 09:31:57 | t-89842616 | task.failed | {"title": "Build: Tandem desk-hub v2 interactive mock", "from": "working", "node": "master", "agent": "opencode", "failure_reason": "error"}
+2026-12-05 09:32:04 | t-bd7c16a9 | task.blocked | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 09:32:05 | t-bd7c16a9 | task.resumed | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "run": 5, "from": "blocked", "ended_at": 1796455924.0446599, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, 
+2026-12-05 09:32:25 | t-89842616 | task.resumed | {"title": "Build: Tandem desk-hub v2 interactive mock", "run": 2, "from": "failed", "ended_at": 1796455917.7909172, "failure_reason": "error", "display": {"tone": "attention", "label": "Failed: error"}, "auto_approved": 
+2026-12-05 09:32:46 | t-89842616 | task.review | {"title": "Build: Tandem desk-hub v2 interactive mock", "from": "working", "node": "master", "agent": "opencode"}
+2026-12-05 09:33:16 | t-bd7c16a9 | task.unreachable | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "node": "master"}
+2026-12-05 09:34:41 | t-bd7c16a9 | task.review | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 09:36:57 | t-f4bde076 | task.review | {"title": "Review: Tandem desk-hub v2 mock (DeepSeek build)", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 09:37:12 | t-89842616 | task.resumed | {"title": "Build: Tandem desk-hub v2 interactive mock", "run": 3, "from": "review", "ended_at": 1796455966.856651, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved": false}
+2026-12-05 09:37:16 | t-f0ef09e9 | task.review | {"title": "Codex security re-review (delta 4): router binds gate for speed test + timer (c4", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 09:37:58 | t-bd7c16a9 | task.done | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 09:38:03 | t-89842616 | task.unreachable | {"title": "Build: Tandem desk-hub v2 interactive mock", "node": "master"}
+2026-12-05 09:38:07 | t-89842616 | task.unreachable | {"title": "Build: Tandem desk-hub v2 interactive mock", "node": "master"}
+2026-12-05 09:38:17 | t-bd7c16a9 | task.auto_closed | {"title": "continue: Tandem: fix iPad host actions (F1-F6)", "branch": "fleet/t-fe0c6bee", "cleaned": true}
+2026-12-05 09:38:39 | t-89842616 | task.unreachable | {"title": "Build: Tandem desk-hub v2 interactive mock", "node": "master"}
+2026-12-05 09:39:08 | t-fe0c6bee | task.done | {"title": "Tandem: fix iPad host actions (F1-F6)", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 09:39:08 | t-fe0c6bee | task.accepted_partial | {"title": "Tandem: fix iPad host actions (F1-F6)", "from_state": "capped", "reason": "Capped mid fix round 2; runner handed off to t-bd7c16a9 on the same branch, which finished rounds 2-5. Branch fleet/t-fe0c6bee at c46e
+2026-12-05 09:39:11 | t-e682dcd6 | task.done | {"title": "Codex security review: Tandem host-actions fix (t-fe0c6bee)", "from": "review", "node": "master", "agent": "codex"}
+2026-12-05 09:39:11 | t-c94b8c40 | task.done | {"title": "Codex security re-review (delta): Tandem close/revoke race fix (8f14644)", "from": "review", "node": "master", "agent": "codex"}
+2026-12-05 09:39:12 | t-03413388 | task.done | {"title": "Codex security re-review (delta 2): Tandem effect-site cancel ticket (1573f61)", "from": "review", "node": "master", "agent": "codex"}
+2026-12-05 09:39:12 | t-708f56a6 | task.done | {"title": "Codex security re-review (delta 3): Tandem async gate propagation (86f7636)", "from": "review", "node": "master", "agent": "codex"}
+2026-12-05 09:39:16 | t-f0ef09e9 | task.done | {"title": "Codex security re-review (delta 4): router binds gate for speed test + timer (c4", "from": "review", "node": "master", "agent": "codex"}
+2026-12-05 09:39:36 | t-89842616 | task.review | {"title": "Build: Tandem desk-hub v2 interactive mock", "from": "working", "node": "master", "agent": "opencode"}
+2026-12-05 09:40:54 | t-f4bde076 | task.resumed | {"title": "Review: Tandem desk-hub v2 mock (DeepSeek build)", "run": 2, "from": "review", "ended_at": 1796456217.2541142, "failure_reason": null, "display": {"tone": "resolved", "label": "Review finished"}, "auto_approve
+2026-12-05 09:41:54 | t-f4bde076 | task.review | {"title": "Review: Tandem desk-hub v2 mock (DeepSeek build)", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 09:42:13 | t-89842616 | task.done | {"title": "Build: Tandem desk-hub v2 interactive mock", "from": "review", "node": "master", "agent": "opencode"}
+2026-12-05 09:42:13 | t-f4bde076 | task.done | {"title": "Review: Tandem desk-hub v2 mock (DeepSeek build)", "from": "review", "node": "master", "agent": "codex"}
+2026-12-05 10:01:40 | t-88a72ef7 | task.blocked | {"title": "Tandem: iPad presses while disconnected show a banner (S1-S3)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 10:01:40 | t-88a72ef7 | task.resumed | {"title": "Tandem: iPad presses while disconnected show a banner (S1-S3)", "run": 2, "from": "blocked", "ended_at": 1796457700.023633, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs
+2026-12-05 10:01:53 | t-c6b4618b | task.capped | {"title": "Tandem: deck keys run the action they show (shortcut.table 0x29)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 10:01:53 | t-c6b4618b | task.continuation_failed | {"title": "Tandem: deck keys run the action they show (shortcut.table 0x29)", "reason": "t-c6b4618b was resolved meanwhile"}
+2026-12-05 10:01:53 | t-88a72ef7 | task.review | {"title": "Tandem: iPad presses while disconnected show a banner (S1-S3)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 10:03:21 | t-a816e2fe | task.review | {"title": "Review: tandem silent-sends banner (fleet/t-88a72ef7)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 10:03:57 | t-88a72ef7 | task.resumed | {"title": "Tandem: iPad presses while disconnected show a banner (S1-S3)", "run": 3, "from": "review", "ended_at": 1796457713.685288, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_
+2026-12-05 10:06:40 | t-88a72ef7 | task.review | {"title": "Tandem: iPad presses while disconnected show a banner (S1-S3)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 10:07:20 | t-1d99fac0 | task.review | {"title": "Re-review: tandem silent-sends fix round 1", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 10:08:22 | t-88a72ef7 | task.done | {"title": "Tandem: iPad presses while disconnected show a banner (S1-S3)", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 10:08:22 | t-88a72ef7 | task.outcome | {"title": "Tandem: iPad presses while disconnected show a banner (S1-S3)", "kind": "merged", "commit": "42cd9c9", "actor": "auto-close"}
+2026-12-05 10:08:23 | t-88a72ef7 | task.auto_closed | {"title": "Tandem: iPad presses while disconnected show a banner (S1-S3)", "branch": "fleet/t-88a72ef7", "cleaned": true}
+2026-12-05 10:09:15 | t-a816e2fe | task.done | {"title": "Review: tandem silent-sends banner (fleet/t-88a72ef7)", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 10:09:15 | t-1d99fac0 | task.done | {"title": "Re-review: tandem silent-sends fix round 1", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 10:10:05 | t-b2334827 | task.blocked | {"title": "continue: Tandem: deck keys run the action they show (shortcut.table 0x29)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 10:10:05 | t-b2334827 | task.resumed | {"title": "continue: Tandem: deck keys run the action they show (shortcut.table 0x29)", "run": 2, "from": "blocked", "ended_at": 1796458205.222336, "failure_reason": "denied", "display": {"tone": "attention", "label": "B
+2026-12-05 10:14:04 | t-b2334827 | task.review | {"title": "continue: Tandem: deck keys run the action they show (shortcut.table 0x29)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 10:18:03 | t-bed0d71e | task.review | {"title": "Review: Tandem shortcut.table 0x29 (deck key mapping)", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 10:18:14 | t-b2334827 | task.resumed | {"title": "continue: Tandem: deck keys run the action they show (shortcut.table 0x29)", "run": 3, "from": "review", "ended_at": 1796458444.359522, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for rev
+2026-12-05 10:20:44 | t-b2334827 | task.blocked | {"title": "continue: Tandem: deck keys run the action they show (shortcut.table 0x29)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 10:20:44 | t-b2334827 | task.resumed | {"title": "continue: Tandem: deck keys run the action they show (shortcut.table 0x29)", "run": 4, "from": "blocked", "ended_at": 1796458844.229547, "failure_reason": "denied", "display": {"tone": "attention", "label": "B
+2026-12-05 10:22:19 | t-b2334827 | task.review | {"title": "continue: Tandem: deck keys run the action they show (shortcut.table 0x29)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 10:22:59 | t-bed0d71e | task.resumed | {"title": "Review: Tandem shortcut.table 0x29 (deck key mapping)", "run": 2, "from": "review", "ended_at": 1796458683.245549, "failure_reason": null, "display": {"tone": "resolved", "label": "Review finished"}, "auto_app
+2026-12-05 10:24:03 | t-bed0d71e | task.review | {"title": "Review: Tandem shortcut.table 0x29 (deck key mapping)", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 10:24:45 | t-b2334827 | task.done | {"title": "continue: Tandem: deck keys run the action they show (shortcut.table 0x29)", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 10:24:45 | t-bed0d71e | task.done | {"title": "Review: Tandem shortcut.table 0x29 (deck key mapping)", "from": "review", "node": "master", "agent": "codex"}
+2026-12-05 10:24:46 | t-c6b4618b | task.done | {"title": "Tandem: deck keys run the action they show (shortcut.table 0x29)", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 10:24:46 | t-c6b4618b | task.accepted_partial | {"title": "Tandem: deck keys run the action they show (shortcut.table 0x29)", "from_state": "capped", "reason": "Capped half way; controller handed off to t-b2334827, which finished the work on the same branch. Gate pass
+2026-12-05 10:28:30 | t-45a6291e | task.failed | {"title": "Gate on tandem main a557340 (deck mapping + silent-sends merged)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "gate_failed"}
+2026-12-05 10:33:52 | t-6e3a32d0 | task.blocked | {"title": "Fix: tandem main a557340 does not compile after two merges met", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 10:33:53 | t-6e3a32d0 | task.resumed | {"title": "Fix: tandem main a557340 does not compile after two merges met", "run": 2, "from": "blocked", "ended_at": 1796459632.476464, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: need
+2026-12-05 10:38:19 | t-6e3a32d0 | task.review | {"title": "Fix: tandem main a557340 does not compile after two merges met", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 10:38:19 | t-45a6291e | task.resolved | {"title": "Gate on tandem main a557340 (deck mapping + silent-sends merged)", "kind": "resolved_by", "by_task": "t-6e3a32d0"}
+2026-12-05 10:38:48 | t-6e3a32d0 | task.done | {"title": "Fix: tandem main a557340 does not compile after two merges met", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 10:38:48 | t-c6b4618b | task.outcome | {"title": "Tandem: deck keys run the action they show (shortcut.table 0x29)", "kind": "merged", "commit": "c55281d", "actor": "auto-close"}
+2026-12-05 10:38:53 | t-6e3a32d0 | task.auto_closed | {"title": "Fix: tandem main a557340 does not compile after two merges met", "branch": "fleet/t-6e3a32d0", "cleaned": true}
+2026-12-05 10:38:54 | t-45a6291e | task.done | {"title": "Gate on tandem main a557340 (deck mapping + silent-sends merged)", "from": "failed", "node": "master", "agent": "claude"}
+2026-12-05 10:38:54 | t-45a6291e | task.accepted_partial | {"title": "Gate on tandem main a557340 (deck mapping + silent-sends merged)", "from_state": "failed", "reason": "Gate-check task: its gate failure was the finding (merged main a557340 did not compile). Fixed by t-6e3a32d
+2026-12-05 11:25:39 | t-c92c0f78 | task.blocked | {"title": "Tandem agent autostart: fixed install path and login-item repair", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 11:25:40 | t-c92c0f78 | task.resumed | {"title": "Tandem agent autostart: fixed install path and login-item repair", "run": 2, "from": "blocked", "ended_at": 1796462739.51866, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: nee
+2026-12-05 11:25:53 | t-c92c0f78 | task.review | {"title": "Tandem agent autostart: fixed install path and login-item repair", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 11:30:04 | t-f05a57bd | task.review | {"title": "Review: Tandem agent autostart build", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 11:31:08 | t-c92c0f78 | task.resumed | {"title": "Tandem agent autostart: fixed install path and login-item repair", "run": 3, "from": "review", "ended_at": 1796462753.584976, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "au
+2026-12-05 11:35:58 | t-c92c0f78 | task.blocked | {"title": "Tandem agent autostart: fixed install path and login-item repair", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 11:36:01 | t-c92c0f78 | task.resumed | {"title": "Tandem agent autostart: fixed install path and login-item repair", "run": 4, "from": "blocked", "ended_at": 1796463358.239341, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: ne
+2026-12-05 11:36:12 | t-c92c0f78 | task.review | {"title": "Tandem agent autostart: fixed install path and login-item repair", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 11:39:52 | t-c92c0f78 | task.resumed | {"title": "Tandem agent autostart: fixed install path and login-item repair", "run": 5, "from": "review", "ended_at": 1796463372.328558, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "au
+2026-12-05 11:40:30 | t-c92c0f78 | task.unreachable | {"title": "Tandem agent autostart: fixed install path and login-item repair", "node": "master"}
+2026-12-05 11:41:39 | t-c92c0f78 | task.blocked | {"title": "Tandem agent autostart: fixed install path and login-item repair", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 11:41:42 | t-c92c0f78 | task.resumed | {"title": "Tandem agent autostart: fixed install path and login-item repair", "run": 6, "from": "blocked", "ended_at": 1796463699.182237, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: ne
+2026-12-05 11:41:52 | t-c92c0f78 | task.review | {"title": "Tandem agent autostart: fixed install path and login-item repair", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 11:42:51 | t-f05a57bd | task.resumed | {"title": "Review: Tandem agent autostart build", "run": 2, "from": "review", "ended_at": 1796463004.855176, "failure_reason": null, "display": {"tone": "resolved", "label": "Review finished"}, "auto_approved": false}
+2026-12-05 11:45:17 | t-f05a57bd | task.unreachable | {"title": "Review: Tandem agent autostart build", "node": "master"}
+2026-12-05 11:45:26 | t-f05a57bd | task.review | {"title": "Review: Tandem agent autostart build", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 11:46:33 | t-c92c0f78 | task.resumed | {"title": "Tandem agent autostart: fixed install path and login-item repair", "run": 7, "from": "review", "ended_at": 1796463712.8528929, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "a
+2026-12-05 11:47:26 | t-c92c0f78 | task.unreachable | {"title": "Tandem agent autostart: fixed install path and login-item repair", "node": "master"}
+2026-12-05 11:49:38 | t-c92c0f78 | task.review | {"title": "Tandem agent autostart: fixed install path and login-item repair", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 11:50:24 | t-f05a57bd | task.resumed | {"title": "Review: Tandem agent autostart build", "run": 3, "from": "review", "ended_at": 1796463926.448574, "failure_reason": null, "display": {"tone": "resolved", "label": "Review finished"}, "auto_approved": false}
+2026-12-05 11:50:44 | t-f05a57bd | task.unreachable | {"title": "Review: Tandem agent autostart build", "node": "master"}
+2026-12-05 11:51:21 | t-f05a57bd | task.review | {"title": "Review: Tandem agent autostart build", "from": "working", "node": "master", "agent": "codex"}
+2026-12-05 11:51:25 | t-f05a57bd | task.unreachable | {"title": "Review: Tandem agent autostart build", "node": "master"}
+2026-12-05 11:52:40 | t-56b38c54 | task.blocked | {"title": "Gate: Tandem agent autostart branch", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 11:52:42 | t-56b38c54 | task.resumed | {"title": "Gate: Tandem agent autostart branch", "run": 2, "from": "blocked", "ended_at": 1796464360.6628091, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "auto_approv
+2026-12-05 11:54:55 | t-56b38c54 | task.unreachable | {"title": "Gate: Tandem agent autostart branch", "node": "master"}
+2026-12-05 11:59:29 | t-56b38c54 | task.blocked | {"title": "Gate: Tandem agent autostart branch", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 11:59:30 | t-56b38c54 | task.resumed | {"title": "Gate: Tandem agent autostart branch", "run": 3, "from": "blocked", "ended_at": 1796464769.032429, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "auto_approve
+2026-12-05 11:59:37 | t-56b38c54 | task.review | {"title": "Gate: Tandem agent autostart branch", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 12:00:34 | t-c92c0f78 | task.done | {"title": "Tandem agent autostart: fixed install path and login-item repair", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 12:00:34 | t-c92c0f78 | task.outcome | {"title": "Tandem agent autostart: fixed install path and login-item repair", "kind": "merged", "commit": "742233d", "actor": "auto-close"}
+2026-12-05 12:00:36 | t-c92c0f78 | task.auto_closed | {"title": "Tandem agent autostart: fixed install path and login-item repair", "branch": "fleet/t-c92c0f78", "cleaned": true}
+2026-12-05 12:01:49 | t-f05a57bd | task.done | {"title": "Review: Tandem agent autostart build", "from": "review", "node": "master", "agent": "codex"}
+2026-12-05 12:01:50 | t-56b38c54 | task.done | {"title": "Gate: Tandem agent autostart branch", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 12:23:06 | t-67f2cd6a | task.blocked | {"title": "Tandem: shorter first wait for login-item registration", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 12:23:10 | t-67f2cd6a | task.resumed | {"title": "Tandem: shorter first wait for login-item registration", "run": 2, "from": "blocked", "ended_at": 1796466186.6660202, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs appro
+2026-12-05 12:23:46 | t-67f2cd6a | task.review | {"title": "Tandem: shorter first wait for login-item registration", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 12:24:45 | t-b50dce9c | task.unreachable | {"title": "Review: shorter first wait for login-item registration", "node": "master"}
+2026-12-05 12:25:15 | t-b50dce9c | task.unreachable | {"title": "Review: shorter first wait for login-item registration", "node": "master"}
+2026-12-05 12:25:45 | t-b50dce9c | task.review | {"title": "Review: shorter first wait for login-item registration", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 12:26:47 | t-67f2cd6a | task.resumed | {"title": "Tandem: shorter first wait for login-item registration", "run": 3, "from": "review", "ended_at": 1796466226.60431, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved
+2026-12-05 12:27:43 | t-67f2cd6a | task.unreachable | {"title": "Tandem: shorter first wait for login-item registration", "node": "master"}
+2026-12-05 12:27:57 | t-67f2cd6a | task.review | {"title": "Tandem: shorter first wait for login-item registration", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 12:28:22 | t-b50dce9c | task.resumed | {"title": "Review: shorter first wait for login-item registration", "run": 2, "from": "review", "ended_at": 1796466345.092984, "failure_reason": null, "display": {"tone": "resolved", "label": "Review finished"}, "auto_ap
+2026-12-05 12:28:40 | t-b50dce9c | task.unreachable | {"title": "Review: shorter first wait for login-item registration", "node": "master"}
+2026-12-05 12:28:53 | t-b50dce9c | task.review | {"title": "Review: shorter first wait for login-item registration", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 12:29:43 | t-67f2cd6a | task.done | {"title": "Tandem: shorter first wait for login-item registration", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 12:29:43 | t-67f2cd6a | task.outcome | {"title": "Tandem: shorter first wait for login-item registration", "kind": "merged", "commit": "245384f", "actor": "auto-close"}
+2026-12-05 12:29:48 | t-67f2cd6a | task.auto_closed | {"title": "Tandem: shorter first wait for login-item registration", "branch": "fleet/t-67f2cd6a", "cleaned": true}
+2026-12-05 12:29:56 | t-ede7b2d0 | task.blocked | {"title": "Gate run on tandem main 50018eb", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 12:30:00 | t-ede7b2d0 | task.resumed | {"title": "Gate run on tandem main 50018eb", "run": 2, "from": "blocked", "ended_at": 1796466596.6224158, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "auto_approved":
+2026-12-05 12:30:24 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:30:44 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:30:48 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:31:50 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:31:53 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:32:14 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:34:15 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:34:28 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:34:57 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:35:49 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:36:20 | t-ede7b2d0 | task.unreachable | {"title": "Gate run on tandem main 50018eb", "node": "master"}
+2026-12-05 12:37:07 | t-ede7b2d0 | task.review | {"title": "Gate run on tandem main 50018eb", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 12:38:04 | t-b50dce9c | task.done | {"title": "Review: shorter first wait for login-item registration", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 12:38:09 | t-ede7b2d0 | task.done | {"title": "Gate run on tandem main 50018eb", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 13:06:33 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:07:56 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:08:17 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:10:18 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:10:40 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:11:04 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:11:25 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:11:39 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:12:14 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:12:20 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:12:43 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:12:48 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:14:27 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:14:37 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:16:04 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:17:48 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:18:22 | t-1b086de1 | task.blocked | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 13:18:27 | t-1b086de1 | task.resumed | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "run": 2, "from": "blocked", "ended_at": 1796469502.713102, "failure_reason": "denied", "display": {"tone": "attention", "label": "Bloc
+2026-12-05 13:18:27 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:18:47 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:19:16 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:19:26 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:19:45 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:19:59 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:20:08 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:20:43 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:20:50 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:21:16 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:21:44 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:21:59 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:22:25 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:22:47 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:23:15 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:23:37 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:24:30 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:24:37 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:25:16 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:26:03 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:26:21 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:26:27 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:28:29 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:29:07 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:29:29 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:29:55 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:30:08 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:30:38 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:31:29 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:32:10 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:32:17 | t-1b086de1 | task.review | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 13:34:07 | t-7cfe69c5 | task.review | {"title": "Review: tandem connection logging (t-1b086de1)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 13:34:30 | t-1b086de1 | task.resumed | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "run": 3, "from": "review", "ended_at": 1796470337.359552, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review
+2026-12-05 13:37:09 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:40:04 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:40:56 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:41:20 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:42:43 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:42:52 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:43:31 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:44:15 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:44:36 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:44:51 | t-1b086de1 | task.blocked | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 13:44:57 | t-1b086de1 | task.resumed | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "run": 4, "from": "blocked", "ended_at": 1796471091.141794, "failure_reason": "denied", "display": {"tone": "attention", "label": "Bloc
+2026-12-05 13:45:21 | t-1b086de1 | task.capped | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 13:45:22 | t-1b086de1 | task.unreachable | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "node": "master"}
+2026-12-05 13:45:23 | t-1b086de1 | task.continuation_failed | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "reason": "t-1b086de1 is already resolved"}
+2026-12-05 13:45:23 | t-1b086de1 | task.continuation_failed | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "reason": "t-1b086de1 is already resolved"}
+2026-12-05 13:45:42 | t-bd8c4692 | task.unreachable | {"title": "continue: Tandem: connection logging (app conn.log + agent session_closed reason", "node": "master"}
+2026-12-05 13:45:49 | t-bd8c4692 | task.unreachable | {"title": "continue: Tandem: connection logging (app conn.log + agent session_closed reason", "node": "master"}
+2026-12-05 13:48:19 | t-bd8c4692 | task.unreachable | {"title": "continue: Tandem: connection logging (app conn.log + agent session_closed reason", "node": "master"}
+2026-12-05 13:48:19 | t-bd8c4692 | task.unreachable | {"title": "continue: Tandem: connection logging (app conn.log + agent session_closed reason", "node": "master"}
+2026-12-05 13:48:46 | t-bd8c4692 | task.unreachable | {"title": "continue: Tandem: connection logging (app conn.log + agent session_closed reason", "node": "master"}
+2026-12-05 13:49:28 | t-bd8c4692 | task.review | {"title": "continue: Tandem: connection logging (app conn.log + agent session_closed reason", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 13:50:11 | t-7cfe69c5 | task.resumed | {"title": "Review: tandem connection logging (t-1b086de1)", "run": 2, "from": "review", "ended_at": 1796470447.118243, "failure_reason": null, "display": {"tone": "resolved", "label": "Review finished"}, "auto_approved":
+2026-12-05 13:50:39 | t-7cfe69c5 | task.review | {"title": "Review: tandem connection logging (t-1b086de1)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 13:52:30 | t-bd8c4692 | task.done | {"title": "continue: Tandem: connection logging (app conn.log + agent session_closed reason", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 13:52:36 | t-bd8c4692 | task.auto_closed | {"title": "continue: Tandem: connection logging (app conn.log + agent session_closed reason", "branch": "fleet/t-1b086de1", "cleaned": true}
+2026-12-05 13:52:52 | t-1b086de1 | task.done | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 13:52:52 | t-1b086de1 | task.accepted_partial | {"title": "Tandem: connection logging (app conn.log + agent session_closed reason)", "from_state": "capped", "reason": "Capped on runner ConnectTimeout after committing fix 5df7ca7; continuation t-bd8c4692 finished it (b
+2026-12-05 13:53:04 | t-7cfe69c5 | task.done | {"title": "Review: tandem connection logging (t-1b086de1)", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 15:54:27 | t-e9c37d7b | task.unreachable | {"title": "Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5, H6)", "node": "master"}
+2026-12-05 15:54:49 | t-e9c37d7b | task.unreachable | {"title": "Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5, H6)", "node": "master"}
+2026-12-05 15:57:08 | t-e9c37d7b | task.unreachable | {"title": "Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5, H6)", "node": "master"}
+2026-12-05 15:57:46 | t-e9c37d7b | task.capped | {"title": "Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5, H6)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 16:01:29 | t-deee883c | task.unreachable | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "node": "master"}
+2026-12-05 16:02:50 | t-deee883c | task.unreachable | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "node": "master"}
+2026-12-05 16:04:10 | t-deee883c | task.blocked | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 16:04:16 | t-deee883c | task.resumed | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "run": 2, "from": "blocked", "ended_at": 1796479450.667697, "failure_reason": "denied", "display": {"tone": "attention", "labe
+2026-12-05 16:06:13 | t-deee883c | task.unreachable | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "node": "master"}
+2026-12-05 16:07:17 | t-deee883c | task.review | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 16:07:23 | t-deee883c | task.unreachable | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "node": "master"}
+2026-12-05 16:07:50 | t-deee883c | task.resumed | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "run": 3, "from": "review", "ended_at": 1796479636.998657, "failure_reason": null, "display": {"tone": "ok", "label": "Ready f
+2026-12-05 16:09:38 | t-deee883c | task.unreachable | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "node": "master"}
+2026-12-05 16:09:52 | t-deee883c | task.unreachable | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "node": "master"}
+2026-12-05 16:10:33 | t-deee883c | task.capped | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 16:10:52 | t-3aa60313 | task.unreachable | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "node": "master"}
+2026-12-05 16:11:00 | t-3aa60313 | task.unreachable | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "node": "master"}
+2026-12-05 16:11:53 | t-3aa60313 | task.blocked | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 16:11:56 | t-3aa60313 | task.resumed | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "run": 2, "from": "blocked", "ended_at": 1796479913.540513, "failure_reason": "denied", "display": {"tone": "attention", "labe
+2026-12-05 16:12:18 | t-3aa60313 | task.unreachable | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "node": "master"}
+2026-12-05 16:13:29 | t-3aa60313 | task.review | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 16:14:18 | t-3aa60313 | task.resumed | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "run": 3, "from": "review", "ended_at": 1796480009.084256, "failure_reason": null, "display": {"tone": "ok", "label": "Ready f
+2026-12-05 17:15:27 | t-3aa60313 | task.resumed | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "run": 4, "from": "review", "ended_at": 1796480290.16437, "failure_reason": null, "display": {"tone": "ok", "label": "Ready fo
+2026-12-05 17:19:39 | t-3aa60313 | task.unreachable | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "node": "master"}
+2026-12-05 17:19:40 | t-f17de24b | task.unreachable | {"title": "tandem reconnect R1-R5 build", "node": "master"}
+2026-12-05 17:22:54 | t-3aa60313 | task.capped | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:25:48 | t-f17de24b | task.unreachable | {"title": "tandem reconnect R1-R5 build", "node": "master"}
+2026-12-05 17:25:48 | t-faa276c3 | task.unreachable | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "node": "master"}
+2026-12-05 17:25:56 | t-faa276c3 | task.blocked | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 17:25:59 | t-faa276c3 | task.resumed | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "run": 2, "from": "blocked", "ended_at": 1796484356.0306969, "failure_reason": "denied", "display": {"tone": "attention", "lab
+2026-12-05 17:28:02 | t-faa276c3 | task.blocked | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 17:28:04 | t-faa276c3 | task.resumed | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "run": 3, "from": "blocked", "ended_at": 1796484482.0534022, "failure_reason": "denied", "display": {"tone": "attention", "lab
+2026-12-05 17:28:13 | t-f17de24b | task.blocked | {"title": "tandem reconnect R1-R5 build", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 17:28:21 | t-f17de24b | task.resumed | {"title": "tandem reconnect R1-R5 build", "run": 2, "from": "blocked", "ended_at": 1796484493.909119, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "auto_approved": tru
+2026-12-05 17:30:30 | t-875e20c7 | task.review | {"title": "review tandem reconnect R1-R5", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:30:50 | t-faa276c3 | task.review | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:32:53 | t-f17de24b | task.review | {"title": "tandem reconnect R1-R5 build", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:33:13 | t-f17de24b | task.resumed | {"title": "tandem reconnect R1-R5 build", "run": 3, "from": "review", "ended_at": 1796484773.477951, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved": false}
+2026-12-05 17:36:07 | t-5720fe2f | task.capped | {"title": "Review: Tandem health + self-test branch (whole branch)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:36:30 | t-faa276c3 | task.resumed | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "run": 4, "from": "review", "ended_at": 1796484650.3900712, "failure_reason": null, "display": {"tone": "ok", "label": "Ready 
+2026-12-05 17:37:13 | t-f17de24b | task.blocked | {"title": "tandem reconnect R1-R5 build", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 17:37:16 | t-f17de24b | task.resumed | {"title": "tandem reconnect R1-R5 build", "run": 4, "from": "blocked", "ended_at": 1796485033.7367449, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "auto_approved": tr
+2026-12-05 17:38:28 | t-875e20c7 | task.resumed | {"title": "review tandem reconnect R1-R5", "run": 2, "from": "review", "ended_at": 1796484630.6453278, "failure_reason": null, "display": {"tone": "resolved", "label": "Review finished"}, "auto_approved": false}
+2026-12-05 17:38:42 | t-f17de24b | task.review | {"title": "tandem reconnect R1-R5 build", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:38:54 | t-875e20c7 | task.review | {"title": "review tandem reconnect R1-R5", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:39:07 | t-f17de24b | task.done | {"title": "tandem reconnect R1-R5 build", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 17:39:09 | t-875e20c7 | task.done | {"title": "review tandem reconnect R1-R5", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 17:41:05 | t-faa276c3 | task.capped | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:41:06 | t-faa276c3 | task.continuation_limit | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "depth": 3, "limit": 3}
+2026-12-05 17:41:06 | t-faa276c3 | task.escalated | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "node": "master", "reason": "capped 4 times in a row (limit 3 continuations); needs the owner"}
+2026-12-05 17:41:37 | t-faa276c3 | task.resolved | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "kind": "resolved_by", "by_task": "t-a042b1b1"}
+2026-12-05 17:42:11 | t-a042b1b1 | task.blocked | {"title": "Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 17:42:14 | t-a042b1b1 | task.resumed | {"title": "Tandem health/self-test: finish review fix round 1", "run": 2, "from": "blocked", "ended_at": 1796485331.295126, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}
+2026-12-05 17:47:53 | t-a042b1b1 | task.blocked | {"title": "Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 17:47:55 | t-a042b1b1 | task.resumed | {"title": "Tandem health/self-test: finish review fix round 1", "run": 3, "from": "blocked", "ended_at": 1796485673.449134, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}
+2026-12-05 17:51:47 | t-a042b1b1 | task.review | {"title": "Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 17:51:56 | t-a042b1b1 | task.resumed | {"title": "Tandem health/self-test: finish review fix round 1", "run": 4, "from": "review", "ended_at": 1796485907.0813508, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved":
+2026-12-05 17:53:51 | t-a042b1b1 | task.unreachable | {"title": "Tandem health/self-test: finish review fix round 1", "node": "master"}
+2026-12-05 17:54:30 | t-a042b1b1 | task.unreachable | {"title": "Tandem health/self-test: finish review fix round 1", "node": "master"}
+2026-12-05 17:58:12 | t-a042b1b1 | task.blocked | {"title": "Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 17:58:16 | t-a042b1b1 | task.resumed | {"title": "Tandem health/self-test: finish review fix round 1", "run": 5, "from": "blocked", "ended_at": 1796486292.4424782, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"
+2026-12-05 17:59:47 | t-a042b1b1 | task.review | {"title": "Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 18:02:23 | t-73a01776 | task.review | {"title": "Re-review (delta): Tandem health + self-test fix round 1", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 18:02:23 | t-5720fe2f | task.resolved | {"title": "Review: Tandem health + self-test branch (whole branch)", "kind": "resolved_by", "by_task": "t-73a01776"}
+2026-12-05 18:02:37 | t-a042b1b1 | task.resumed | {"title": "Tandem health/self-test: finish review fix round 1", "run": 6, "from": "review", "ended_at": 1796486387.3665721, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_approved":
+2026-12-05 18:05:27 | t-a042b1b1 | task.capped | {"title": "Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 18:07:54 | t-a1675cc4 | task.blocked | {"title": "continue: Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 18:07:56 | t-a1675cc4 | task.resumed | {"title": "continue: Tandem health/self-test: finish review fix round 1", "run": 2, "from": "blocked", "ended_at": 1796486874.2695591, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs
+2026-12-05 18:09:39 | t-a1675cc4 | task.review | {"title": "continue: Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 18:12:29 | t-d8e55e21 | task.review | {"title": "Re-review round 3 (delta): Tandem health + self-test fix round 2", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 18:13:37 | t-a1675cc4 | task.resumed | {"title": "continue: Tandem health/self-test: finish review fix round 1", "run": 3, "from": "review", "ended_at": 1796486979.131171, "failure_reason": null, "display": {"tone": "ok", "label": "Ready for review"}, "auto_a
+2026-12-05 18:14:37 | t-a1675cc4 | task.blocked | {"title": "continue: Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 18:14:41 | t-a1675cc4 | task.resumed | {"title": "continue: Tandem health/self-test: finish review fix round 1", "run": 4, "from": "blocked", "ended_at": 1796487277.0646138, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs
+2026-12-05 18:16:51 | t-a1675cc4 | task.review | {"title": "continue: Tandem health/self-test: finish review fix round 1", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 18:17:19 | t-a1675cc4 | task.done | {"title": "continue: Tandem health/self-test: finish review fix round 1", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 18:17:21 | t-d8e55e21 | task.done | {"title": "Re-review round 3 (delta): Tandem health + self-test fix round 2", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 18:17:23 | t-73a01776 | task.done | {"title": "Re-review (delta): Tandem health + self-test fix round 1", "from": "review", "node": "master", "agent": "claude"}
+2026-12-05 18:17:25 | t-5720fe2f | task.done | {"title": "Review: Tandem health + self-test branch (whole branch)", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 18:17:25 | t-5720fe2f | task.accepted_partial | {"title": "Review: Tandem health + self-test branch (whole branch)", "from_state": "capped", "reason": "Review capped but delivered its full verdict (CHANGES: H1, M1-M5, L1-L8); all findings were acted on and re-reviewed
+2026-12-05 18:17:27 | t-a042b1b1 | task.done | {"title": "Tandem health/self-test: finish review fix round 1", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 18:17:27 | t-a042b1b1 | task.accepted_partial | {"title": "Tandem health/self-test: finish review fix round 1", "from_state": "capped", "reason": "Capped in fix round 2 and handed off to t-a1675cc4, which finished the work on the same branch; gate passed at aa6e1b6, r
+2026-12-05 18:17:27 | t-faa276c3 | task.done | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 18:17:27 | t-faa276c3 | task.accepted_partial | {"title": "continue: continue: continue: Tandem health and self-test, part 1: wire and Mac ", "from_state": "capped", "reason": "Capped four times leaving WIP b31497f; superseded by t-a042b1b1, which carried that commit 
+2026-12-05 18:17:28 | t-3aa60313 | task.done | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 18:17:28 | t-3aa60313 | task.accepted_partial | {"title": "continue: continue: Tandem health and self-test, part 1: wire and Mac core (H1, ", "from_state": "capped", "reason": "Build continuation; its commits are in the merged branch (3d8cdb8), gate passed and review 
+2026-12-05 18:17:29 | t-deee883c | task.done | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 18:17:29 | t-deee883c | task.accepted_partial | {"title": "continue: Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5", "from_state": "capped", "reason": "Capped build run, continued by t-3aa60313; its commits are in the merged branch (3d8cdb8), 
+2026-12-05 18:17:30 | t-e9c37d7b | task.done | {"title": "Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5, H6)", "from": "capped", "node": "master", "agent": "claude"}
+2026-12-05 18:17:30 | t-e9c37d7b | task.accepted_partial | {"title": "Tandem health and self-test, part 1: wire and Mac core (H1, H2, H3, H5, H6)", "from_state": "capped", "reason": "Capped build run, continued by t-deee883c and t-3aa60313; its commits are in the merged branch (
+2026-12-05 20:37:08 | t-f49d0ad3 | task.blocked | {"title": "tandem R6: silent failed releaseAll", "from": "working", "node": "master", "agent": "claude", "failure_reason": "denied"}
+2026-12-05 20:37:09 | t-f49d0ad3 | task.resumed | {"title": "tandem R6: silent failed releaseAll", "run": 2, "from": "blocked", "ended_at": 1796495828.92995, "failure_reason": "denied", "display": {"tone": "attention", "label": "Blocked: needs approval"}, "auto_approved
+2026-12-05 20:38:00 | t-da1b28de | task.review | {"title": "review tandem R6 (t-f49d0ad3)", "from": "working", "node": "master", "agent": "claude"}
+2026-12-05 20:38:07 | t-f49d0ad3 | task.failed | {"title": "tandem R6: silent failed releaseAll", "from": "working", "node": "master", "agent": "claude", "failure_reason": "gate_failed"}
+2026-12-05 20:40:32 | t-f49d0ad3 | task.done | {"title": "tandem R6: silent failed releaseAll", "from": "failed", "node": "master", "agent": "claude"}
+2026-12-05 20:40:32 | t-f49d0ad3 | task.accepted_partial | {"title": "tandem R6: silent failed releaseAll", "from_state": "failed", "reason": "Runner gate exit 1 with no failing test in tail; builder's sim suite passed 215/0. Merged to tandem main 9f8e7fa; full scripts/gate.sh o
+2026-12-05 20:40:34 | t-da1b28de | task.done | {"title": "review tandem R6 (t-f49d0ad3)", "from": "review", "node": "master", "agent": "claude"}

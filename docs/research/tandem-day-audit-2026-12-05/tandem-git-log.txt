@@ -1,0 +1,68 @@
+9f8e7fa 20:38 Merge fleet/t-f49d0ad3: a failed automatic release-all shows no banner (SPEC-reconnect R6)
+ad8e6ed 20:37 fix(pad): a failed automatic release-all logs send_failed auto=1 and shows no banner (SPEC-reconnect R6, AC12-AC14)
+c36c626 20:31 docs(reconnect): R6, the automatic release-all shows no banner (device run 1 finding)
+3d8cdb8 18:17 Merge fleet/t-a042b1b1: permission health and self-test (SPEC-health-selftest, audit P0.4 + P0.9)
+aa6e1b6 18:14 fix(health): audit health_open under the router lock; finish a refresh with no installed Automation target (review round 3 LOW-1, LOW-3)
+0c226e2 18:07 fix(health): audit health_open after it succeeds, claim the gate for the input probe, spec note on the 60 s retry limit (review round 2 L-a, L-b)
+809f634 18:06 test(health): fix two test flaws found in round 2 (take over B before the late-answer check; 5 s cadence in the retry-limit test)
+3419f30 18:05 wip(health): review round 2 M3, unknown after a second hang, 60 s Automation retry limit (one test still red)
+d647227 17:58 Merge main into health/self-test branch (reconnect after lock and resume, SPEC-reconnect R1-R5)
+947384a 17:47 test(health): cover the self-test runner's stop-when-closed guard (review M5)
+94c835c 17:44 fix(agent): hold one CLLocationManager in the permission checker (review L5)
+305fa26 17:44 docs(health): update spec status, record that rate-limited refusals are counted (review L2)
+d3a098a 17:44 fix(agent): refill the Permissions submenu when a health refresh finishes (review M4)
+b31497f 17:40 wip(health): review fix round 1, H1 M1 M2 M3 L1 L3 L6 (not built or tested yet)
+0b2a6fe 17:38 Merge fleet/t-f17de24b: reconnect after lock and resume (SPEC-reconnect R1-R5)
+f90246b 17:36 fix(app): address review t-875e20c7 on reconnect after resume
+690db86 17:27 feat(app): reconnect after lock and resume (SPEC-reconnect R1-R5)
+d8a3495 17:25 fix(app): register Health files in the Xcode project, make openHealth env default concurrency-safe
+6f3a860 17:22 feat(app): Health section, self-test, notices and needs_* banner lines (SPEC-health-selftest H7)
+48093ab 17:17 docs: spec for reconnect after lock and resume (R1-R5)
+5f1b8b8 16:17 feat(agent): Permissions menu, real non-prompting checkers, needs_accessibility and osascript -1743 (SPEC-health-selftest H4)
+8e80dae 16:11 docs(health): record part 1 decisions (refusal rate limit, windows probe)
+93743b5 16:10 feat(ref): health, health.open, selftest.run and selftest.result in the Python reference
+a8a44be 16:03 feat(health): permission health record, needs_* codes, health.open and self-test in the Mac core
+884e952 15:57 WIP: failing Core tests for permission health, needs_* codes and health.open (no implementation yet)
+c3e55b4 15:54 Add health, health.open, selftest.run and selftest.result messages (TandemKit, SPEC-health-selftest H2 H5 H6)
+315d87b 13:51 Merge fleet/t-1b086de1: connection logging (SPEC-conn-logging L1-L4)
+b47e6bc 13:47 fix(conn-log): lock the shared date formatter
+5df7ca7 13:44 fix(conn-log): address review t-7cfe69c5
+67a7f25 13:17 feat(agent): reason on the session_closed audit entry (SPEC-conn-logging L4)
+d29c774 13:14 feat(app): connection log for the LAN session (SPEC-conn-logging L1-L3)
+4a967a7 13:03 docs: spec permission health and self-test (audit P0.4, P0.9)
+400b11b 13:02 docs: spec for connection logging (app conn.log, agent session_closed reason)
+50018eb 12:29 Merge fleet/t-67f2cd6a: shorter first wait and a third registration for the agent's login item
+245384f 12:27 test(agent): prove wait_for_agent honours its limit argument; say 'waited up to N seconds'
+9be832c 12:22 fix(agent): give the first login-item wait its own 4 s limit and allow three registrations
+8de2cc3 12:16 docs: spec a shorter first wait for the agent's login-item registration
+292fb71 12:00 Merge fleet/t-c92c0f78: agent installs to a fixed path and re-registers its login item
+742233d 11:49 fix(agent): re-check install path before copy, honour a skipped second repair, validate wait seconds
+9405f92 11:41 fix(agent): repeat the login-item repair once when the agent does not start
+ddb524b 11:35 fix(agent): verify agent pid via lsof, refuse symlinked install, stop parsing launchctl
+7be6e37 11:25 feat(agent): install to a fixed path, update in place, re-register login item
+00f1cb5 11:16 docs: spec for agent autostart surviving a rebuild
+7c74c50 10:38 Merge fleet/t-6e3a32d0: silent-send tests use the deck's slot API
+c55281d 10:33 fix(deck): make silent-sends tests use the slot API after merge
+a557340 10:24 Merge fleet/t-c6b4618b: deck keys run the action they show (shortcut.table 0x29, audit P0.1)
+dc94658 10:20 fix(deck): reject a malformed shortcut.table whole on the iPad (review round 1)
+bc3cac3 10:09 feat(deck): iPad draws the Mac's shortcut.table and sends slot numbers (audit P0.1, F3)
+8be2303 10:07 Merge fleet/t-88a72ef7: presses while disconnected show a banner (silent-sends S1-S3)
+42cd9c9 10:06 fix(app): keep Pad failures on the kept model; wake is not silent
+996d7ce 10:01 feat(deck): Mac sends shortcut.table (0x29) once per session (audit P0.1, kit/ref/agent)
+5479059 10:01 fix(app): show a banner when a press fails to send
+80a9070 09:54 docs: spec for presses that fail silently while disconnected
+47a6227 09:51 Spec: deck keys run the action they show (audit P0.1)
+dbd033f 09:43 docs(audit): re-check the P0 list against the host-actions fix on main
+840519d 09:42 docs: product audit of Tandem as a desk-hub app (2026-12-05)
+ba50129 09:42 Merge fleet/t-89842616: interactive desk-hub v2 mock
+1425904 09:39 Fix offline feedback and deck mock state
+9afc5cc 09:37 Merge fleet/t-fe0c6bee: fix iPad host actions (F1-F6) and close/revoke effect gate
+a3da69d 09:32 Add desk-hub v2 interactive mock
+c46e73e 09:31 fix(agent): bind the session gate around direct speedtest and timer calls
+86f7636 09:23 fix(agent): carry the session host gate across async hops
+1573f61 09:09 fix(agent): cancel host side effects at the effect site when a session closes
+65535f0 09:06 wip(agent): effect-site host work gate and race tests (not wired, does not build)
+8f14644 08:57 fix(agent): close() waits for admitted host work to hand off before returning
+220b1f2 08:49 fix(host-actions): non-interactive screenshot, slow lane, host error codes, typed media actions, calendar loop
+fc763dc 08:29 Add scripts/gate.sh: agent, TandemKit, pytest and iOS sim tests for the fleet gate
+0f18508 08:27 Spec: fix iPad host actions (non-interactive screenshot, slow lane, error codes, media enum, calendar loop)

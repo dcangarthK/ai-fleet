@@ -334,6 +334,36 @@ class SweepClosesAndHints(GitBase):
         self.assertEqual(lineage.MERGE_HINTS.get("t-ab12cd34"), "merged")
         self.assertEqual(self.state_of("t-ab12cd34"), "failed")
 
+    def test_blocked_task_with_merged_branch_gets_merged_hint_and_is_not_closed(self):  # spec E3
+        for state in ("blocked", "awaiting_approval"):
+            merge_branch(self.repo, "t-ab12cd34", delete=False)
+            add_task("t-ab12cd34", str(self.repo), state=state)
+            self.assertEqual(self.sweep(), [])
+            self.assertEqual(lineage.MERGE_HINTS.get("t-ab12cd34"), "merged")
+            self.assertEqual(self.state_of("t-ab12cd34"), state)
+            git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+            git(self.repo, "branch", "-q", "-D", "fleet/t-ab12cd34")
+
+    def test_blocked_task_with_gone_branch_and_no_proof_gets_no_hint(self):  # _hint answers no_branch for review only
+        add_task("t-ab12cd34", str(self.repo), state="blocked")
+        self.sweep()
+        self.assertNotIn("t-ab12cd34", lineage.MERGE_HINTS)
+        self.assertEqual(self.state_of("t-ab12cd34"), "blocked")
+
+    def test_a_merge_hint_does_not_change_a_blocked_label(self):
+        for state in ("blocked", "awaiting_approval"):
+            task = {"id": "t-x", "state": state, "kind": "build"}
+            self.assertEqual(lineage.display_status(task, merge_hint="merged"), lineage.display_status(task))
+
+    def test_blocked_hints_never_push_review_rows_out_of_the_limit(self):
+        for n in range(3):
+            add_task("t-blk%05d" % n, str(self.repo), state="blocked", updated_at=float(100 + n))
+        for n in range(2):
+            add_task("t-gone%04d" % n, str(self.repo), updated_at=float(n))
+        with mock.patch.object(merge_close, "HINT_LIMIT", 2):
+            self.sweep()
+        self.assertEqual(sorted(lineage.MERGE_HINTS), ["t-gone0000", "t-gone0001"])
+
     def test_resolved_gate_failed_task_gets_no_hint(self):
         merge_branch(self.repo, "t-ab12cd34")
         add_task("t-ab12cd34", str(self.repo), state="failed", failure_reason="gate_failed",

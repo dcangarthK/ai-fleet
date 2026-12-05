@@ -150,6 +150,30 @@ class UiApiTests(LiveBase):
         with db() as c:
             c.execute("DELETE FROM tasks WHERE id IN (?,?,?,?)", ids)
 
+    def test_work_list_entries_carry_state_resolution_and_superseded_by(self):
+        ids = ("t-ff11ff11", "t-ff22ff22", "t-ff33ff33", "t-ff44ff44", "t-ff55ff55")
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE id IN (?,?,?,?,?)", ids)
+        root, superseded, resolved, plain, success = ids
+        put_task(root, title="Listed work", state="done", created=time.time() - 40, link="build")
+        put_task(superseded, parent=root, state="capped", created=time.time() - 30, link="fix")
+        put_task(resolved, parent=root, state="capped", created=time.time() - 29, link="other",
+                 resolution='{"kind": "dismissed", "at": 1}')
+        put_task(plain, parent=root, state="capped", created=time.time() - 28, link="third")
+        put_task(success, parent=root, state="done", created=time.time() - 10, link="fix")
+        items = self.c.get("/api/work", params={"limit": 500}).json()
+        entries = {a["id"]: a for i in items if i["root_id"] == root for a in i["attempts"]}
+        self.assertEqual(entries[superseded]["state"], "capped")
+        self.assertEqual(entries[superseded]["superseded_by"], success)
+        self.assertIsNone(entries[superseded]["resolution"])
+        self.assertEqual(entries[resolved]["resolution"]["kind"], "dismissed")
+        self.assertIsNone(entries[resolved]["superseded_by"])
+        self.assertEqual(entries[plain]["state"], "capped")
+        self.assertIsNone(entries[plain]["resolution"])
+        self.assertIsNone(entries[plain]["superseded_by"])
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE id IN (?,?,?,?,?)", ids)
+
     def test_work_404_for_a_child_names_its_root(self):
         r = self.c.get(f"/api/work/{CHILD}")
         self.assertEqual(r.status_code, 404)

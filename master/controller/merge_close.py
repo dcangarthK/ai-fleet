@@ -237,9 +237,12 @@ async def sweep() -> list[str]:
         ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE state='review' ORDER BY updated_at, rowid")]
         hint_ids = [r[0] for r in c.execute(
             "SELECT id FROM tasks WHERE (state='review' OR (state='failed' AND failure_reason='gate_failed' "
-            "AND (resolution IS NULL OR resolution=''))) AND review_of IS NULL "
+            "AND (resolution IS NULL OR resolution='')) OR state IN ('blocked','awaiting_approval')) "
+            "AND review_of IS NULL "
             "AND (kind IS NULL OR kind NOT IN (" + ",".join("?" * len(READ_ONLY_KINDS)) + ")) "
-            "ORDER BY updated_at DESC, rowid DESC LIMIT ?", (*sorted(READ_ONLY_KINDS), HINT_LIMIT))]
+            # blocked / awaiting rows (spec E3) are hint-only and sort after review and gate-failed rows, so they
+            # can never push those out of HINT_LIMIT
+            "ORDER BY state IN ('blocked','awaiting_approval'), updated_at DESC, rowid DESC LIMIT ?", (*sorted(READ_ONLY_KINDS), HINT_LIMIT))]
     histories: dict = {}
     proofs: dict = {}
     closed = []

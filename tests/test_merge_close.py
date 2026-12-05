@@ -405,6 +405,30 @@ class SweepClosesAndHints(GitBase):
             self.sweep()
         self.assertEqual(sorted(lineage.MERGE_HINTS), ["t-gone0000", "t-gone0001"])
 
+    def test_merged_blocked_hint_survives_more_review_rows_than_the_cap(self):
+        """A blocked task whose branch is proven merged keeps its hint when newer review rows fill HINT_LIMIT."""
+        merge_branch(self.repo, "t-blk00000", delete=False)
+        add_task("t-blk00000", str(self.repo), state="blocked", updated_at=0.0)
+        for n in range(4):
+            add_task("t-gone%04d" % n, str(self.repo), updated_at=float(100 + n))
+        with mock.patch.object(merge_close, "HINT_LIMIT", 2):
+            self.sweep()
+        self.assertEqual(lineage.MERGE_HINTS.get("t-blk00000"), "merged")
+        self.assertEqual(self.state_of("t-blk00000"), "blocked")
+
+    def test_waiting_hints_have_their_own_cap_and_do_not_push_review_rows_out(self):
+        """The newest WAITING_HINT_LIMIT waiting rows are hinted, and newer waiting rows leave review rows alone."""
+        for n in range(4):
+            add_task("t-blk%05d" % n, str(self.repo), state="blocked", branch="fleet/t-blk%05d" % n,
+                     started_at=2.0, updated_at=float(100 + n))
+        for n in range(2):
+            add_task("t-gone%04d" % n, str(self.repo), updated_at=float(n))
+        with mock.patch.object(merge_close, "HINT_LIMIT", 2), \
+                mock.patch.object(merge_close, "WAITING_HINT_LIMIT", 2):
+            self.sweep()
+        self.assertEqual(sorted(lineage.MERGE_HINTS),
+                         ["t-blk00002", "t-blk00003", "t-gone0000", "t-gone0001"])
+
     def test_resolved_gate_failed_task_gets_no_hint(self):
         merge_branch(self.repo, "t-ab12cd34")
         add_task("t-ab12cd34", str(self.repo), state="failed", failure_reason="gate_failed",

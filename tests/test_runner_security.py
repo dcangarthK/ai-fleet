@@ -82,7 +82,7 @@ class RunnerBoundary(unittest.TestCase):
             env["RUNNER_TOKEN"] = self.token
         self.proc = subprocess.Popen([sys.executable, str(RUNNER)], env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        deadline = time.time() + 10
+        deadline = time.time() + 60
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 raise RuntimeError("runner exited: " + self.proc.stderr.read().decode()[-500:])

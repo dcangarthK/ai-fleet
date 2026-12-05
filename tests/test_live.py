@@ -48,6 +48,20 @@ class LiveBase(unittest.TestCase):
         cls.refresh()
 
     @classmethod
+    def stop_background(cls, func):
+        """Cancel the app's own background task running coroutine function `func`; returns how many it stopped.
+        Tests that call sweep_once or the node poll themselves must not race the app's copy of the same loop."""
+        async def stop():
+            mine = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__ == func.__qualname__
+                    and getattr(t.get_coro(), "cr_code", None) is not None
+                    and t.get_coro().cr_code.co_filename == func.__code__.co_filename]
+            for task in mine:
+                task.cancel()
+            await asyncio.gather(*mine, return_exceptions=True)
+            return len(mine)
+        return cls.c.portal.call(stop)
+
+    @classmethod
     def refresh(cls):
         cls.c.post("/api/refresh", headers=W)
         wait_for(lambda: (tasks.node_rows() and (next(n for n in tasks.node_rows() if n["id"] == "master")["runner"]
@@ -758,6 +772,19 @@ class HeartbeatTests(LiveBase):
         self.assertEqual(self.beat().status_code, 200)
 
     def test_live_workers_pass_through_the_stored_tool_heartbeat(self):
+        # Race: the background node poll (controller.loop -> tick -> refresh_master, every 0.3 s in tests) rewrites the
+        # node's stored runner jobs from the fake runner's health, which has no tool_heartbeat, between the heartbeat
+        # post and the read below. Stub the poll, then wait for any tick already in flight (it holds _tick_lock).
+        async def no_poll(client):
+            return None
+
+        async def drain_tick():
+            async with controller._tick_lock:
+                pass
+        original = controller.refresh_master
+        controller.refresh_master = no_poll
+        self.addCleanup(setattr, controller, "refresh_master", original)
+        self.c.portal.call(drain_tick)
         a = self.ok(agent="claude", model=SONNET, kind="draft")
         b = self.ok(agent="claude", model=SONNET, kind="draft")
         jobs = [{"id": a["id"], "state": "running", "alive": True,
@@ -1068,16 +1095,12 @@ class SweepTests(LiveBase):
         # These tests write polled_at/heartbeat_at straight into the db and then call sweep_once. The app's own node
         # poll (controller.loop, every FLEET_POLL_SECONDS=0.3 s in tests) rewrites those columns and can land between
         # the write and the sweep. Stop that one background task; /api/refresh still ticks on demand.
-        async def stop_node_poll():
-            mine = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__ == "loop"
-                    and getattr(t.get_coro(), "cr_code", None) is not None
-                    and t.get_coro().cr_code.co_filename == controller.loop.__code__.co_filename]
-            for task in mine:
-                task.cancel()
-            await asyncio.gather(*mine, return_exceptions=True)
-            return len(mine)
-        cls.stopped_polls = cls.c.portal.call(stop_node_poll)
+        # The app's own live.sweep_loop is stopped for the same reason: a background sweep can emit node.swap_high
+        # (or a node event) between a test's baseline count and its own sweep_once calls ("1 != 2").
+        cls.stopped_polls = cls.stop_background(controller.loop)
         assert cls.stopped_polls == 1, cls.stopped_polls
+        cls.stopped_sweeps = cls.stop_background(live.sweep_loop)
+        assert cls.stopped_sweeps == 1, cls.stopped_sweeps
 
     def node_ages(self, heartbeat_age, poll_age):
         now = time.time()
@@ -1202,6 +1225,14 @@ class RoutingTests(LiveBase):
 
 
 class FailoverTests(LiveBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Race: the app's live.sweep_loop can re-place a parked task (live.replace) between a test's park() and its
+        # own sweep_once, e.g. before tasks.pick_node is stubbed to refuse. Every test here drives sweeps itself.
+        cls.stopped_sweeps = cls.stop_background(live.sweep_loop)
+        assert cls.stopped_sweeps == 1, cls.stopped_sweeps
+
     def tearDown(self):
         with db() as c:
             c.execute("DELETE FROM nodes WHERE id='n-off'")

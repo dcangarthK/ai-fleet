@@ -65,18 +65,19 @@ def integrity_if_due(db_path, now: float | None = None) -> bool:
     if _last_integrity is not None and now - _last_integrity < INTEGRITY_EVERY:
         return _integrity_ok
     _last_integrity = now
+    reason = "corrupt"
     try:
         result = quick_check(db_path)
-    except Exception as exc:
-        result = f"check raised: {exc!r}"
+    except Exception as exc:  # could not run (locked, unreadable): told apart from a real not-ok result
+        result, reason = f"check raised: {exc!r}", "check_failed"
     ok = result.strip() == "ok"
-    if ok != _integrity_ok or not ok:
-        if not ok:
-            print(f"fleet.db integrity check failed: {result[:500]}", file=sys.stderr, flush=True)
+    if not ok:
+        print(f"fleet.db integrity check failed: {result[:500]}", file=sys.stderr, flush=True)
+    if ok != _integrity_ok:  # one event per state change
         try:
             import events
             if not ok:
-                events.emit(None, "fleet.db_integrity", {"state": "started", "result": result[:500]})
+                events.emit(None, "fleet.db_integrity", {"state": "started", "reason": reason, "result": result[:500]})
             else:
                 events.emit(None, "fleet.db_integrity", {"state": "cleared", "result": "ok"})
         except Exception as exc:  # a corrupt DB may refuse the event too; the stderr line above stays

@@ -64,6 +64,7 @@ class IntegrityTests(unittest.TestCase):
         got = events("fleet.db_integrity")
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["state"], "started")
+        self.assertEqual(got[0]["reason"], "corrupt")
         self.assertIn("btreeInitPage", got[0]["result"])
         with patch("disk_guard.shutil.disk_usage", PLENTY):
             self.assertFalse(disk_guard.backup_if_due(self.db, now=time.time()))
@@ -83,7 +84,15 @@ class IntegrityTests(unittest.TestCase):
     def test_check_that_raises_does_not_crash_and_counts_as_not_ok(self):
         with patch("disk_guard.quick_check", side_effect=sqlite3.DatabaseError("file is not a database")):
             self.assertFalse(disk_guard.integrity_if_due(self.db, now=1000.0))
-        self.assertIn("file is not a database", events("fleet.db_integrity")[0]["result"])
+        got = events("fleet.db_integrity")[0]
+        self.assertIn("file is not a database", got["result"])
+        self.assertEqual(got["reason"], "check_failed")
+
+    def test_repeated_failure_emits_one_started_event(self):
+        with patch("disk_guard.quick_check", return_value="bad"):
+            disk_guard.integrity_if_due(self.db, now=1.0)
+            disk_guard.integrity_if_due(self.db, now=1.0 + 6 * 3600)
+        self.assertEqual([e["state"] for e in events("fleet.db_integrity")], ["started"])
 
     def test_six_hour_schedule_with_fake_clock(self):
         calls = []

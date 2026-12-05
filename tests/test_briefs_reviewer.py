@@ -133,6 +133,11 @@ class BriefRouteTests(ControllerCase):
         import ui_api
         tid = self.task(kind="draft")["id"]
         with db() as c:
+            # Race this guards against: the spy below replaces task_view.db for the whole process, and the controller's
+            # task poll loop (task_run.poll_loop, every 0.2 s in tests) runs in the app's thread. For a working task it
+            # calls task_state.get_task -> task_view with no preloaded context, which issues the very query counted
+            # here. A terminal state (not in tasks.ACTIVE, not 'working') keeps the loop away from this task.
+            c.execute("UPDATE tasks SET state='done' WHERE id=?", (tid,))
             c.execute("INSERT INTO agent_usage (ts,task_id,run,agent,cost_source) VALUES (?,?,?,?,?)",
                       (time.time(), tid, 1, "claude", "reported"))
             rows = c.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchall()
@@ -143,10 +148,11 @@ class BriefRouteTests(ControllerCase):
             def __init__(self, conn):
                 self.conn = conn
 
-            def execute(self, sql, *a):
-                if "FROM agent_usage WHERE task_id=?" in sql:
+            def execute(self, sql, *params):
+                # Count only this task's query: other tasks in the shared database are polled by the same loop.
+                if "FROM agent_usage WHERE task_id=?" in sql and tid in (params[0] if params else ()):
                     single.append(sql)
-                return self.conn.execute(sql, *a)
+                return self.conn.execute(sql, *params)
 
             def __getattr__(self, name):
                 return getattr(self.conn, name)

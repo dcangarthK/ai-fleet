@@ -314,6 +314,20 @@ def _lead_slots(now: float, ready_only: bool = False) -> list[dict]:
                                                 row["account"] or ""))
 
 
+LEAD_LIMIT_BACKOFF = 15 * 60  # seconds an account that refused the lead on a limit is left out when no reset is known
+
+
+def _refused_until(old: dict | None, old_task: dict | None, now: float) -> float | None:
+    """When the previous lead's account may be tried again, if that lead failed on a limit and the time is still ahead
+    (docs/SPEC-lead-loop-limit.md L2). Read from the stored rows only, so it holds across a controller restart."""
+    if not old_task or old_task.get("failure_reason") != "limit" or old_task.get("state") in tasks.ACTIVE:
+        return None
+    until = old_task.get("resets_at")
+    if not until:
+        until = (old_task.get("ended_at") or old_task.get("updated_at") or now) + LEAD_LIMIT_BACKOFF
+    return until if until > now and (old_task.get("account") or (old or {}).get("account")) else None
+
+
 def _earliest_reset(now: float) -> float | None:
     ends = []
     for row in handoff.resources(now=now):
@@ -448,8 +462,14 @@ async def tick(now: float | None = None) -> dict | None:
         if old_task and old_task["state"] in tasks.ACTIVE and old_limited and not await _cancel_old(old_task):
             return {"waiting": "old leader could not be cancelled"}
         slots = _lead_slots(now)
+        refused_until = _refused_until(old, old_task, now)
+        if refused_until:
+            refused = (old_task.get("account") or old.get("account"))
+            slots = [row for row in slots if row.get("account") != refused]
         if not slots:
             reset = _earliest_reset(now)
+            if refused_until:
+                reset = refused_until if reset is None else min(reset, refused_until)
             with db() as c:
                 c.execute("INSERT INTO leader (id,not_before,plan_revision,halted) VALUES (1,?,?,0) "
                           "ON CONFLICT(id) DO UPDATE SET not_before=excluded.not_before", (reset, plan["revision"]))

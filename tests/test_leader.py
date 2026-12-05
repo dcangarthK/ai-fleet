@@ -183,6 +183,49 @@ class LeaderTests(HandoffBase):
         # The plan endpoint is deliberately available to an orchestrator, while task approval remains owner-only.
         task = self.ok(agent="claude", model=OPUS, kind="lead", mode="supervised", worktree=False)
         self.assertEqual(self.c.post(f"/api/tasks/{task['id']}/approve", headers=operate).status_code, 403)
+    # docs/SPEC-lead-loop-limit.md L2: no respawn onto an account that just refused the lead on a limit.
+    def lead_count(self):
+        with db() as c:
+            return c.execute("SELECT COUNT(*) FROM tasks WHERE kind='lead'").fetchone()[0]
+
+    def fail_first(self, resets_at, ended_at):
+        self.base = self.lead_count()  # other tests leave lead rows behind: count the ones made here
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("claude", OPUS)]
+        first = self.tick()
+        with db() as c:
+            c.execute("UPDATE tasks SET state='failed',failure_reason='limit',resets_at=?,ended_at=? WHERE id=?",
+                      (resets_at, ended_at, first["session_task_id"]))
+        return first
+
+    def test_unknown_reset_backs_off_fifteen_minutes(self):
+        ended = time.time()
+        self.fail_first(None, ended)
+        for n in range(20):
+            self.assertEqual(self.c.portal.call(leader.tick, ended + 10 + n * 40),
+                             {"waiting_until": ended + leader.LEAD_LIMIT_BACKOFF})
+        self.assertEqual(self.lead_count(), self.base + 1)
+        self.assertEqual(leader.record()["not_before"], ended + leader.LEAD_LIMIT_BACKOFF)  # stored, not module state
+        after = self.c.portal.call(leader.tick, ended + leader.LEAD_LIMIT_BACKOFF + 1)
+        self.assertEqual(after["account"], "claude/owner-max")
+        self.assertEqual(self.lead_count(), self.base + 2)
+
+    def test_readable_reset_two_days_away_creates_no_lead(self):
+        ended = time.time()
+        reset = ended + 2 * 86400
+        self.fail_first(reset, ended)
+        for n in range(5):
+            self.assertEqual(self.c.portal.call(leader.tick, ended + 60 * (n + 1)), {"waiting_until": reset})
+        self.assertEqual(self.lead_count(), self.base + 1)
+
+    def test_a_second_ready_slot_on_another_account_takes_the_lead(self):
+        ended = time.time()
+        self.fail_first(None, ended)
+        other = slot("codex", "gpt-5.6-terra")
+        leader.handoff.resources = lambda **_: [slot("claude", OPUS), other]
+        current = self.c.portal.call(leader.tick, ended + 5)
+        self.assertEqual(current["account"], "codex/owner-plus")
+        self.assertEqual(events_of("leader.assigned")[-1]["data"]["reason"], "account_limited")
 
 
 if __name__ == "__main__":

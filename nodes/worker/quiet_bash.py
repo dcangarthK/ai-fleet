@@ -235,12 +235,48 @@ def find_refusal(cmd):
         elif head == "sed" and len(toks) > 1 and toks[1] == "-n":
             if len(toks) < 3 or not SED_PRINT_RE.match(toks[2]) or any(t.startswith("-") for t in toks[3:]):
                 return "only `sed -n <N>p` or `sed -n <N>,<M>p` is allowed (no -i, -e, -f, w or e commands)"
-            if re.search(r"(?<!2)>", seg):
-                return "no output redirection after sed"
         elif head == "rg":
             if any(t == f or t.startswith(f + "=") for t in toks[1:] for f in RG_EXEC_FLAGS):
                 return "rg --pre, --hostname-bin and -z/--search-zip run external programs"
     return None
+
+
+_SAFE_REDIRECT_RE = re.compile(r"(?<![\w>&])(?:(?:[12&]?>>?|>\|)[ \t]*/dev/null(?![\w/.])|[12]?>&[12](?!\w))")
+REDIRECT_ASK = {"hookSpecificOutput": {
+    "hookEventName": "PreToolUse", "permissionDecision": "ask",
+    "permissionDecisionReason": "output redirection to a file; only 2>&1, >&2 and >/dev/null run unasked"}}
+
+
+def _unquoted(cmd):
+    """cmd with the inside of quotes (and backslash-escaped chars) replaced by `_`, so `>` in quotes is not seen."""
+    out, quote, i = [], None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < len(cmd):
+                out.append("__")
+                i += 2
+                continue
+            out.append(c if c == quote else "_")
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+        elif c == "\\" and i + 1 < len(cmd):
+            out.append("__")
+            i += 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def file_redirect(cmd):
+    """True when cmd has an unquoted output redirect other than 2>&1, >&2, >/dev/null or 2>/dev/null (security fix
+    for T4: the broad Bash(find:*)/Bash(rg:*)/... prefix rules would otherwise let `find . > ~/x` write anywhere)."""
+    return ">" in _SAFE_REDIRECT_RE.sub(" ", _unquoted(cmd or ""))
 
 
 def mkdir_outside(cmd, base, root):
@@ -538,6 +574,8 @@ def hook_output(payload):
     refusal = find_refusal(cmd)
     if refusal:
         return deny(refusal)
+    if file_redirect(cmd):
+        return REDIRECT_ASK
     action, target, sep, rest = cd_decision(cmd, payload)
     if action == "ask":
         return CD_ASK
@@ -581,7 +619,9 @@ def hook_output(payload):
     out = {"hookEventName": "PreToolUse", "updatedInput": new}
     # T4.3: a `;`/`&&` chain whose every part matches a granted rule runs unasked. Otherwise no permissionDecision,
     # so the normal permission rules still apply (Claude Code checks each part of a chain itself).
-    if chain_allowed(body, granted_rules()):
+    # The kept leading cd must itself be granted, or the hook would approve a cd the policy never allowed.
+    if chain_allowed(body, granted_rules()) and (not prefix or rule_allows("cd " + shlex.quote(target),
+                                                                           granted_rules())):
         out["permissionDecision"] = "allow"
         out["permissionDecisionReason"] = "every part of the chain matches a granted Bash rule"
     return {"hookSpecificOutput": out}

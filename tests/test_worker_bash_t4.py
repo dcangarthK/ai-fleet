@@ -165,6 +165,27 @@ class T4Rules(unittest.TestCase):
         self.assertFalse(self.runs_unasked("git -C %s status; find . -exec x ;" % self.wt))
 
 
+    def test_output_redirect_not_auto_allowed(self):
+        for c in ("find .", "rg foo", "sed -n 1p a", "cat a", "ls", "grep x a"):
+            for r in ("> f", ">> f", "2> f", "&> f", ">| f", "1>f", ">f", "> /tmp/x", "2>>f"):
+                cmd = "%s %s" % (c, r)
+                self.assertFalse(self.runs_unasked(cmd), cmd)
+                self.assertEqual(self.decision(cmd), "ask", cmd)
+        self.assertFalse(self.runs_unasked("cat a; ls > f"))
+
+    def test_quoted_gt_and_safe_redirects_still_allowed(self):
+        for cmd in ("grep '>' a", 'rg "a>b" src', "find . -name 'x>y'", "cat a 2>&1", "ls >/dev/null",
+                    "ls 2>/dev/null", "rg foo >&2", "cat a > /dev/null"):
+            self.assertTrue(self.runs_unasked(cmd), cmd)
+
+    def test_cd_chain_needs_a_cd_grant(self):
+        allow = ["Bash(cat:*)", "Bash(ls:*)"]
+        for cmd in ("cd Apps/X && cat y; ls", "cd Apps/X; ls; cat y", "cd /x && cat y; ls"):
+            self.assertNotEqual(hook(cmd, self.wt, allow=allow).get("permissionDecision"), "allow", cmd)
+        self.assertEqual(hook("cd Apps/X && cat y; ls", self.wt, allow=allow + ["Bash(cd:*)"])
+                         .get("permissionDecision"), "allow")
+
+
 @unittest.skipUnless(os.environ.get("FLEET_LIVE_CLAUDE_CHAIN") == "1", "live check; needs claude auth")
 class ClaudeSplitsChains(unittest.TestCase):
     """T4.3 proof: does Claude Code's own permission check split `a && b`? Run with FLEET_LIVE_CLAUDE_CHAIN=1.

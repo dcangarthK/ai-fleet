@@ -14,7 +14,7 @@ RESTART_WINDOW = 15 * 60       # two failed restarts inside this window raise an
 MAX_FAILED_RESTARTS = 2
 MISSED_BEATS = 3               # heartbeats missed before a restart
 UNHEALTHY_SECONDS = 120        # health checks failing for this long before a restart
-REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}
+REVIEW_KINDS = {"review", "re_review", "final_review", "security_review", "audit"}
 
 # ---------- 5. loop detection (the runner stops the session; these settle the task) ----------
 

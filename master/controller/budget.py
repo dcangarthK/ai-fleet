@@ -16,9 +16,10 @@ from store import db
 import usage
 
 # "test" (docs/SPEC-live-monitor.md 6): a test pass on someone else's build; never seeded for Fable (CLAUDE.md rule 0)
-KINDS = ("build", "fix", "review", "re_review", "final_review", "security_review", "merge", "benchmark", "check",
-         "draft", "test", "lead", "map")
-REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}
+KINDS = ("build", "fix", "review", "re_review", "final_review", "security_review", "audit", "merge", "benchmark",
+         "check", "draft", "test", "lead", "map")
+# "audit" (docs/SPEC-review-caps-2026-12-05.md R1): a read-only review of something that is not a diff.
+REVIEW_KINDS = {"review", "re_review", "final_review", "security_review", "audit"}
 EFFORTS = ("low", "medium", "high")
 TIERS = ("cheap", "standard", "premium", "scarce")
 PAID_AGENTS = {"claude", "codex", "opencode"}
@@ -27,6 +28,7 @@ KEY_AGENTS = {"claude", "codex", "opencode", "ollama"}
 # Never a fallback source or target, and never a limit-handoff slot (docs/SPEC-opencode-builder.md A11).
 FALLBACK_AGENTS = {"claude", "codex"}
 STAGES = ("local", "paid")
+REVIEW_READ_TOOLS = ("Read", "Grep", "Glob")  # the only tools a review or audit may run with (runner enforces too)
 TOOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\(.{0,200}\))?$")
 CONCRETE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$")
 GLOB_BAD = set("[]{}\\\x00")
@@ -39,7 +41,7 @@ DEFAULT_RULES = {
         "claude:claude-opus-*": {"tier": "premium", "max_concurrent": 1,
                                  "kinds": ["*"]},
         "claude:claude-fable-*": {"tier": "premium", "max_concurrent": 2,
-                                  "kinds": ["review", "re_review", "final_review", "security_review"],
+                                  "kinds": ["review", "re_review", "final_review", "security_review", "audit"],
                                   # Fable runs only on the fleet account, never on spare (owner 2026-12-03).
                                   "accounts": ["claude@master/fleet"]},
         # Drafts belong on the cheap tier (CLAUDE.md, Paid-model budget) and KIND_DEFAULT_MODEL already sends
@@ -84,7 +86,9 @@ DEFAULT_RULES = {
     "effort_ladder": {"build": ["medium", "medium", "high"], "fix": ["low", "medium", "high"], "re_review": ["low", "medium"]},
     # "auto": a Claude limit holds the whole account (every model shares it), Codex limits stay per model.
     "limit_scope": "auto",
-    "review_exec": {"tools": ["Read", "Grep", "Glob"], "max_turns": 8, "task_minutes": 15},
+    # No max_turns: the CLI has no --max-turns, so 8 was never enforced; review turn limits come from the per-kind
+    # caps (docs/SPEC-review-caps-2026-12-05.md R4). task_minutes_by_kind: a longer wall clock for an audit (R1).
+    "review_exec": {"tools": ["Read", "Grep", "Glob"], "task_minutes": 15, "task_minutes_by_kind": {"audit": 45}},
     "reviews": {"stages": ["local", "paid"], "max_paid_rounds": 2, "max_codex_rounds": 1, "paid_skip_when": None,
                 "security_paths": ["master/controller/auth.py", "master/controller/policy.py", "nodes/runner.py",
                                    "master/mcp/**"]},
@@ -135,7 +139,7 @@ def lead_allowed(agent: str, model: str | None) -> bool:
 # parent's or the owner's own default (CLAUDE.md "Who does what"). Fable never builds, so it is not here.
 KIND_DEFAULT_MODEL = {
     "build": "claude-sonnet-5-5", "fix": "claude-sonnet-5-5", "review": "claude-sonnet-5-5",
-    "re_review": "claude-sonnet-5-5", "merge": "claude-sonnet-5-5", "benchmark": "claude-sonnet-5-5",
+    "re_review": "claude-sonnet-5-5", "audit": "claude-sonnet-5-5", "merge": "claude-sonnet-5-5", "benchmark": "claude-sonnet-5-5",
     "final_review": "claude-opus-5-5", "security_review": "claude-opus-5-5",
     "check": "claude-haiku-5-5", "draft": "claude-haiku-5-5", "test": "claude-haiku-5-5",
 }
@@ -329,14 +333,20 @@ def validate_rules(body) -> dict:
     review = body["review_exec"]
     if not isinstance(review, dict):
         raise ValueError("review_exec must be an object")
-    _unknown(review, {"tools", "max_turns", "task_minutes"}, "review_exec")
+    _unknown(review, {"tools", "max_turns", "task_minutes", "task_minutes_by_kind"}, "review_exec")
     if not isinstance(review.get("tools"), list) or not all(isinstance(t, str) and TOOL_RE.fullmatch(t)
                                                             for t in review["tools"]):
         raise ValueError("review_exec.tools must be tool names")
+    if any(t.split("(", 1)[0] not in REVIEW_READ_TOOLS for t in review["tools"]):
+        raise ValueError(f"review_exec.tools may only list read-only tools: {', '.join(REVIEW_READ_TOOLS)}")
     if review.get("max_turns") is not None and not _int(review["max_turns"], 1):
         raise ValueError("review_exec.max_turns must be a positive integer")
     if review.get("task_minutes") is not None and not _number(review["task_minutes"], 0):
         raise ValueError("review_exec.task_minutes must be a positive number")
+    by_kind = review.get("task_minutes_by_kind")
+    if by_kind is not None and (not isinstance(by_kind, dict) or any(
+            k not in REVIEW_KINDS or not _number(v, 0) for k, v in by_kind.items())):
+        raise ValueError("review_exec.task_minutes_by_kind maps review kinds to positive numbers")
     reviews = body["reviews"]
     if not isinstance(reviews, dict):
         raise ValueError("reviews must be an object")
@@ -389,7 +399,7 @@ def match_key(rules: dict, agent: str, model: str | None) -> str | None:
     return best
 
 
-ORIGIN_KINDS = ("review", "final_review", "security_review")
+ORIGIN_KINDS = ("review", "final_review", "security_review")  # not audit: an audit has no diff to re-review
 
 
 def kind_allowed(entry: dict, kind: str, origin: str | None = None) -> bool:
@@ -1324,8 +1334,22 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
     else:
         decision["effort"] = resolve_effort(rules, decision["key"], kind, effort, failures)
     if kind in REVIEW_KINDS:
-        decision["review_exec"] = rules["review_exec"]
+        decision["review_exec"] = review_exec_for(rules, kind)
     return decision
+
+
+def review_exec_for(rules: dict, kind: str) -> dict:
+    """What a review-kind task launches with: the tools and the wall clock for its kind. `max_turns` is dropped even
+    when stored rules still carry it: no CLI enforces it, and a node whose CLI has --max-turns would otherwise
+    start enforcing 8 (docs/SPEC-review-caps-2026-12-05.md R4). Stored rules saved before `task_minutes_by_kind`
+    existed take the default map, so an audit still gets its longer limit."""
+    review = rules["review_exec"]
+    by_kind = review.get("task_minutes_by_kind", DEFAULT_RULES["review_exec"]["task_minutes_by_kind"])
+    out = {k: v for k, v in review.items() if k not in ("max_turns", "task_minutes_by_kind")}
+    minutes = by_kind.get(kind, review.get("task_minutes"))
+    if minutes is not None:
+        out["task_minutes"] = minutes
+    return out
 
 
 def start_wait(task: dict, now: float | None = None) -> tuple[str | None, str | None]:
@@ -1377,7 +1401,7 @@ RULE0_KINDS = {"build", "fix", "test"}
 # default for an Opus task that names none, not a refusal.
 # Owner 2026-12-04: Opus builds at low, reviews at medium; every other kind falls back to low.
 # Re-reviews stay at low: they see only the delta (CLAUDE.md, Paid-model budget rule 5).
-OPUS_DEFAULT_EFFORT = {"final_review": "medium", "security_review": "medium", "review": "medium",
+OPUS_DEFAULT_EFFORT = {"final_review": "medium", "security_review": "medium", "review": "medium", "audit": "medium",
                        "re_review": "low", "lead": "low", "build": "low", "fix": "low", "test": "low"}
 FABLE_RULE = "fable runs only on accounts listed in its rule's accounts (none listed): refused (owner override only)"
 

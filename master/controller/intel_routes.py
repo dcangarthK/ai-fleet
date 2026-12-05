@@ -17,7 +17,7 @@ from store import db
 
 router = APIRouter()
 
-REVIEW_KINDS = ("review", "re_review", "final_review", "security_review")
+REVIEW_KINDS = ("review", "re_review", "final_review", "security_review", "audit")
 
 
 CONCRETE_MODEL = {"codex": "gpt-5.6-terra"}  # the model auto_pick assigns when a candidate names none

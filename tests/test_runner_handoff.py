@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_runner_budget import Base, runner
+from tests.test_runner_caps import CapsHelpers
 
 SRC, NEW = "t-0000000a", "t-0000000b"
 
@@ -281,6 +282,100 @@ class BaseBranch(GitBase):
 class Routes(GitBase):
     def test_checkpoint_route_and_health_flags(self):
         self.assertIn("checkpoint", runner.Handler._route.__code__.co_consts)
+
+
+# A claude that never stops by itself; its stop run (--resume) records its argv and its prompt, then writes a report.
+# STOP_MODE=slow: it prints a partial report and then hangs past the stop-run time limit.
+STOP_FAKE = r"""#!{python}
+import json, os, sys, time
+prompt = sys.stdin.read()
+if "--resume" in sys.argv:
+    open(sys.argv[0] + ".resumed", "w").write(json.dumps({{"argv": sys.argv[1:], "prompt": prompt}}))
+    print(json.dumps({{"type": "assistant", "message": {{"id": "r1", "content": [{{"type": "text", "text": "partial report"}}]}}}}), flush=True)
+    if os.environ.get("STOP_MODE") == "slow":
+        time.sleep(30)
+    sys.exit(0)
+print(json.dumps({{"type": "system", "session_id": "s1"}}), flush=True)
+i = 0
+while True:
+    i += 1
+    print(json.dumps({{"type": "assistant", "message": {{"id": "m%d" % i, "content": [{{"type": "text", "text": "step"}}]}}}}), flush=True)
+    print(json.dumps({{"type": "user", "message": {{"content": [{{"type": "tool_result"}}]}}}}), flush=True)
+    time.sleep(0.05)
+"""
+
+
+class ReviewStop(CapsHelpers, Base):
+    """docs/SPEC-review-caps-2026-12-05.md R3: T5, T6."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["FLEET_TOKEN_CAPS"] = json.dumps({"review": {"turns": 2}, "audit": {"turns": 2},
+                                                     "build": {"turns": 2}})
+        self.saved_stop = runner.CAP_STOP_SECONDS_REVIEW if hasattr(runner, "CAP_STOP_SECONDS_REVIEW") else None
+
+    def tearDown(self):
+        os.environ.pop("STOP_MODE", None)
+        if self.saved_stop is not None:
+            runner.CAP_STOP_SECONDS_REVIEW = self.saved_stop
+        super().tearDown()
+
+    def capped(self, kind, job_id, **kw):
+        self.fake(STOP_FAKE)
+        job = self.start(self.body(id=job_id, kind=kind, mode="read-only" if kind != "build" else "auto-edit", **kw))
+        self.wait(job)
+        return job
+
+    def resumed(self):
+        path = self.bin / "claude.resumed"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def test_t5_a_capped_review_or_audit_gets_the_report_instruction_and_no_tools(self):
+        self.m.cli_help = lambda agent: "--tools --permission-mode"
+        for kind in ("review", "audit"):
+            (self.bin / "claude.resumed").unlink(missing_ok=True)
+            job = self.capped(kind, "stop-" + kind, tools=["Read", "Grep", "Glob"])
+            self.assertEqual((job["state"], job["cap"]["reason"], job["cap"]["stop"]), ("capped", "turns", "resumed"))
+            sent = self.resumed()
+            self.assertEqual(sent["prompt"], runner.REVIEW_STOP_INSTRUCTION, kind)
+            self.assertEqual(sent["argv"][sent["argv"].index("--tools") + 1], "", kind)
+            self.assertIn("Write your report now", runner.REVIEW_STOP_INSTRUCTION)
+            self.assertIn("NOT REVIEWED", runner.REVIEW_STOP_INSTRUCTION)
+            self.assertEqual(job["result"], "partial report")
+        self.assertEqual(runner.CAP_STOP_SECONDS_REVIEW, 600)
+
+    def test_t5_without_the_tools_flag_no_stop_run_is_sent(self):
+        self.m.cli_help = lambda agent: ""
+        job = self.capped("audit", "stop-notools", tools=["Read", "Grep", "Glob"])
+        self.assertEqual(job["state"], "capped")
+        self.assertIsNone(self.resumed())
+        self.assertEqual(job["limits_applied"]["stop_run"], "no_tools_flag")
+        self.assertEqual(self.m.public(job)["limits_applied"]["stop_run"], "no_tools_flag")
+
+    def test_t5_a_timed_out_stop_run_keeps_its_partial_text(self):
+        self.m.cli_help = lambda agent: "--tools --permission-mode"
+        os.environ["STOP_MODE"] = "slow"
+        runner.CAP_STOP_SECONDS_REVIEW = 2
+        job = self.capped("review", "stop-slow", tools=["Read", "Grep", "Glob"])
+        self.assertEqual(job["state"], "capped")
+        self.assertEqual(job["result"], "partial report")
+
+    def test_t5_a_capped_build_still_gets_the_handoff_instruction(self):
+        self.m.cli_help = lambda agent: "--tools --permission-mode"
+        job = self.capped("build", "stop-build")
+        self.assertEqual(job["state"], "capped")
+        self.assertEqual(self.resumed()["prompt"], runner.STOP_INSTRUCTION)
+
+    def test_t6_review_kinds_run_without_plan_mode_others_keep_it(self):
+        self.m.cli_help = lambda agent: "--tools --permission-mode"
+        for kind in ("review", "re_review", "final_review", "security_review", "audit"):
+            cmd = self.m._command(self.job(kind=kind, mode="read-only", tools=["Read", "Grep", "Glob"]), "p", [], False)
+            self.assertNotIn("plan", cmd, kind)
+            self.assertNotIn("--permission-mode", cmd, kind)
+            self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Grep,Glob", kind)
+        for kind in ("check", "draft", "map"):
+            cmd = self.m._command(self.job(kind=kind, mode="read-only"), "p", [], False)
+            self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "plan", kind)
 
 
 if __name__ == "__main__":

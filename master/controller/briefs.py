@@ -6,7 +6,7 @@ from typing import Any
 
 CONTEXT_REF_RE = re.compile(r"^[^\s:][^:\n]*:\d+$")
 BUILD_KINDS = {"build", "fix", "test"}
-REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}
+REVIEW_KINDS = {"review", "re_review", "final_review", "security_review", "audit"}
 
 
 def _single_line(value: Any, name: str) -> str:

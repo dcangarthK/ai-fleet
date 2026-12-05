@@ -7,6 +7,7 @@ import json
 import re
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 # Reuse the controller test harness (fake runner, temp database, environment).
@@ -18,6 +19,7 @@ import auth  # noqa: E402
 import budget  # noqa: E402
 import controller  # noqa: E402
 import pipeline as machine  # noqa: E402
+import task_nodes  # noqa: E402
 import tasks  # noqa: E402
 import task_admission  # noqa: E402
 from store import db  # noqa: E402
@@ -78,6 +80,9 @@ class RulesValidationTests(unittest.TestCase):
             rules(effort_ladder={"deploy": ["low"]}),
             rules(limit_scope="galaxy"),
             rules(review_exec__tools=["rm -rf /"]),
+            rules(review_exec__tools=["Bash"]),                             # fix round 1: read-only allowlist
+            rules(review_exec__tools=["Read", "Edit"]),
+            rules(review_exec__tools=["Bash(git *)"]),
             rules(review_exec__max_turns=0),
             rules(review_exec__task_minutes=-3),
             rules(reviews__stages=["paid", "local", "cloud"]),
@@ -954,11 +959,77 @@ class BudgetApiTests(unittest.TestCase):
         t = self.ok(agent="claude", model="claude-opus-5-5", kind="review", mode="read-only", worktree=False)
         sent = self.sent(t["id"])
         self.assertEqual(sent["tools"], ["Read", "Grep", "Glob"])
-        self.assertEqual(sent["max_turns"], 8)
+        self.assertFalse(sent.get("max_turns"))  # R4: the 8-turn limit was never enforced and is gone
         self.assertEqual(sent["policy"]["limits"]["task_minutes"], 15)
         self.settle_all()
         build = self.ok(agent="claude", model="claude-sonnet-5-5", kind="build", gate="pytest")
         self.assertNotIn("tools", self.sent(build["id"]))
+
+    # --- review/audit caps (docs/SPEC-review-caps-2026-12-05.md R1, R4: T1, T7) ---
+    def test_t1_audit_is_a_review_kind_and_fable_may_run_it_on_defaults(self):
+        self.assertIn("audit", budget.KINDS)
+        self.assertIn("audit", budget.REVIEW_KINDS)
+        self.assertIn("audit", budget.DEFAULT_RULES["models"]["claude:claude-fable-*"]["kinds"])
+        t = self.ok(agent="claude", model="claude-fable-5-2", kind="audit", mode="read-only", worktree=False)
+        sent = self.sent(t["id"])
+        self.assertEqual(sent["tools"], ["Read", "Grep", "Glob"])
+        self.assertEqual(sent["policy"]["limits"]["task_minutes"], 45)
+        self.settle_all()
+        review = self.ok(agent="claude", model="claude-opus-5-5", kind="review", mode="read-only", worktree=False)
+        self.assertEqual(self.sent(review["id"])["policy"]["limits"]["task_minutes"], 15)
+
+    def test_t7_review_exec_has_no_max_turns_and_a_stored_one_is_not_sent(self):
+        self.assertNotIn("max_turns", budget.DEFAULT_RULES["review_exec"])
+        stored = rules()
+        stored["review_exec"]["max_turns"] = 8
+        budget.validate_rules(stored)  # still accepted
+        self.put_rules(stored)
+        t = self.ok(agent="claude", model="claude-opus-5-5", kind="review", mode="read-only", worktree=False)
+        self.assertFalse(self.sent(t["id"]).get("max_turns"))
+
+    def test_review_exec_tools_accept_the_read_only_allowlist(self):
+        for tools in (["Read"], ["Read", "Grep", "Glob"], ["Grep(src/**)"], []):
+            budget.validate_rules(rules(review_exec__tools=tools))
+
+    def test_audit_is_read_only_and_has_no_gate(self):
+        # Fix round 1, MED 1: like a map, an audit refuses a writable mode and drops a gate.
+        r = self.c.post("/api/tasks", json={"prompt": "audit it", "repo": "/repo", "agent": "claude",
+                                            "model": "claude-opus-5-5", "kind": "audit", "mode": "auto-edit"}, headers=W)
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("read-only", r.text)
+        t = self.ok(agent="claude", model="claude-opus-5-5", kind="audit", mode="read-only", worktree=False,
+                    gate="pytest")
+        self.assertIsNone(tasks.get_task(t["id"])["gate"])
+
+    def test_audit_is_refused_on_a_node_whose_runner_predates_it(self):
+        # Fix round 1, HIGH 1: an old runner would run it with the build caps.
+        with mock.patch.object(task_nodes, "audit_support", lambda node: False):
+            r = self.c.post("/api/tasks", json={"prompt": "audit it", "repo": "/repo", "agent": "claude",
+                                                "model": "claude-opus-5-5", "kind": "audit", "mode": "read-only",
+                                                "worktree": False}, headers=W)
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("predates audit", r.text)
+        review = self.ok(agent="claude", model="claude-opus-5-5", kind="review", mode="read-only", worktree=False)
+        self.assertEqual(review["state"], "working")  # other kinds are unaffected
+
+    def test_audit_support_reads_the_runner_kinds_field(self):
+        self.assertTrue(task_nodes.audit_support({"runner": {"kinds": ["audit"]}}))
+        self.assertFalse(task_nodes.audit_support({"runner": {"budget": True}}))
+        self.assertFalse(task_nodes.audit_support({}))
+
+    def test_a_heartbeat_without_kinds_clears_a_stored_audit_report(self):
+        # Fix round 2: after a runner downgrade a stale kinds=["audit"] must not keep admitting audits.
+        stored = task_nodes.merge_health({}, {"ok": True, "kinds": ["audit"]})
+        self.assertTrue(task_nodes.audit_support({"runner": stored}))
+        after = task_nodes.merge_health(stored, {"ok": True, "budget": True})
+        self.assertNotIn("kinds", after)
+        self.assertFalse(task_nodes.audit_support({"runner": after}))
+        kept = task_nodes.merge_health(stored, {"ok": True, "kinds": ["audit"]})
+        self.assertTrue(task_nodes.audit_support({"runner": kept}))
+
+    def test_audit_has_a_model_preference_like_final_review(self):
+        import intel
+        self.assertEqual(intel.KIND_PREFERENCE["audit"], intel.KIND_PREFERENCE["final_review"])
 
     def test_an_explicitly_empty_review_tool_list_means_no_tools(self):
         self.put_rules(rules(review_exec__tools=[]))

@@ -22,6 +22,7 @@ KIND_PREFERENCE = {
     "review": ["claude:claude-sonnet-5-5", "claude:claude-fable-5-2", "claude:claude-haiku-5-5"],
     "re_review": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
     "final_review": ["codex", "claude:claude-fable-5-2", "claude:claude-opus-5-5"],
+    "audit": ["codex", "claude:claude-fable-5-2", "claude:claude-opus-5-5"],
     "security_review": ["codex", "claude:claude-fable-5-2", "claude:claude-opus-5-5"],
     "merge": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
     "benchmark": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
@@ -35,7 +36,7 @@ CODEX_KINDS = {"final_review", "security_review", "build", "lead"}  # allowlist:
 LOCAL_KINDS = {"draft", "check", "review"}
 TIER_COST = {"cheap": 0, "standard": -5, "premium": -15, "scarce": -10}
 DEFAULT_ESTIMATE = {"build": 400_000, "fix": 250_000, "test": 150_000, "review": 150_000, "re_review": 60_000,
-                    "final_review": 250_000, "security_review": 250_000, "merge": 40_000, "benchmark": 80_000,
+                    "final_review": 250_000, "security_review": 250_000, "audit": 150_000, "merge": 40_000, "benchmark": 80_000,
                     "check": 30_000, "draft": 60_000, "lead": 300_000}
 DEFAULT_TOKENS = 100_000
 TERMINAL = ("done", "failed", "cancelled")

@@ -8,12 +8,14 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.test_controller import W
+from tests.test_controller import FakeRunner, W
 from tests.test_limit_handoff import FABLE, HandoffBase, rules
 
 import budget
+import capacity
 import handoff
 import tasks
+import tokens
 from store import db
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "master" / "mcp"))
@@ -150,6 +152,60 @@ class ResumeAdmissionTests(ResumeBase):
         verdict = tasks.continuation(tasks.get_task(task["id"]))
 
         self.assertEqual((verdict["outcome"], verdict["reason"]), ("refuse", budget.FABLE_RULE))
+
+
+class ContextCappedTests(ResumeBase):
+    """docs/SPEC-review-caps-2026-12-05.md R2 (T4, controller half): no resume of a session at 80% of its cap."""
+
+    def audit(self, last_context):
+        self.fable_rules(kinds=["review", "re_review", "final_review", "security_review", "audit"])
+        task = self.ok(agent="claude", model=FABLE, kind="audit", mode="read-only", worktree=False)
+        self.assertEqual(task["state"], "working")
+        with db() as c:
+            c.execute("UPDATE tasks SET last_context=? WHERE id=?", (last_context, task["id"]))
+        return task
+
+    def test_continuation_refuses_at_80_percent_of_the_kind_cap_and_admits_below(self):
+        task = self.audit(120_000)  # audit cap is 150,000
+        verdict = tasks.continuation(tasks.get_task(task["id"]))
+        self.assertEqual(verdict["outcome"], "refuse")
+        self.assertTrue(verdict["reason"].startswith("context_capped"), verdict)
+        with db() as c:
+            c.execute("UPDATE tasks SET last_context=119999 WHERE id=?", (task["id"],))
+        self.assertEqual(tasks.continuation(tasks.get_task(task["id"]))["outcome"], "admit")
+
+    def test_a_build_at_90_percent_of_its_cap_is_still_admitted(self):
+        # Fix round 1, MED 2: only review kinds are refused (pipeline fix rounds resume builds).
+        task = self.build()
+        with db() as c:
+            c.execute("UPDATE tasks SET last_context=? WHERE id=?",
+                      (int(0.9 * tokens.context_cap("build")), task["id"]))
+        verdict = tasks.continuation(tasks.get_task(task["id"]))
+        self.assertFalse(str(verdict["reason"]).startswith("context_capped"), verdict)
+        self.assertNotEqual(verdict["outcome"], "refuse", verdict)
+
+    def test_a_15k_report_is_stored_and_served_whole(self):
+        # Fix round 1, LOW (T8 at controller level): the full task record keeps a 15,000-character result.
+        task = self.audit(None)
+        report = "R" * 15_000
+        FakeRunner.jobs[task["id"]].update(state="exited", exit_code=0, result=report, gate={"state": "skipped"})
+        self.c.portal.call(tasks.poll_task, task["id"])
+        self.assertEqual(self.get(task["id"])["result"], report)
+
+    def test_a_task_that_never_reported_a_context_is_not_refused(self):
+        task = self.audit(None)
+        self.assertEqual(tasks.continuation(tasks.get_task(task["id"]))["outcome"], "admit")
+
+    def test_a_refused_scheduled_restart_ends_in_error_not_a_retry(self):
+        task = self.audit(130_000)
+        with db() as c:
+            c.execute("UPDATE tasks SET state='queued', not_before=? WHERE id=?",
+                      (time.time() + 3600, task["id"]))  # try_start leaves it alone; the test calls restart_requeued
+        self.assertFalse(self.c.portal.call(capacity.restart_requeued, tasks.get_task(task["id"])))
+        stored = tasks.get_task(task["id"])
+        self.assertEqual(stored["state"], "failed")
+        self.assertIn("context_capped", stored["error"])
+        self.assertEqual(self.posts(task["id"], "message"), [])
 
 
 class LeftVisibleTests(ResumeBase):

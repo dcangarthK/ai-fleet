@@ -4,7 +4,7 @@ import { previewSpawn, type BudgetStatus, type BudgetUsage } from "../../lib/bud
 import { Badge } from "../ui";
 
 const FALLBACK_TOKENS: Record<string, number> = {
-  draft: 4_000, check: 6_000, benchmark: 8_000, review: 12_000, re_review: 12_000, final_review: 16_000,
+  draft: 4_000, check: 6_000, benchmark: 8_000, review: 12_000, re_review: 12_000, final_review: 16_000, audit: 16_000,
   security_review: 18_000, fix: 18_000, build: 24_000, merge: 6_000,
 };
 

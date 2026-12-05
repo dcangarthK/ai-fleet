@@ -134,7 +134,7 @@ HEALTH_FIELDS = {"ok", "version", "digest", "power", "max_mode", "agents", "engi
                  "allow_raw_gates", "allowed_roots", "max_jobs", "models", "policy", "network", "budget",
                  "codex_profile", "claude_profile", "profiles", "checkpoint", "default_models", "metrics", "heartbeat",
                  "age_s", "codex_rate_limits", "capacity", "services", "firewall", "inventory",
-                 "relay_chat"}
+                 "relay_chat", "kinds"}
 POSTURE_STATUS = ("pass", "warn", "fail", "unknown")
 POSTURE_BACKENDS = ("macos-pf", "macos-application-firewall", "windows-defender", "unknown")
 
@@ -198,6 +198,9 @@ def clean_health(body: dict) -> dict:
     out = {k: v for k, v in body.items() if k in HEALTH_FIELDS}
     if "codex_rate_limits" in out:
         out["codex_rate_limits"] = budget.clean_codex_rate_limits(out["codex_rate_limits"])
+    if "kinds" in out:  # task kinds this runner supports beyond the build caps (audit); names only
+        raw = out["kinds"] if isinstance(out["kinds"], list) else []
+        out["kinds"] = [k for k in raw if isinstance(k, str) and 0 < len(k) <= 40][:20]
     if "firewall" in out:
         out["firewall"] = clean_firewall(out["firewall"])
     if "inventory" in out:
@@ -216,10 +219,12 @@ def clean_health(body: dict) -> dict:
 
 def merge_health(stored: dict, body: dict) -> dict:
     """A heartbeat's report over the stored one. A report without "jobs" (an older runner) removes the stored list,
-    so stale job data never looks fresh (its verdict is "unknown")."""
+    so stale job data never looks fresh (its verdict is "unknown"). The same holds for "kinds"."""
     out = {**stored, **clean_health(body)}
     if "jobs" not in clean_health(body):
         out.pop("jobs", None)
+    if "kinds" not in clean_health(body):
+        out.pop("kinds", None)  # a downgraded runner stops reporting audit support
     out["relay_chat"] = body.get("relay_chat") is True  # a downgraded runner loses the flag on its next heartbeat
     return out
 
@@ -548,6 +553,11 @@ def node_of(task: dict) -> dict:
 def budget_support(node: dict) -> bool:
     """Runners that understand effort/tools/max_turns and reviewing a build worktree read-only."""
     return bool((node.get("runner") or {}).get("budget"))
+
+
+def audit_support(node: dict) -> bool:
+    """Runners that report the `audit` kind in /health (`kinds`): an older runner would run it with the build caps."""
+    return "audit" in ((node.get("runner") or {}).get("kinds") or [])
 
 
 def local_engine(agent: str, model: str | None, role: str | None, node: str | None,

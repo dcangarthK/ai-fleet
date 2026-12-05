@@ -1,7 +1,7 @@
 // Budget page logic (docs/SPEC-paid-budget.md section 5). Pure functions only, so they're testable.
 
 export const KINDS = [
-  "build", "fix", "review", "re_review", "final_review", "security_review", "merge", "benchmark", "check", "draft",
+  "build", "fix", "review", "re_review", "final_review", "security_review", "audit", "merge", "benchmark", "check", "draft",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 export const EFFORTS = ["low", "medium", "high"] as const;
@@ -35,7 +35,8 @@ export interface BudgetRules {
   };
   effort_ladder: Record<string, string[]>;
   limit_scope: "auto" | "model" | "account";
-  review_exec: { tools: string[]; max_turns: number | null; task_minutes: number | null };
+  // max_turns: ignored (review turn limits come from per-kind caps); kept so stored rules still load
+  review_exec: { tools: string[]; max_turns?: number | null; task_minutes: number | null; task_minutes_by_kind?: Record<string, number> };
   reviews: {
     stages: string[];
     max_paid_rounds: number;
@@ -240,7 +241,7 @@ export function stackDays(rows: BudgetUsageRow[], maxSeries = 3): { series: stri
 
 const KIND_PHRASE: Record<string, string> = {
   build: "builds", fix: "fixes", review: "reviews", re_review: "re-reviews", final_review: "final reviews",
-  security_review: "security reviews", merge: "merges", benchmark: "benchmarks", check: "checks", draft: "drafts",
+  security_review: "security reviews", audit: "audits", merge: "merges", benchmark: "benchmarks", check: "checks", draft: "drafts",
 };
 
 function joinAnd(items: string[]): string {

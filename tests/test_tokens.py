@@ -135,5 +135,29 @@ class TokenTelemetryTests(unittest.TestCase):
         self.assertEqual(client.get("/api/tokens/bad-id").status_code, 404)
 
 
+class AuditCapsTests(unittest.TestCase):
+    """docs/SPEC-review-caps-2026-12-05.md R1 (T2): the runner and the controller agree on every kind's caps."""
+
+    def test_audit_caps_and_runner_parity(self):
+        spec = importlib.util.spec_from_file_location("runner_for_caps", Path(__file__).parents[1] / "nodes" / "runner.py")
+        runner = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("runner_for_caps", runner)
+        spec.loader.exec_module(runner)
+        self.assertEqual(tokens.DEFAULT_CAPS["audit"], {"turns": 60, "context": 150000})
+        self.assertEqual(runner.DEFAULT_TOKEN_CAPS, tokens.DEFAULT_CAPS)
+        self.assertEqual(runner.LEAN_PROFILE_KIND["audit"], "review")
+        saved = os.environ.pop("FLEET_TOKEN_CAPS", None)
+        try:
+            self.assertEqual(runner.token_caps("audit"), {"turns": 60, "context": 150000})
+            # An override without `audit` leaves the audit's own default caps in place (nothing falls back to build).
+            os.environ["FLEET_TOKEN_CAPS"] = json.dumps({"review": {"turns": 7}})
+            self.assertEqual(runner.token_caps("audit"), {"turns": 60, "context": 150000})
+        finally:
+            if saved is None:
+                os.environ.pop("FLEET_TOKEN_CAPS", None)
+            else:
+                os.environ["FLEET_TOKEN_CAPS"] = saved
+
+
 if __name__ == "__main__":
     unittest.main()

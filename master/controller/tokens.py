@@ -25,6 +25,9 @@ DEFAULT_CAPS = {
     "test": {"turns": 20},
     "final_review": {"turns": 60, "context": 250_000},
     "security_review": {"turns": 60, "context": 250_000},
+    # An audit reads an area, not a diff (docs/SPEC-review-caps-2026-12-05.md R1). 150k, not 250k: the cap fires after
+    # the turn ends, so it can overshoot by 30-40%, and the stop run resumes that whole session.
+    "audit": {"turns": 60, "context": 150_000},
 }
 # Kinds with no caps of their own draw the bars against the caps the runner actually enforces
 # (nodes/runner.py LEAN_PROFILE_KIND). Without this Live showed an uncapped kind as having no cap at all.
@@ -148,6 +151,15 @@ def _caps() -> dict[str, dict[str, int]]:
         if isinstance(kind, str) and isinstance(values, dict):
             caps[kind] = {key: _cap(value) for key, value in values.items()}
     return caps
+
+
+def context_cap(kind: str | None) -> int | None:
+    """The context-token cap the runner enforces for a task kind (its own caps, else the fallback kind's), or None."""
+    if not kind:
+        return None
+    caps = _caps()
+    found = caps.get(kind) or caps.get(CAP_FALLBACK_KIND.get(kind, ""), {})
+    return found.get("context") or None
 
 
 _META: ContextVar[dict[str, tuple[str | None, str | None]] | None] = ContextVar("token_meta", default=None)

@@ -47,9 +47,10 @@ The real fix is R5: audits small enough not to hit a cap. R1 to R4 make a cap th
   every use of `REVIEW_KINDS` (round counting, independence, re-review delta, pipelines) in the commit message, with
   how `audit` behaves in each. Change none of those behaviours; only report them.
 - Rule 0 still holds: an `audit` is a review, so Fable may run one. Fable never builds.
-- **Rollout:** a node whose runner predates this change has no `audit` caps. The runner already falls back to
-  `LEAN_PROFILE_KIND`/review caps for an unknown kind: the builder confirms that and states it. `FLEET_TOKEN_CAPS`
-  overrides that omit `audit` fall back the same way.
+- **Rollout (fix round 1):** a runner that predates this change would run an `audit` with the build caps (no
+  `LEAN_PROFILE_KIND["audit"]`). The runner now reports `kinds: ["audit"]` in `/health`; the controller keeps the
+  field (`task_nodes.HEALTH_FIELDS`) and refuses `kind=audit` on a node that does not report it ("runner predates
+  audit; update the runner"). `FLEET_TOKEN_CAPS` overrides that omit `audit` keep the audit's own default caps.
 - **Owner action:** add `audit` to Fable's `kinds` (and to any other reviewer model) in the stored rules on the Budget
   page. The rules are versioned. The builder does not edit `fleet.db`.
 

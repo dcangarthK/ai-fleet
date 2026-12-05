@@ -717,7 +717,7 @@ PUBLIC_JOB_KEYS = (
     "id", "agent", "engine", "mode", "state", "exit_code", "session_id", "cwd",
     "worktree", "branch", "started_at", "ended_at", "result", "denials",
     "gate", "runs", "instructions", "policy_hash", "usage", "num_turns", "limits_applied", "error",
-    "profile", "account_label", "group_gone", "kind", "cap",
+    "profile", "account_label", "group_gone", "kind", "cap", "last_context",
 )
 
 DMR_DEFAULT_URL = "http://127.0.0.1:12434/engines/v1"
@@ -725,7 +725,15 @@ DMR_DEFAULT_URL = "http://127.0.0.1:12434/engines/v1"
 # Part H batch 2 (docs/SPEC-token-budget.md 3.1, 3.2): lean worker profile and per-kind caps.
 WORKER_DIR = Path(__file__).resolve().parent / "worker"
 LEAN_PROFILE_KIND = {"build": "build", "fix": "fix", "review": "review", "re_review": "review",
-                     "final_review": "review", "security_review": "review", "test": "test"}
+                     "final_review": "review", "security_review": "review", "audit": "review", "test": "test"}
+# Kinds that only read and report (budget.REVIEW_KINDS). An audit reads an area, not a diff.
+REVIEW_KINDS = frozenset({"review", "re_review", "final_review", "security_review", "audit"})
+# The only tools a review or audit may run with, whatever the stored rules or the job body say (the controller's
+# budget.REVIEW_READ_TOOLS is the same list). A name may carry an argument, e.g. Grep(src/**).
+REVIEW_READ_TOOLS = ("Read", "Grep", "Glob")
+# Kinds this runner knows beyond the build caps; reported in /health so the controller can refuse `audit` on a
+# runner that predates it (an old runner would run it with the build caps).
+SUPPORTED_KINDS = ("audit",)
 # Same shape and defaults as master/controller/tokens.py DEFAULT_CAPS; FLEET_TOKEN_CAPS overrides per kind.
 DEFAULT_TOKEN_CAPS = {
     "build": {"turns": 120, "context": 150_000},
@@ -738,9 +746,20 @@ DEFAULT_TOKEN_CAPS = {
     # review then had to be run a second time. See docs/TOKEN-AUDIT-2026-11-16.md 2.3.
     "final_review": {"turns": 60, "context": 250_000},
     "security_review": {"turns": 60, "context": 250_000},
+    # docs/SPEC-review-caps-2026-12-05.md R1: a read-only audit of an area; 150k because the cap fires after the turn
+    # ends and the stop run resumes the whole session.
+    "audit": {"turns": 60, "context": 150_000},
 }
+CONTEXT_RESUME_SHARE = 0.8  # message() refuses a session already holding this share of its kind's context cap
 LEAD_KINDS = ("lead", "orchestrator")
 STOP_INSTRUCTION = "stop, commit, write a <=300-word handoff summary"
+# A review that hits a cap writes its report, not a handoff (docs/SPEC-review-caps-2026-12-05.md R3).
+REVIEW_STOP_INSTRUCTION = (
+    "Stop reading. Write your report now from what you have. Start with the verdict line, then the HIGH/MED/LOW "
+    "findings, then anything else the brief asked for. Mark every part you did not reach NOT REVIEWED and every "
+    "claim you did not check UNVERIFIED. Keep it under 15,000 characters. Do not commit.")
+CONTEXT_CAPPED_TEXT = ("context_capped: this session is at its context cap; start a fresh task seeded with its "
+                       "report or handoff")
 _REFUSED_RE = re.compile(r"permission|denied|not allowed|requires approval|refus|haven't granted", re.I)
 
 
@@ -807,6 +826,7 @@ class LoopDetector:
 
 
 CAP_STOP_SECONDS = 300  # the one resumed run that commits and writes the handoff
+CAP_STOP_SECONDS_REVIEW = 600  # a review's stop run re-reads the whole context uncached, then writes the report
 
 
 def lean_enabled():
@@ -2640,7 +2660,8 @@ class JobManager:
     @staticmethod
     def _review_tools(job):
         """The review tool list, narrowed by the policy's claude_allow when it has one."""
-        tools = [str(item) for item in (job.get("tools") or [])]
+        tools = [str(item) for item in (job.get("tools") or [])
+                 if str(item).split("(", 1)[0] in REVIEW_READ_TOOLS]
         permitted = ((job.get("policy") or {}).get("tools") or {}).get("claude_allow")
         return [item for item in tools if item in permitted] if permitted is not None else tools
 
@@ -2762,6 +2783,10 @@ class JobManager:
     @staticmethod
     def budget_support():
         return True
+
+    @staticmethod
+    def supported_kinds():
+        return list(SUPPORTED_KINDS)
 
     def codex_home(self):
         return Path(os.path.expanduser(str(self.codex_profile_dir()) if self.codex_profile_ready()
@@ -3386,7 +3411,8 @@ class JobManager:
         summary = summary if summary is not None else self._last_assistant_text(job, prefer_verdict=loop)
         if summary:
             words = summary.split()
-            if len(words) > 300 and not loop:  # a loop cut keeps the full text (it may hold a review verdict)
+            if len(words) > 300 and not loop and job.get("kind") not in REVIEW_KINDS:
+                # a loop cut keeps the full text (it may hold a review verdict); so does a review's report
                 summary = " ".join(words[:300])
             try:
                 (self._job_dir(job) / "handoff.md").write_text(summary + "\n", encoding="utf-8")
@@ -3513,6 +3539,9 @@ class JobManager:
                 context = sum(v for v in (usage.get("input_tokens"), usage.get("cache_read_input_tokens"),
                                           usage.get("cache_creation_input_tokens"))
                               if isinstance(v, int) and not isinstance(v, bool))
+                if context:
+                    job["last_context"] = context  # every run, whatever stops it (message() reads it)
+                    st["dirty"] = True
                 if st["cap"] is None:
                     if caps.get("turns") and len(st["ids"]) >= caps["turns"]:
                         st["cap"] = {"reason": "turns", "limit": caps["turns"], "turns": len(st["ids"])}
@@ -3632,16 +3661,34 @@ class JobManager:
         last assistant text (the handoff summary) is read from there. False when there is no session to resume."""
         if not job.get("session_id"):
             return False
-        run = {**job, "max_turns": 5}
-        cmd = self._command(run, STOP_INSTRUCTION, job.get("allowed_tools"), True)
+        review = job.get("kind") in REVIEW_KINDS
+        instruction, seconds, run = STOP_INSTRUCTION, CAP_STOP_SECONDS, {**job, "max_turns": 5}
+        if review:
+            # A review stop run writes its report with no tools (`--tools ""`), and only time bounds it. Without
+            # the flag the run could not be kept from reading on, so it is not sent (spec R3).
+            if job["agent"] == "claude":
+                if not self._has_flag("claude", "--tools"):
+                    applied = job.get("limits_applied") if isinstance(job.get("limits_applied"), dict) else {}
+                    job["limits_applied"] = {**applied, "stop_run": "no_tools_flag"}
+                    return False
+                run["tools"] = []
+            instruction, seconds = REVIEW_STOP_INSTRUCTION, CAP_STOP_SECONDS_REVIEW
+        cmd = self._command(run, instruction, job.get("allowed_tools"), True)
         env = self.agent_env(job["agent"], os.environ.copy(), job.get("profile_id"))
         env["PATH"] = agent_search_path()
         if lean_profile_kind(job.get("kind")) and lean_enabled():
             env["FLEET_JOB_DIR"] = str(self._job_dir(job))
-        done = subprocess.run(cmd, cwd=job["cwd"], env=env, input=STOP_INSTRUCTION.encode(),
-                              capture_output=True, timeout=CAP_STOP_SECONDS)
+        try:
+            done = subprocess.run(cmd, cwd=job["cwd"], env=env, input=instruction.encode(),
+                                  capture_output=True, timeout=seconds)
+            output = done.stdout
+        except subprocess.TimeoutExpired as exc:
+            if not review:
+                raise
+            output = exc.stdout or b""  # keep what the report had so far; the last assistant text is parsed from it
+            self.audit("cap_stop_timeout", "%s: review stop run kept %d bytes" % (job.get("id"), len(output)))
         with open(self._job_dir(job) / "events.jsonl", "ab") as log:
-            log.write(done.stdout if done.stdout.endswith(b"\n") or not done.stdout else done.stdout + b"\n")
+            log.write(output if output.endswith(b"\n") or not output else output + b"\n")
         return True
 
     def _start_monitor(self, job, process=None):
@@ -4435,7 +4482,11 @@ class JobManager:
             if resume:
                 cmd += ["--resume", job["session_id"]]
             if mode == "read-only":
-                cmd += ["--permission-mode", "plan"]
+                if not (job.get("kind") in REVIEW_KINDS and job.get("tools") is not None
+                        and self._has_flag("claude", "--tools")):
+                    # A review kind (it has its own read-only tool list) skips plan mode: the plan-file and
+                    # ExitPlanMode instructions compete with "write your report" (review-caps spec R3).
+                    cmd += ["--permission-mode", "plan"]
             elif mode == "auto-edit":
                 cmd += ["--permission-mode", "acceptEdits"]
             elif mode == "full":
@@ -4660,6 +4711,11 @@ class JobManager:
             self._refuse_if_group_alive(job)
             if not job.get("session_id") or job["agent"] == "ollama":
                 raise HttpError(409, "job has no resumable session")
+            cap = token_caps(job.get("kind")).get("context")
+            last = job.get("last_context")
+            if (job.get("kind") in REVIEW_KINDS and cap and isinstance(last, int) and not isinstance(last, bool)
+                    and last >= CONTEXT_RESUME_SHARE * cap):
+                raise HttpError(409, CONTEXT_CAPPED_TEXT)  # resuming would pass the cap on its first turn
             if (job["agent"] == "opencode" and job.get("max_cost_usd")
                     and (job.get("cost_total") or 0) >= job["max_cost_usd"]):
                 raise HttpError(409, "opencode_cost_cap: this task has already cost $%s of its $%s cap"
@@ -5933,7 +5989,7 @@ def health_report(manager):
               "max_jobs": manager.max_jobs,
               "models": manager.models_config,
               "policy": True, "network": manager.network,
-              "budget": manager.budget_support(), **manager.profiles(),
+              "budget": manager.budget_support(), "kinds": manager.supported_kinds(), **manager.profiles(),
               "profiles": manager.profile_report(), "checkpoint": True,
               "default_models": manager.default_models(),
               "codex_rate_limits": (manager.codex_rate_limits_cached()

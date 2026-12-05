@@ -286,6 +286,18 @@ class SelfHealTests(DbCase):
             loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW + step, grace=False)
         self.assertEqual(len(events_of("service.alert")), before + 2)
 
+    def test_a_successful_restart_closes_an_open_alert(self):
+        before = len(events_of("service.alert"))
+        for step in (0, 60, 120):
+            loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW + step, grace=False)
+        self.assertEqual(len(events_of("service.alert")), before + 1)
+        later = NOW + 120 + loopheal.RESTART_WINDOW + 1000  # window expired: the restart succeeds, no `recovered` row
+        loopheal.heal_tick(self.svc(), self.restart, lambda *a: True, later, grace=False)
+        later += loopheal.RESTART_WINDOW + 1000
+        for step in (0, 60, 120):  # a new outage
+            loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, later + step, grace=False)
+        self.assertEqual(len(events_of("service.alert")), before + 2)
+
     def test_counters_survive_a_restart_and_the_window_expires(self):
         loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW, grace=False)
         loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW + 100, grace=False)

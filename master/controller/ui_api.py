@@ -93,7 +93,7 @@ def _attempt(t: dict) -> dict:
         "branch": t.get("branch"), "created_at": t.get("created_at"), "ended_at": t.get("ended_at"),
         "gate": _gate_summary(t.get("gate_result")), "exit_code": t.get("exit_code"),
         "verdict": outcome.get("kind") if isinstance(outcome, dict) else None,
-        "resolution": t.get("resolution"),
+        "resolution": t.get("resolution"), "superseded_by": t.get("superseded_by"),
         "result_excerpt": redact(t.get("result") or "", strict=True)[:500],
         "tokens": _token_totals(t["id"]),
     }

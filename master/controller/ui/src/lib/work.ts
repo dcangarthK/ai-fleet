@@ -518,17 +518,20 @@ export const needsOwnerCount = (items: WorkItem[]): number => items.reduce((n, i
 /**
  * One sentence under the page title. "Need you" is the server rule; "to check" is the other attention items.
  * `serverNeedsYou` is `/api/counts` `needs_you`, which counts every task; the loaded items are only the newest page,
- * so when the two differ the sentence says how many the loaded items account for.
+ * so when the two differ the sentence says how many the loaded items account for. Until counts load there is no
+ * server figure to show, and a locally derived one would disagree with the badge, so need-you is left out.
  */
 export function workSummary(items: WorkItem[], serverNeedsYou?: number): string {
   const g = (id: GroupId) => items.filter((i) => groupOf(i) === id).length;
   if (items.length === 0) return "No work items yet.";
+  const prefix = `${items.length} work item${items.length === 1 ? "" : "s"}.`;
+  const rest = `${g("check")} to check, ${g("running")} running, ${g("merge")} waiting to merge.`;
+  if (serverNeedsYou === undefined) return `${prefix} ${rest}`;
   const loaded = needsOwnerCount(items);
-  const needs = serverNeedsYou ?? loaded;
-  const needsText = serverNeedsYou !== undefined && serverNeedsYou !== loaded
-    ? `${needs} need you (${loaded} in the items shown)`
-    : `${needs} need you`;
-  return `${items.length} work item${items.length === 1 ? "" : "s"}. ${needsText}, ${g("check")} to check, ${g("running")} running, ${g("merge")} waiting to merge.`;
+  const needsText = serverNeedsYou !== loaded
+    ? `${serverNeedsYou} need you (${loaded} in the items shown)`
+    : `${serverNeedsYou} need you`;
+  return `${prefix} ${needsText}, ${rest}`;
 }
 
 // ---------- tokens ----------

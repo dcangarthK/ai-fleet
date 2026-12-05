@@ -165,7 +165,7 @@ describe("needs-you rule (E7)", () => {
     expect(needsOwnerCount(items)).toBe(3);
   });
   it("summary reads N need you, M to check", () => {
-    const s = workSummary(items);
+    const s = workSummary(items, 3);
     expect(s).toContain("3 need you");
     expect(s).toContain("1 to check");
   });

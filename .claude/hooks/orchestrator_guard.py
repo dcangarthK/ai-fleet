@@ -4,6 +4,7 @@
 All unexpected failures deliberately fail open.  A hook must never prevent work
 because its local state or the fleet controller is unavailable.
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -59,6 +60,21 @@ def acquire_lock(timeout: float = LOCK_TIMEOUT_SECONDS):
                 handle.close()
                 raise LockTimeout("state lock busy")
             time.sleep(0.02)
+
+
+@contextlib.contextmanager
+def state_lock():
+    """Yield True with the state lock held, or False (fail open, logged) when it cannot be taken."""
+    try:
+        handle = acquire_lock()
+    except (OSError, LockTimeout) as exc:
+        log(f"fail open: lock unavailable: {exc}")
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        handle.close()
 
 
 def log(message: str) -> None:
@@ -259,7 +275,7 @@ def record_waiver(task_id: str, reason: str) -> None:
         handle.write(f"{int(time.time())} {task_id} {reason}\n")
 
 
-def handle_merge(payload: dict, state: dict, sid: str, now: float) -> int:
+def handle_merge(payload: dict, sid: str) -> int:
     tool_input = payload.get("tool_input")
     command = (tool_input or {}).get("command") if isinstance(tool_input, dict) else None
     if not isinstance(command, str):
@@ -269,13 +285,17 @@ def handle_merge(payload: dict, state: dict, sid: str, now: float) -> int:
         return 0
     branch, task_id = target
     repo = normalize_repo(payload.get("cwd"))
-    record = refresh(state, sid, now)
-    if repo:
-        claimant = live_claimant(state, repo, sid, now)
-        if claimant:
-            return message(f"repo {repo} is claimed by session {claimant}", 2)
-        if record.get("repo") == repo:
-            save_state(state)
+    with state_lock() as locked:  # Claim check and refresh only; no HTTP or git while held.
+        if not locked:
+            return 0
+        state, now = load_state(), time.time()
+        record = refresh(state, sid, now)
+        if repo:
+            claimant = live_claimant(state, repo, sid, now)
+            if claimant:
+                return message(f"repo {repo} is claimed by session {claimant}", 2)
+            if record.get("repo") == repo:
+                save_state(state)
     reason = waiver(command)
     if reason:
         record_waiver(task_id, reason)
@@ -291,9 +311,10 @@ def handle_merge(payload: dict, state: dict, sid: str, now: float) -> int:
     ran_on, head = gate_commit(task), branch_head(repo, task_branch)
     if ran_on and head and ran_on != head:
         return message(f"gate ran on a commit other than {task_branch}'s head", 2)
-    notes = []
     if not ran_on:
-        notes.append("gate commit unknown: verify the gate ran on the branch head")
+        return message(f"gate commit unknown for {task_id} (gate ran before the runner recorded commits): "
+                       f're-run the gate, or set FLEET_GATE_WAIVER="<reason>"', 2)
+    notes = []
     if branch_behind(repo, task_branch):
         notes.append("branch is behind main: run the gate on the merged tree before the next merge")
     if notes:
@@ -310,15 +331,7 @@ def main(_argv: list[str]) -> int:
         sid = session_id(payload)
         if not sid:
             return 0
-        try:
-            lock = acquire_lock()
-        except (OSError, LockTimeout) as exc:
-            log(f"fail open: lock unavailable: {exc}")
-            return 0
-        try:
-            return dispatch(payload, sid)
-        finally:
-            lock.close()
+        return dispatch(payload, sid)
     except Exception as exc:  # Hooks must never block work on their own faults.
         log(f"fail open: {exc}")
         return 0
@@ -328,17 +341,20 @@ def main(_argv: list[str]) -> int:
 
 
 def dispatch(payload: dict, sid: str) -> int:
-    """Load, check, update and save state; the caller holds the state lock for the whole call."""
-    state, now = load_state(), time.time()
-    if payload.get("source") == "compact" or payload.get("hook_event_name") == "SessionStart":
-        return handle_compaction(payload, state, sid, now)
-    if payload.get("tool_name") == "mcp__local-llm__spawn_task":
-        return handle_spawn(payload, state, sid, now)
+    """Route the event. The state lock is held only around load/check/update/save, never across I/O calls."""
     if payload.get("tool_name") == "Bash":
-        return handle_merge(payload, state, sid, now)
-    refresh(state, sid, now)
-    save_state(state)
-    return 0
+        return handle_merge(payload, sid)  # Takes the lock itself, for the claim only.
+    with state_lock() as locked:
+        if not locked:
+            return 0
+        state, now = load_state(), time.time()
+        if payload.get("source") == "compact" or payload.get("hook_event_name") == "SessionStart":
+            return handle_compaction(payload, state, sid, now)
+        if payload.get("tool_name") == "mcp__local-llm__spawn_task":
+            return handle_spawn(payload, state, sid, now)
+        refresh(state, sid, now)
+        save_state(state)
+        return 0
 
 
 if __name__ == "__main__":

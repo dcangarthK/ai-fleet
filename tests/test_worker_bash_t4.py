@@ -178,6 +178,18 @@ class T4Rules(unittest.TestCase):
                     "ls 2>/dev/null", "rg foo >&2", "cat a > /dev/null"):
             self.assertTrue(self.runs_unasked(cmd), cmd)
 
+    def test_substitution_and_glued_redirect_not_auto_allowed(self):
+        for cmd in ("cat x >/dev/null$(touch /tmp/pwn)", "cat x 2>&1$(touch p)", "cat x >&2`touch p`",
+                    "cat $(touch p)", 'cat "$(touch p)"', "cat `touch p`", "cat <(touch p)", "cat >(touch p)",
+                    "cat <<< x", "cat <<EOF", "rg foo >/dev/nullx", "ls >/dev/null/x",
+                    "cat a | tee f", "ls; tee f", "tee -a f", "cat a | tee /dev/null f"):
+            self.assertFalse(self.runs_unasked(cmd), cmd)
+            self.assertIn(self.decision(cmd), ("ask", "deny"), cmd)
+
+    def test_single_quoted_substitution_still_allowed(self):
+        for cmd in ("grep '$(x)' a", "rg '`x`' src", "grep '<<<' a"):
+            self.assertTrue(self.runs_unasked(cmd), cmd)
+
     def test_cd_chain_needs_a_cd_grant(self):
         allow = ["Bash(cat:*)", "Bash(ls:*)"]
         for cmd in ("cd Apps/X && cat y; ls", "cd Apps/X; ls; cat y", "cd /x && cat y; ls"):

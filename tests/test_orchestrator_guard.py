@@ -4,6 +4,7 @@ import importlib.util
 import io
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -124,6 +125,82 @@ class OrchestratorGuardTests(unittest.TestCase):
                                        "branch": "fleet/t-1"})
         self.assertEqual(code, 2)
         self.assertIn("gate ran on a commit other", output)
+
+    def task_repo(self):
+        repo = Path(self.tmp.name) / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "--allow-empty", "-qm", "initial"], cwd=repo, check=True)
+        subprocess.run(["git", "checkout", "-qb", "fleet/t-1"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "--allow-empty", "-qm", "task"], cwd=repo, check=True)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True,
+                              check=True).stdout.strip()
+        return repo, head
+
+    def test_allows_gate_run_on_the_branch_head(self):
+        repo, head = self.task_repo()
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1"})
+        self.assertEqual((0, ""), (code, output))
+
+    def test_allows_unknown_gate_commit_with_context(self):
+        repo, _head = self.task_repo()
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
+                                 task={"gate_result": {"state": "passed"}, "branch": "fleet/t-1"})
+        self.assertEqual(code, 0)
+        context = json.loads(output)["hookSpecificOutput"]
+        self.assertEqual("PreToolUse", context["hookEventName"])
+        self.assertIn("gate commit unknown: verify the gate ran on the branch head", context["additionalContext"])
+
+    def run_hook_process(self, payload):
+        env = dict(os.environ, HOME=str(self.home))
+        return subprocess.Popen([sys.executable, str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env), json.dumps(payload)
+
+    def test_concurrent_claims_of_one_repo_admit_exactly_one(self):
+        spec = importlib.util.spec_from_file_location("orchestrator_guard_lock", HOOK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False):
+            held = module.acquire_lock()
+        procs = []
+        try:
+            for session in ("s-1", "s-2"):
+                procs.append(self.run_hook_process({"session_id": session, "tool_name": "mcp__local-llm__spawn_task",
+                                                    "tool_input": {"work_item": "item-" + session,
+                                                                   "repo": "/repo"}}))
+            for (proc, data) in procs:
+                proc.stdin.write(data)
+                proc.stdin.close()
+            import time
+            time.sleep(0.4)  # both hooks are now waiting on the held lock
+        finally:
+            held.close()
+        codes = sorted(proc.wait(timeout=10) for proc, _ in procs)
+        for proc, _ in procs:
+            proc.stdout.close()
+            proc.stderr.close()
+        self.assertEqual([0, 2], codes)
+
+    def test_lock_timeout_fails_open(self):
+        spec = importlib.util.spec_from_file_location("orchestrator_guard_lock2", HOOK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.spawn("s-1", "item-1")
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False):
+            held = module.acquire_lock()
+        try:
+            proc, data = self.run_hook_process({"session_id": "s-2", "tool_name": "mcp__local-llm__spawn_task",
+                                                "tool_input": {"work_item": "item-2", "repo": "/repo"}})
+            out, _err = proc.communicate(data, timeout=10)
+        finally:
+            held.close()
+        self.assertEqual(0, proc.returncode)
+        self.assertIn("lock unavailable", (self.home / ".ai-fleet" / "orchestrator-guard.log").read_text())
 
     def test_refusals_go_to_stderr(self):
         code, _ = self.spawn("s-1", "")

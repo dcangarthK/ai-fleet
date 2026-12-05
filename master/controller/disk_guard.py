@@ -13,12 +13,16 @@ from pathlib import Path
 CHECK_SECONDS = 60
 BACKUP_EVERY = 20 * 3600
 KEEP_BACKUPS = 3
+INTEGRITY_EVERY = 6 * 3600  # S5 (docs/SPEC-session-audit-fixes-2026-12-06.md): quick_check at startup and every 6 h
 # Kinds that write a worktree and grow disk; only these are refused below FLEET_STOP_FREE_GB. Reviews, audits and
 # merges stay admitted so recovery work can run on a nearly full disk (T3 fix round, review HIGH 2026-12-06).
 DISK_KINDS = frozenset({"build", "fix", "test", "benchmark"})
 _lock_file = None  # held for the life of the process
 _low = False
 _last_backup = 0.0
+_integrity_ok = True
+_last_integrity: float | None = None
+_backup_skip_noted = False
 
 
 def single_instance(db_path) -> None:
@@ -38,8 +42,50 @@ def single_instance(db_path) -> None:
 
 def reset() -> None:
     """Forget in-memory state (tests)."""
-    global _low, _last_backup
+    global _low, _last_backup, _integrity_ok, _last_integrity, _backup_skip_noted
     _low, _last_backup = False, 0.0
+    _integrity_ok, _last_integrity, _backup_skip_noted = True, None, False
+
+
+def quick_check(db_path) -> str:
+    """PRAGMA quick_check on its own read-only connection; 'ok' or the problem rows joined by newlines."""
+    conn = sqlite3.connect(f"file:{Path(db_path)}?mode=ro", uri=True, timeout=30)
+    try:
+        return "\n".join(str(r[0]) for r in conn.execute("PRAGMA quick_check"))
+    finally:
+        conn.close()
+
+
+def integrity_if_due(db_path, now: float | None = None) -> bool:
+    """Run quick_check if 6 h have passed since the last (always on the first call). A result other than ok, or a
+    check that raises, emits fleet.db_integrity (started) and blocks the backup; recovery emits cleared. Never raises.
+    Returns the current integrity state."""
+    global _integrity_ok, _last_integrity, _backup_skip_noted
+    now = time.time() if now is None else now
+    if _last_integrity is not None and now - _last_integrity < INTEGRITY_EVERY:
+        return _integrity_ok
+    _last_integrity = now
+    reason = "corrupt"
+    try:
+        result = quick_check(db_path)
+    except Exception as exc:  # could not run (locked, unreadable): told apart from a real not-ok result
+        result, reason = f"check raised: {exc!r}", "check_failed"
+    ok = result.strip() == "ok"
+    if not ok:
+        print(f"fleet.db integrity check failed: {result[:500]}", file=sys.stderr, flush=True)
+    if ok != _integrity_ok:  # one event per state change
+        try:
+            import events
+            if not ok:
+                events.emit(None, "fleet.db_integrity", {"state": "started", "reason": reason, "result": result[:500]})
+            else:
+                events.emit(None, "fleet.db_integrity", {"state": "cleared", "result": "ok"})
+        except Exception as exc:  # a corrupt DB may refuse the event too; the stderr line above stays
+            print(f"fleet.db_integrity event failed: {exc!r}", file=sys.stderr, flush=True)
+    if ok:
+        _backup_skip_noted = False
+    _integrity_ok = ok
+    return ok
 
 
 def _gb(name: str, default: float) -> float:
@@ -86,6 +132,13 @@ def backup_if_due(db_path, now: float | None = None) -> bool:
     newest = max([_last_backup] + [p.stat().st_mtime for p in existing])
     if now - newest < BACKUP_EVERY:
         return False
+    global _backup_skip_noted
+    if not _integrity_ok:  # S5: keep the last good backups; do not rotate them out with a copy of a bad DB
+        if not _backup_skip_noted:
+            _backup_skip_noted = True
+            import events
+            events.emit(None, "fleet.backup_skipped", {"reason": "integrity"})
+        return False
     free = free_gb()
     if free < _gb("FLEET_MIN_FREE_GB", 5):
         import events
@@ -113,7 +166,12 @@ def backup_if_due(db_path, now: float | None = None) -> bool:
 
 async def loop() -> None:
     import store
+    print(f"SQLite {sqlite3.sqlite_version} (python sqlite3 module)", flush=True)  # S5: logged at startup
     while True:
+        try:
+            await asyncio.to_thread(integrity_if_due, store.DB_PATH)  # off the loop; never raises
+        except Exception as exc:
+            print(f"integrity check failed: {exc!r}", file=sys.stderr)
         try:
             await asyncio.to_thread(check)
             await asyncio.to_thread(backup_if_due, store.DB_PATH)

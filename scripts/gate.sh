@@ -41,6 +41,7 @@ uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m un
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_audit_t5_mcp.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_mcp_trim.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_disk_guard.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_db_integrity.py
 python3 -m unittest tests/test_worker_bash_t4.py
 # Console UI (docs/SPEC-ui-revamp.md 7): typecheck and unit tests.
 ( cd master/controller/ui && { [ -d node_modules ] || npm ci --prefer-offline --no-audit --no-fund; } && npm run -s typecheck && npx vitest run --reporter=dot )

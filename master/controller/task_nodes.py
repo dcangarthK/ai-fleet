@@ -219,10 +219,12 @@ def clean_health(body: dict) -> dict:
 
 def merge_health(stored: dict, body: dict) -> dict:
     """A heartbeat's report over the stored one. A report without "jobs" (an older runner) removes the stored list,
-    so stale job data never looks fresh (its verdict is "unknown")."""
+    so stale job data never looks fresh (its verdict is "unknown"). The same holds for "kinds"."""
     out = {**stored, **clean_health(body)}
     if "jobs" not in clean_health(body):
         out.pop("jobs", None)
+    if "kinds" not in clean_health(body):
+        out.pop("kinds", None)  # a downgraded runner stops reporting audit support
     out["relay_chat"] = body.get("relay_chat") is True  # a downgraded runner loses the flag on its next heartbeat
     return out
 

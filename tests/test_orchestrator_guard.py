@@ -102,11 +102,13 @@ class OrchestratorGuardTests(unittest.TestCase):
         subprocess.run(["git", "add", "file"], cwd=repo, check=True)
         subprocess.run(["git", "commit", "-qm", "initial"], cwd=repo, check=True)
         subprocess.run(["git", "branch", "fleet/t-1"], cwd=repo, check=True)
+        head = subprocess.run(["git", "rev-parse", "fleet/t-1"], cwd=repo, capture_output=True, text=True,
+                              check=True).stdout.strip()
         (repo / "file").write_text("two")
         subprocess.run(["git", "commit", "-am", "main ahead", "-q"], cwd=repo, check=True)
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                   "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
-                                 task={"gate_result": {"state": "passed"}, "branch": "fleet/t-1"})
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1"})
         self.assertEqual(code, 0)
         self.assertIn("branch is behind main: run the gate on the merged tree before the next merge", output)
 
@@ -146,15 +148,33 @@ class OrchestratorGuardTests(unittest.TestCase):
                                  task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1"})
         self.assertEqual((0, ""), (code, output))
 
-    def test_allows_unknown_gate_commit_with_context(self):
+    def test_refuses_unknown_gate_commit(self):
         repo, _head = self.task_repo()
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                   "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
                                  task={"gate_result": {"state": "passed"}, "branch": "fleet/t-1"})
-        self.assertEqual(code, 0)
-        context = json.loads(output)["hookSpecificOutput"]
-        self.assertEqual("PreToolUse", context["hookEventName"])
-        self.assertIn("gate commit unknown: verify the gate ran on the branch head", context["additionalContext"])
+        self.assertEqual(code, 2)
+        self.assertIn('gate commit unknown for t-1 (gate ran before the runner recorded commits): '
+                      're-run the gate, or set FLEET_GATE_WAIVER="<reason>"', self.stderr)
+
+    def test_lock_not_held_during_controller_call_on_merge(self):
+        import fcntl
+        repo, head = self.task_repo()
+        lock_path = self.home / ".ai-fleet" / "orchestrator-sessions.lock"
+        seen = []
+
+        def read_task(_task_id):
+            with open(lock_path, "a+") as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if the hook holds it
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            seen.append(True)
+            return {"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1"}
+
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
+                                 error=read_task)
+        self.assertEqual([True], seen)
+        self.assertEqual((0, ""), (code, output))
 
     def run_hook_process(self, payload):
         env = dict(os.environ, HOME=str(self.home))

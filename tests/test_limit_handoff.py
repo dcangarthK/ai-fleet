@@ -1046,6 +1046,13 @@ class PipelineTests(HandoffBase):
         return settle_pipeline(self.c, p["id"], lambda x: x if (x["reviews"].get("0", {}).get("task_id")
                                                                  or x["state"] != "building") else None)
 
+    def pass_build_to_review(self, p):
+        """Pass the build and wait until the review task id is recorded. pass_build also returns once the state leaves
+        "building", and the pipeline flips to "reviewing" before it records reviews["0"]["task_id"] (KeyError '0')."""
+        FakeRunner.jobs[p["build_task"]].update(state="exited", exit_code=0, result="ok",
+                                                gate={"state": "passed", "exit_code": 0})
+        return settle_pipeline(self.c, p["id"], lambda x: x if x["reviews"].get("0", {}).get("task_id") else None)
+
     def test_a_limited_reviewer_never_falls_back_to_a_model_that_built_the_work(self):
         body = rules()
         body["limits"].update(on_limit="fallback", fallbacks={"claude:claude-opus-*": ["claude:claude-sonnet-5-5"]})
@@ -1070,7 +1077,7 @@ class PipelineTests(HandoffBase):
         self.put_rules(body)
         p = self.start()
         self.limit_everywhere(REVIEW_M)
-        current = self.pass_build(p)
+        current = self.pass_build_to_review(p)
         review = self.get(current["reviews"]["0"]["task_id"])
         self.assertEqual((review["agent"], review["model"]), ("codex", "gpt-5"))
         self.assertEqual(current["budget"]["codex_rounds"], [1])  # the configured reviewer was Claude
@@ -1083,7 +1090,7 @@ class PipelineTests(HandoffBase):
         self.put_rules(body)
         p = self.start()  # Fable is the configured reviewer
         self.limit_everywhere(REVIEW_M)
-        current = self.pass_build(p)
+        current = self.pass_build_to_review(p)
         review = current["reviews"]["0"]["task_id"]
         self.assertEqual(self.get(review)["agent"], "codex")
         # Hold the pipeline lock while the review settles and hands off: the controller's background poll_loop would
@@ -1108,7 +1115,7 @@ class PipelineTests(HandoffBase):
             policy = json.loads(c.execute("SELECT policy FROM tasks WHERE id=?", (build,)).fetchone()[0] or "{}")
             policy["limits"] = dict(policy.get("limits") or {}, max_concurrent=1)
             c.execute("UPDATE tasks SET policy=? WHERE id=?", (json.dumps(policy), build))
-        current = self.pass_build(p)
+        current = self.pass_build_to_review(p)
         blocker = self.ok(agent="claude", model=THIRD_M, kind="test", gate=None)  # now running on the node
         self.assertEqual(blocker["state"], "working")
         issue = {"severity": "medium", "file": "app.py", "problem": "Greeting regression", "evidence": "hello",

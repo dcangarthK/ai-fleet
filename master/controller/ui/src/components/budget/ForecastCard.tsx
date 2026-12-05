@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Card, Empty, Field, Select } from "../ui";
 import { clockTime, modelLabel, type BudgetStatus } from "../../lib/budget";
-import { chartGeometry, forecastSentence, forecastTone, windowForecast, type Forecast } from "../../lib/forecast";
+import { chartGeometry, forecastSentence, forecastTone, windowExpired, windowForecast, type Forecast } from "../../lib/forecast";
 
 const W = 620, H = 230, L = 50, R = 590, T = 20, B = 180;
 const px = (x: number) => L + x * (R - L);
@@ -53,7 +53,7 @@ export function ForecastCard({ status, now }: { status?: BudgetStatus; now: numb
     for (const m of status?.models ?? []) {
       for (const a of m.accounts ?? []) {
         for (const [name, w] of [["5-hour", a.rate_limits?.primary], ["Weekly", a.rate_limits?.secondary]] as const) {
-          const f = windowForecast(w, now);
+          const f = w && windowExpired(w, now) ? null : windowForecast(w, now); // an expired window has no forecast (spec E6)
           if (f && w) out.push({ id: `${m.key}|${a.account}|${name}`, label: `${modelLabel(m.key)} · ${a.label ?? a.account} · ${name}`, f });
         }
       }

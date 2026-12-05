@@ -1,5 +1,6 @@
 // Work page logic (docs/SPEC-ui-revamp.md sections 3, 4, 6a). Pure functions, so they're testable.
 // The list comes from GET /api/work (lineage.ts WorkItem); the detail from GET /api/work/{root} (WorkDetail below).
+import { ApiError, rootIdOf } from "./api";
 import type { WorkItem } from "./lineage";
 import { BAD, LIVE, RUNNING, SETTLED } from "./states";
 
@@ -29,6 +30,8 @@ export interface DetailAttempt {
   /** The outcome kind (merged, done, abandoned) on a root; not a review verdict. */
   verdict: string | null;
   resolution: { kind: string; [k: string]: unknown } | null;
+  /** The task that replaced this one; absent on a controller that does not send it. */
+  superseded_by?: string | null;
   result_excerpt: string;
   tokens: Tokens | null;
 }
@@ -72,6 +75,39 @@ export const STAGE_LABEL: Record<string, string> = {
 export const stageLabel = (s: string): string => STAGE_LABEL[s] ?? (s.charAt(0).toUpperCase() + s.slice(1));
 
 const rankOf = (s: string): number => { const i = (STAGE_ORDER as readonly string[]).indexOf(s); return i < 0 ? UNKNOWN_RANK : i; };
+
+/**
+ * The server's needs-you rule (master/controller/ui_api.py `_needs_you`): waiting on approval, blocked, or capped with
+ * no resolution and not superseded. A work-list attempt carries no resolution field, so there a capped attempt counts
+ * only while its display tone is still "attention" (the controller turns a resolved one into "resolved").
+ */
+export function attemptNeedsOwner(a: { state: string; resolution?: unknown; superseded_by?: string | null; display?: { tone: string } }): boolean {
+  if (a.state === "awaiting_approval" || a.state === "blocked") return true;
+  if (a.state !== "capped" || a.resolution || a.superseded_by) return false;
+  return a.display ? a.display.tone === "attention" : true;
+}
+
+/**
+ * Where a failed work-detail load should go: a 404 that names a root (the id was a child task) goes to that root with the
+ * task id in the hash, so the attempt is selected. Any other error returns null and the page shows its error state.
+ */
+export function detailRedirect(err: unknown, id: string): string | null {
+  const root = rootIdOf(err);
+  return root ? `/work/${encodeURIComponent(root)}#${encodeURIComponent(id)}` : null;
+}
+
+/** Retry a failed detail load once, but never a 4xx: it will not change, and retrying only delays the error state. */
+export function retryDetail(failures: number, err: unknown): boolean {
+  if (err instanceof ApiError && err.status >= 400 && err.status < 500) return false;
+  return failures < 1;
+}
+
+/** The attempt the detail page opens on: the one named in the URL hash, else the newest that needs the owner, else the newest. */
+export function defaultAttemptId(attempts: DetailAttempt[], hash: string): string | undefined {
+  const named = hash.replace(/^#/, "");
+  if (named && attempts.some((a) => a.id === named)) return named;
+  return ([...attempts].reverse().find(attemptNeedsOwner) ?? attempts[attempts.length - 1])?.id;
+}
 
 const ACTIVE_STATES = LIVE;
 const BAD_STATES = BAD;
@@ -159,7 +195,8 @@ export function deriveChain(detail: Pick<WorkDetail, "attempts" | "chain">): Cha
       return { name, label: stageLabel(name), status: "plan", model: p?.model ?? p?.agent ?? null, account: p?.profile ?? null, node: null,
         attempts: 0, detail: "planned", taskIds: [], taskId: null, planned: true, verdict: null };
     }
-    const last = list[list.length - 1];
+    // The chip shows the attempt that needs the owner when there is one, not whatever ran last.
+    const last = [...list].reverse().find(attemptNeedsOwner) ?? list[list.length - 1];
     const status: StageStatus = ACTIVE_STATES.has(last.state) ? "now" : BAD_STATES.has(last.state) ? "bad" : "done";
     const n = list.length;
     const detailText = status === "now" ? `${n > 1 ? `attempt ${n}, ` : ""}${stateWord(last.state)}`
@@ -363,23 +400,25 @@ export function whyAttempt(a: DetailAttempt): { model: string; account: string; 
 
 // ---------- work list ----------
 
-export type GroupId = "needs" | "running" | "paused" | "merge" | "done";
-export const GROUP_LABEL: Record<GroupId, string> = { needs: "Needs you", running: "Running", paused: "Paused", merge: "Waiting merge", done: "Done" };
-export const GROUP_ORDER: GroupId[] = ["needs", "running", "paused", "merge", "done"];
+/** "needs" is the server rule (an attempt waits for the owner); "check" is other attention items such as failures. */
+export type GroupId = "needs" | "check" | "running" | "paused" | "merge" | "done";
+export const GROUP_LABEL: Record<GroupId, string> = { needs: "Need you", check: "To check", running: "Running", paused: "Paused", merge: "Waiting merge", done: "Done" };
+export const GROUP_ORDER: GroupId[] = ["needs", "check", "running", "paused", "merge", "done"];
 
 export const latestAttempt = (item: WorkItem) => item.attempts[item.attempts.length - 1];
 
 /** The group a work item sits in, from its outcome and its latest attempt as the controller displays it. */
 export function groupOf(item: WorkItem): GroupId {
+  if (item.attempts.some(attemptNeedsOwner)) return "needs";
   if (item.outcome) return "done";
   const last = latestAttempt(item);
   const tone = last?.display?.tone ?? item.display.tone;
   if (last && RUNNING_STATES.has(last.state)) return "running";
-  if (tone === "attention") return "needs";
+  if (tone === "attention") return "check";
   if (tone === "paused") return "paused";
   if (tone === "ok" && last?.state === "review") return "merge";
   if (tone === "resolved" || tone === "muted") return "done";
-  if (last && ACTIVE_STATES.has(last.state)) return "needs";
+  if (last && ACTIVE_STATES.has(last.state)) return "check";
   return "done";
 }
 
@@ -399,7 +438,7 @@ export const NO_FILTERS: WorkFilters = { q: "", model: "", account: "", kind: ""
 
 export const VIEWS: { id: string; label: string; test: (i: WorkItem) => boolean }[] = [
   { id: "all", label: "All work", test: () => true },
-  { id: "needs", label: "Needs me", test: (i) => groupOf(i) === "needs" },
+  { id: "needs", label: "Needs me", test: (i) => groupOf(i) === "needs" || groupOf(i) === "check" },
   { id: "running", label: "Running", test: (i) => groupOf(i) === "running" },
   { id: "merge", label: "Waiting merge", test: (i) => groupOf(i) === "merge" },
   { id: "codex", label: "Codex-bound", test: (i) => i.attempts.some((a) => a.agent === "codex") },
@@ -430,11 +469,14 @@ export function findWorkRoot(items: WorkItem[], taskId: string): string | null {
   return items.find((i) => i.root_id === taskId || i.attempts.some((a) => a.id === taskId))?.root_id ?? null;
 }
 
-/** One sentence under the page title. */
+/** Attempts waiting for the owner across the items: the same count as `/api/counts` `needs_you` for the same data. */
+export const needsOwnerCount = (items: WorkItem[]): number => items.reduce((n, i) => n + i.attempts.filter(attemptNeedsOwner).length, 0);
+
+/** One sentence under the page title. "Need you" is the server rule; "to check" is the other attention items. */
 export function workSummary(items: WorkItem[]): string {
   const g = (id: GroupId) => items.filter((i) => groupOf(i) === id).length;
   if (items.length === 0) return "No work items yet.";
-  return `${items.length} work item${items.length === 1 ? "" : "s"}. ${g("needs")} need you, ${g("running")} running, ${g("merge")} waiting to merge.`;
+  return `${items.length} work item${items.length === 1 ? "" : "s"}. ${needsOwnerCount(items)} need you, ${g("check")} to check, ${g("running")} running, ${g("merge")} waiting to merge.`;
 }
 
 // ---------- tokens ----------

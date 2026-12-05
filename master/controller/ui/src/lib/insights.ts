@@ -6,6 +6,7 @@ import { clockTime, modelLabel, type BudgetStatus, type ModelStatus } from "./bu
 import { duration } from "./format";
 import type { Live, TokenRow, TokenSpend } from "./live";
 import { displayOf } from "./lineage";
+import { windowExpired } from "./forecast";
 import { RESUMABLE } from "./states";
 
 export interface Evidence { label: string; to?: string; href?: string }
@@ -96,9 +97,21 @@ export function nextActions(inp: Inputs): Proposal[] {
 
   for (const t of tasks) {
     if (t.state === "awaiting_approval" || t.state === "blocked") {
+      // Merge proof is the sweep's "merged" hint or a merged outcome; anything weaker is never taken as merged (spec E3).
+      if (t.merge_hint === "merged" || t.outcome?.kind === "merged") {
+        out.push({
+          id: `approve:${t.id}`, kind: "Already merged", rank: 90, confidence: 0.95, tone: "warn",
+          title: `Close ${t.id}: its work is merged`,
+          why: "Its work is on main, so approving would resume a finished task. Close it with Accept as partial on its work page.",
+          cost: "No cost; no task is resumed.",
+          evidence: [{ label: t.id, to: `/work/${t.root_id ?? t.id}#${t.id}` }],
+        });
+        continue;
+      }
+      const branchGone = t.merge_hint === "no_branch";
       out.push({
         id: `approve:${t.id}`, kind: "Needs approval", rank: 90, confidence: 0.95, tone: "warn",
-        title: `${t.state === "blocked" ? "Unblock" : "Approve"} ${t.id}: ${t.title}`,
+        title: branchGone ? `${t.id}: Blocked; branch gone, check before approving` : `${t.state === "blocked" ? "Unblock" : "Approve"} ${t.id}: ${t.title}`,
         why: t.state === "blocked" ? "The task stopped after a denied tool and is waiting for you." : `It wants to start in ${t.mode} mode and cannot run until approved.`,
         cost: "No extra cost; it starts or resumes the task.",
         evidence: [workLink(t)],
@@ -287,7 +300,7 @@ export function windowForecast(m: ModelStatus, now: number): Forecast | null {
   let best: { label: string; used: number; resets: number; etaS: number | null; confidence: number } | null = null;
   for (const a of m.accounts ?? []) {
     for (const [name, w] of [["5-hour", a.rate_limits?.primary], ["weekly", a.rate_limits?.secondary]] as const) {
-      if (!w) continue;
+      if (!w || windowExpired(w, now)) continue;
       const minutes = w.window_minutes ?? (name === "5-hour" ? 300 : 10080);
       const elapsed = now - (w.resets_at - minutes * 60);
       let etaS: number | null = null;
@@ -392,7 +405,8 @@ export function briefing(inp: Inputs): Briefing {
     else if (m.state === "soft") s.push(`${modelLabel(m.key)} is at its soft budget.`);
     else {
       const w = windowForecast(m, inp.now);
-      const used = Math.max(0, ...(m.accounts ?? []).flatMap((a) => [a.rate_limits?.primary?.used_percent ?? 0, a.rate_limits?.secondary?.used_percent ?? 0]));
+      const open = (w: { used_percent: number; resets_at: number } | null | undefined) => (w && !windowExpired(w, inp.now) ? w.used_percent : 0);
+      const used = Math.max(0, ...(m.accounts ?? []).flatMap((a) => [open(a.rate_limits?.primary), open(a.rate_limits?.secondary)]));
       if (w && used >= 70) s.push(`${modelLabel(m.key)} is at ${Math.round(used)}% of a rate window${w.etaS !== null ? `, limit in about ${duration(w.etaS)}` : ""}.`);
     }
   }

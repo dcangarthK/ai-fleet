@@ -24,7 +24,7 @@ export function ActivityRows({ all, rows }: { all: FleetEvent[]; rows: FleetEven
   const now = Math.floor(Date.now() / 1000);
   let group = "";
   const out: ReactElement[] = [];
-  for (const { event: e, count } of collapseEvents(rows.slice(0, 500))) {
+  for (const { event: e, count } of collapseEvents(rows.slice(0, 500), (x) => timeGroup(x.ts, now))) {
     const g = timeGroup(e.ts, now);
     if (g !== group) {
       group = g;

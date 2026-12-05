@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { get } from "../lib/api";
 import { useTaskLog } from "../lib/data";
 import { ago, duration } from "../lib/format";
@@ -18,7 +18,7 @@ import { useArrivals } from "../components/motion/Arrive";
 import { Sparkline } from "../components/motion/Sparkline";
 import { parseGateResults, pushSample, settleOrder, severityOrder, staggerDelay, tokenRateSeries, type TokenSample } from "../lib/workMotion";
 import "../components/motion/work-motion.css";
-import { chainSummary, deriveChain, gateRounds, parseFindings, sameModelWarning, tokenTotal, VERDICT_LABEL, parseVerdict, type DetailAttempt, type Finding, type WorkDetail } from "../lib/work";
+import { chainSummary, defaultAttemptId, deriveChain, detailRedirect, gateRounds, retryDetail, parseFindings, sameModelWarning, tokenTotal, VERDICT_LABEL, parseVerdict, type DetailAttempt, type Finding, type WorkDetail } from "../lib/work";
 
 const n = (x: number) => x.toLocaleString();
 
@@ -80,15 +80,24 @@ function useTokenSamples(root: string, total: number, active: boolean): number[]
 
 export function WorkDetailPage() {
   const { root = "" } = useParams();
+  const { hash } = useLocation();
+  const navigate = useNavigate();
   const q = useQuery({ queryKey: ["work-detail", root], queryFn: () => get<WorkDetail>(`/api/work/${encodeURIComponent(root)}`), enabled: !!root,
-    // Poll faster while something is running so gates, findings and tokens show up as they happen.
-    refetchInterval: (query) => ((query.state.data?.attempts ?? []).some((a) => ACTIVE.has(a.state)) ? 5000 : 30_000) });
+    // A 4xx will not change on retry, so it reaches the error state (or the redirect below) without a wait.
+    retry: retryDetail,
+    // Poll faster while something is running so gates, findings and tokens show up as they happen. No polling a failed load.
+    refetchInterval: (query) => (query.state.status === "error" ? false : (query.state.data?.attempts ?? []).some((a) => ACTIVE.has(a.state)) ? 5000 : 30_000) });
   const d = q.data;
+  // A child task id: the server answers 404 with the root, so open the root with that attempt selected (spec E1).
+  const redirect = q.error ? detailRedirect(q.error, root) : null;
+  useEffect(() => { if (redirect) navigate(redirect, { replace: true }); }, [redirect, navigate]);
   const [sel, setSel] = useState<string | null>(null);
   const attempts = d?.attempts ?? [];
-  useEffect(() => { setSel(null); }, [root]);
+  useEffect(() => { setSel(null); }, [root, hash]);
   const chain = useMemo(() => (d ? deriveChain(d) : []), [d]);
-  const current: DetailAttempt | undefined = attempts.find((a) => a.id === sel) ?? attempts[attempts.length - 1];
+  // Default: the attempt in the URL hash, else the newest that needs the owner, else the newest (spec E2).
+  const pickedId = sel ?? defaultAttemptId(attempts, hash);
+  const current: DetailAttempt | undefined = attempts.find((a) => a.id === pickedId);
   const log = useTaskLog(current?.id, !!current && ACTIVE.has(current.state));
   const tokenSeries = useTokenSamples(root, tokenTotal(d?.tokens), !!current && ACTIVE.has(current.state));
   // Focus: the heading takes the name the clicked Work row title carried, so the view transition morphs one into the other.
@@ -98,7 +107,7 @@ export function WorkDetailPage() {
     return () => { if (h) h.style.viewTransitionName = ""; };
   }, [d?.root_id]);
 
-  if (q.isLoading) return <Loading />;
+  if (q.isLoading || redirect) return <Loading />;
   if (q.error || !d) return <ErrorState error={q.error} title="Couldn't load this work item" />;
 
   const findings = parseFindings(current?.result_excerpt);

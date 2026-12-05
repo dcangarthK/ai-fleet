@@ -706,7 +706,7 @@ class ControllerTests(unittest.TestCase):
         r = bad({"agent": "claude", "prompt": "x", "mode": "read-only", "gate": "true"})
         self.assertEqual(r.status_code, 400)
         # runner reports codex: null (kind build: the budget rules, checked first, keep Codex off drafts)
-        r = bad({"agent": "codex", "prompt": "x", "kind": "build"})
+        r = bad({"agent": "codex", "prompt": "x", "kind": "build", "no_gate_reason": "test"})
         self.assertEqual(r.status_code, 409)
         self.assertIn("no codex", r.text)
         r = bad({"agent": "ollama", "model": "nope:1b", "prompt": "x"})
@@ -1391,10 +1391,10 @@ Imported body.
 
     def test_pipeline_loop_isolates_a_failing_pipeline(self):
         p1 = self.c.post("/api/pipelines", json={
-            "title": "A", "spec": "x", "repo": "/r/a", "builder": {"agent": "claude"}, "max_rounds": 1,
+            "title": "A", "spec": "x", "repo": "/r/a", "builder": {"agent": "claude"}, "max_rounds": 1, "gate": "pytest",
             "reviewers": [{"kind": "agent", "agent": "claude", "model": "claude-fable-5-1"}]}, headers=W).json()
         p2 = self.c.post("/api/pipelines", json={
-            "title": "B", "spec": "x", "repo": "/r/b", "builder": {"agent": "claude"}, "max_rounds": 1,
+            "title": "B", "spec": "x", "repo": "/r/b", "builder": {"agent": "claude"}, "max_rounds": 1, "gate": "pytest",
             "reviewers": [{"kind": "agent", "agent": "claude", "model": "claude-fable-5-1"}]}, headers=W).json()
         seen = []
         real_poll, real_secs = controller.poll_pipeline, controller.POLL_SECONDS

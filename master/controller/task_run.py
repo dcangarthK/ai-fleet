@@ -305,11 +305,13 @@ async def requeue_limit_wait(task_id: str, reason: str, now: float | None = None
 # starts counting again.
 UNREACHABLE_POLLS: dict[str, int] = {}
 UNREACHABLE_SINCE: dict[str, float] = {}
+UNREACHABLE_EMITTED: set[str] = set()
 
 
 def clear_unreachable(task_id: str) -> None:
     UNREACHABLE_POLLS.pop(task_id, None)
     UNREACHABLE_SINCE.pop(task_id, None)
+    UNREACHABLE_EMITTED.discard(task_id)
 
 
 async def _poll_task(task_id: str) -> bool:
@@ -322,14 +324,13 @@ async def _poll_task(task_id: str) -> bool:
         try:
             job = await task_nodes.runner_call(task_nodes.node_of(task), "GET", f"/jobs/{task_id}", timeout=5)
         except HTTPException as e:
-            if getattr(e, "transport", False):
-                clear_unreachable(task_id)  # the runner itself is unreachable: Part D's concern, not this job's
-            else:
+            if not getattr(e, "transport", False):
                 UNREACHABLE_SINCE.setdefault(task_id, time.time())
                 UNREACHABLE_POLLS[task_id] = UNREACHABLE_POLLS.get(task_id, 0) + 1
-            if not task["error"]:
+            if task_id not in UNREACHABLE_EMITTED:
                 task_state.update(task_id, error=str(e.detail))
                 emit(task_id, "task.unreachable", {"title": task["title"], "node": task["node_id"]})
+                UNREACHABLE_EMITTED.add(task_id)
             return False
         clear_unreachable(task_id)
         new = task_state.outcome(task, job)
@@ -354,6 +355,29 @@ async def _poll_task(task_id: str) -> bool:
 
 def _clip(text: str, limit: int) -> str:
     return text.encode("utf-8")[:limit].decode("utf-8", "ignore")
+
+
+def continuation_prompt(task: dict, task_id: str) -> str:
+    """Build T2's continuation brief, preserving the original task and owner messages before handoff text."""
+    messages = task.get("message_history") or []
+    owner_messages = "\n\n".join(message for message in messages if isinstance(message, str))
+    header = (f"Continue the work of capped task {task_id} on branch {task['branch']} (same worktree). Read "
+              f"`git log` for what is committed, finish the remaining work, and commit.\n\n"
+              f"Original task:\n{task['prompt']}\n\n"
+              f"Messages from the orchestrator:\n{owner_messages or '(none)'}\n\n")
+    handoff = (task.get("result") or "").strip() or "(none was written)"
+    remaining = task_state.CONTINUATION_PROMPT_MAX - len(header.encode())
+    if remaining <= 0:
+        # The continuation limit is deliberately larger than normal continuation input; if durable inputs still
+        # exceed it, omit the handoff before taking the final bounded slice.
+        return _clip(header + "Handoff summary was cut because the durable continuation context reached its limit.\n",
+                     task_state.CONTINUATION_PROMPT_MAX)
+    suffix = "Handoff summary:\n"
+    if len((suffix + handoff + "\n").encode()) <= remaining:
+        return header + suffix + handoff + "\n"
+    cut_note = "Handoff summary was cut because the continuation prompt reached its limit.\n"
+    summary = _clip(handoff, max(0, remaining - len((suffix + cut_note + "\n").encode())))
+    return header + suffix + cut_note + summary + "\n"
 
 
 CONTINUE_BACKOFF_BASE, CONTINUE_BACKOFF_MAX = 30, 600  # seconds between retries of a failed continuation
@@ -401,18 +425,14 @@ async def auto_continue(task_id: str, now: float | None = None) -> str | None:
             emit(task_id, "task.continuation_limit", {"title": task["title"], "depth": depth, "limit": limit})
             emit(task_id, "task.escalated", {"title": task["title"], "node": task.get("node_id"), "reason": reason})
         return None
-    summary = _clip((task.get("result") or "").strip(), 1800)
-    prompt = (f"Continue the work of capped task {task_id} on branch {task['branch']} (same worktree). Read "
-              f"`git log` for what is committed, finish the remaining work, and commit.\n\n"
-              f"Original task (clipped):\n{_clip(task['prompt'], 1500)}\n\n"
-              f"Handoff summary of the capped session:\n{summary or '(none was written)'}\n")
+    prompt = continuation_prompt(task, task_id)
     placed = task.get("placement") or {}  # the task's own layers: a continuation is never looser than its source
     try:
         created = await task_admission.create_task(task_admission.TaskIn(
             agent=task["agent"], model=task.get("model"), engine=task.get("engine"), mode=task["mode"],
             repo=task.get("repo"), worktree=True, gate=task.get("gate"), node=task["node_id"],
             profile=task["profile"] if (task.get("profile") or "fleet") != "fleet" else None,
-            prompt=_clip(prompt, task_state.CONTINUATION_PROMPT_MAX), title=f"continue: {task['title']}"[:80],
+            prompt=prompt, title=f"continue: {task['title']}"[:80],
             replaces=task_id, continue_job=task_id, kind=task.get("kind"), role=task.get("role"),
             stage=task.get("stage"), policy=placed.get("policy"), skills=list(placed.get("skills") or []),
             escalation=bool(placed.get("escalation")), effort=task.get("effort")), pipeline=True)
@@ -471,6 +491,11 @@ def record_usage(task_id: str, outcome_name: str | None = None) -> None:
     if not t.get("started_at"):
         return  # never ran
     usage = t.get("usage") or {}
+    reported_cost = usage.get("cost_usd")
+    estimate = None
+    if t.get("agent") == "codex" and reported_cost is None:
+        estimate = budget.estimate_codex_cost(usage.get("model") or t.get("model"), usage.get("input"),
+                                              usage.get("cached"), usage.get("output"))
     if t["state"] in ("review", "done"):
         outcome_name = "ok"
     elif t.get("failure_reason") == "limit" and provider_limit(t):
@@ -484,8 +509,8 @@ def record_usage(task_id: str, outcome_name: str | None = None) -> None:
     prompt_bytes = t.get("run_prompt_bytes") or t.get("prompt_bytes")
     row = {"ts": time.time(), "task_id": task_id, "run": run, "agent": t["agent"],
            "model": usage.get("model") or t.get("model"), "kind": t.get("kind"), "input": usage.get("input"),
-           "output": usage.get("output"), "cached": usage.get("cached"), "cost_usd": usage.get("cost_usd"),
-           "cost_source": cost_source_of(t, usage),
+           "output": usage.get("output"), "cached": usage.get("cached"), "cost_usd": reported_cost if reported_cost is not None else estimate,
+           "cost_source": "estimate" if estimate is not None else cost_source_of(t, usage),
            "prompt_bytes": prompt_bytes, "effort": t.get("effort"), "outcome": outcome_name,
            "num_turns": t.get("num_turns"), "identity": t.get("budget_identity") or budget.identity(t["agent"], t.get("model")),
            "resets_at": t.get("resets_at") if outcome_name == "limit" else None,
@@ -745,9 +770,13 @@ async def _send_resume(task: dict, text: str, allowed_tools: list[str], *, reset
     if effort and task_nodes.budget_support(node):
         message_body["effort"] = effort
     await task_nodes.runner_call(node, "POST", f"/jobs/{task['id']}/message", message_body)
+    history = list(task.get("message_history") or [])
+    if reset_auto_approvals:
+        history.append(text)
     fields = {"runs": (task["runs"] or 0) + 1, "ended_at": None, "denials": "[]", "error": None,
               "failure_reason": None, "resets_at": None, "resolution": None,
-              "run_prompt_bytes": len(text.encode()), "usage": None, "num_turns": None}
+              "run_prompt_bytes": len(text.encode()), "usage": None, "num_turns": None,
+              "message_history": json.dumps(history)}
     if effort and task_nodes.budget_support(node):
         fields["effort"] = effort
     if reset_auto_approvals:

@@ -97,6 +97,26 @@ DEFAULT_RULES = {
 # Used for a paid agent whose model can't be resolved when the stored rules have no `agent:*` or bare-agent rule.
 FALLBACK_ENTRY = {"tier": "standard", "max_concurrent": 2, "kinds": ["*"]}
 
+# OpenAI API pricing, checked 2026-12-05: https://developers.openai.com/api/docs/pricing
+# UNVERIFIED in this repository: no checked-in source pins these externally changeable rates.
+CODEX_PRICES_PER_MILLION = {
+    "gpt-5.6-terra": {"input": 2.00, "cached": 0.20, "output": 12.00},
+    "gpt-5.6-sol": {"input": 5.00, "cached": 0.50, "output": 30.00},
+}
+
+
+def estimate_codex_cost(model: str | None, input_tokens, cached_tokens, output_tokens) -> float | None:
+    """Estimate a Codex run's USD cost from its reported token totals, or return None for an unknown model."""
+    price = CODEX_PRICES_PER_MILLION.get(model or "")
+    if not price:
+        return None
+    counts = (input_tokens, cached_tokens, output_tokens)
+    if not any(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in counts):
+        return None
+    if not all(value is None or (isinstance(value, int) and not isinstance(value, bool) and value >= 0) for value in counts):
+        return None
+    return sum((tokens or 0) * price[kind] / 1_000_000 for kind, tokens in zip(("input", "cached", "output"), counts))
+
 TOP_KEYS = set(DEFAULT_RULES)
 MODEL_FIELDS = {"tier", "max_concurrent", "kinds", "default_effort", "daily_tokens_soft", "daily_tokens_hard",
                 "max_cost_usd", "max_cost_usd_by_kind", "accounts"}

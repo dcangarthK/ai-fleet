@@ -4,7 +4,7 @@ import type { WorkItem } from "./lineage";
 
 const att = (o: Partial<DetailAttempt>): DetailAttempt => ({
   id: "t", parent_id: null, title: null, state: "done", kind: null, stage: null, agent: "claude", model: null, account: null, account_label: null,
-  node: null, branch: null, created_at: 1, ended_at: 2, gate: null, exit_code: 0, verdict: null, resolution: null, result_excerpt: "", tokens: null, ...o,
+  node: null, branch: null, created_at: 1, ended_at: 2, gate: null, exit_code: 0, verdict: null, resolution: null, superseded_by: null, result_excerpt: "", tokens: null, ...o,
 });
 
 const item = {

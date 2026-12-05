@@ -30,9 +30,21 @@ describe("E3: blocked work that is already merged", () => {
     expect(a.title).toContain("Close t-o");
     expect(a.action).toBeUndefined();
   });
+  it("only points at Accept as partial when the state has that control", () => {
+    const blocked = nextActions(inp({ tasks: [task({ id: "t-b2", state: "blocked", merge_hint: "merged" })] })).find((x) => x.id === "approve:t-b2")!;
+    const waiting = nextActions(inp({ tasks: [task({ id: "t-w2", state: "awaiting_approval", merge_hint: "merged" })] })).find((x) => x.id === "approve:t-w2")!;
+    expect(blocked.why).toContain("Accept as partial");
+    expect(waiting.why).not.toContain("Accept as partial");
+  });
   it("keeps Approve and says so when the branch is gone with no merge proof", () => {
     const a = nextActions(inp({ tasks: [task({ id: "t-n", state: "blocked", merge_hint: "no_branch" })] })).find((x) => x.id === "approve:t-n")!;
     expect(a.title).toContain("Blocked; branch gone, check before approving");
+    expect(a.action?.label).toBe("Approve");
+  });
+  it("keeps Approve and the task title for awaiting_approval with the branch gone", () => {
+    const a = nextActions(inp({ tasks: [task({ id: "t-w", title: "Add widget", state: "awaiting_approval", merge_hint: "no_branch" })] })).find((x) => x.id === "approve:t-w")!;
+    expect(a.title).toContain("Awaiting approval; branch gone, check before approving");
+    expect(a.title).toContain("Add widget");
     expect(a.action?.label).toBe("Approve");
   });
   it("does not treat merged_unproven as merged", () => {

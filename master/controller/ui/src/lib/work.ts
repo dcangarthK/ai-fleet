@@ -31,7 +31,7 @@ export interface DetailAttempt {
   verdict: string | null;
   resolution: { kind: string; [k: string]: unknown } | null;
   /** The task that replaced this one; absent on a controller that does not send it. */
-  superseded_by?: string | null;
+  superseded_by: string | null;
   result_excerpt: string;
   tokens: Tokens | null;
 }
@@ -78,13 +78,16 @@ const rankOf = (s: string): number => { const i = (STAGE_ORDER as readonly strin
 
 /**
  * The server's needs-you rule (master/controller/ui_api.py `_needs_you`): waiting on approval, blocked, or capped with
- * no resolution and not superseded. A work-list attempt carries no resolution field, so there a capped attempt counts
- * only while its display tone is still "attention" (the controller turns a resolved one into "resolved").
+ * no resolution and not superseded. Detail and work-list attempts both carry `resolution` and `superseded_by`.
  */
-export function attemptNeedsOwner(a: { state: string; resolution?: unknown; superseded_by?: string | null; display?: { tone: string } }): boolean {
+export function attemptNeedsOwner(a: { state: string; resolution?: unknown; superseded_by?: string | null }): boolean {
   if (a.state === "awaiting_approval" || a.state === "blocked") return true;
-  if (a.state !== "capped" || a.resolution || a.superseded_by) return false;
-  return a.display ? a.display.tone === "attention" : true;
+  return a.state === "capped" && !a.resolution && !a.superseded_by;
+}
+
+/** The number in a group heading: tasks that need the owner for "needs" (the same unit as the summary), work items otherwise. */
+export function groupCount(id: GroupId, items: WorkItem[]): number {
+  return id === "needs" ? needsOwnerCount(items) : items.length;
 }
 
 /**

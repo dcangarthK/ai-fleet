@@ -93,7 +93,7 @@ export function WorkDetailPage() {
   useEffect(() => { if (redirect) navigate(redirect, { replace: true }); }, [redirect, navigate]);
   const [sel, setSel] = useState<string | null>(null);
   const attempts = d?.attempts ?? [];
-  useEffect(() => { setSel(null); }, [root, hash]);
+  useEffect(() => { setSel(null); }, [root]);
   const chain = useMemo(() => (d ? deriveChain(d) : []), [d]);
   // Default: the attempt in the URL hash, else the newest that needs the owner, else the newest (spec E2).
   const pickedId = sel ?? defaultAttemptId(attempts, hash);

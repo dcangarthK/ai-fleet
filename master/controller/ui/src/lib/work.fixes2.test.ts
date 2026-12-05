@@ -1,12 +1,12 @@
 // Dashboard fixes round 2 (docs/SPEC-dashboard-fixes-2.md): E2 default attempt, E7 one meaning of "need you".
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { attemptNeedsOwner, defaultAttemptId, deriveChain, detailRedirect, groupOf, retryDetail, needsOwnerCount, VIEWS, workSummary, type DetailAttempt } from "./work";
+import { attemptNeedsOwner, defaultAttemptId, deriveChain, detailRedirect, groupCount, groupOf, retryDetail, needsOwnerCount, VIEWS, workSummary, type DetailAttempt } from "./work";
 import type { WorkItem } from "./lineage";
 
 const att = (o: Partial<DetailAttempt>): DetailAttempt => ({
   id: "t", parent_id: null, title: null, state: "done", kind: null, stage: null, agent: "claude", model: null, account: null, account_label: null,
-  node: null, branch: null, created_at: 1, ended_at: 2, gate: null, exit_code: 0, verdict: null, resolution: null, result_excerpt: "", tokens: null, ...o,
+  node: null, branch: null, created_at: 1, ended_at: 2, gate: null, exit_code: 0, verdict: null, resolution: null, superseded_by: null, result_excerpt: "", tokens: null, ...o,
 });
 
 describe("defaultAttemptId (E2)", () => {
@@ -73,10 +73,27 @@ describe("needs-you rule (E7)", () => {
     expect(attemptNeedsOwner({ state: "capped", superseded_by: "t-2" })).toBe(false);
     expect(attemptNeedsOwner({ state: "failed" })).toBe(false);
   });
-  const wi = (root: string, states: string[], tone = "attention"): WorkItem => ({
+  const wi = (root: string, states: string[], tone = "attention", extra: Record<string, unknown> = {}): WorkItem => ({
     root_id: root, title: root, outcome: null, display: { tone, label: "x" }, updated_at: 1,
-    attempts: states.map((s, i) => ({ id: `${root}-${i}`, title: "t", agent: "claude", model: null, link: null, state: s, display: { tone, label: "x" }, failure_reason: null, started_at: null, ended_at: null })),
+    attempts: states.map((s, i) => ({ id: `${root}-${i}`, title: "t", agent: "claude", model: null, link: null, state: s, display: { tone, label: "x" }, failure_reason: null, started_at: null, ended_at: null, resolution: null, superseded_by: null, ...extra })),
   }) as unknown as WorkItem;
+  it("a capped attempt with a resolution does not need the owner, whatever its tone", () => {
+    expect(groupOf(wi("r", ["capped"], "attention", { resolution: { kind: "accepted_partial" } }))).toBe("check");
+    expect(needsOwnerCount([wi("r", ["capped"], "attention", { resolution: { kind: "dismissed" } })])).toBe(0);
+  });
+  it("a superseded capped attempt does not need the owner", () => {
+    expect(needsOwnerCount([wi("s", ["capped"], "attention", { superseded_by: "t-2" })])).toBe(0);
+  });
+  it("a capped attempt with an attention tone and no decision needs the owner", () => {
+    expect(needsOwnerCount([wi("c", ["capped"])])).toBe(1);
+  });
+  it("a capped attempt with no decision needs the owner even when its tone is not attention", () => {
+    expect(groupOf(wi("c", ["capped"], "resolved"))).toBe("needs");
+  });
+  it("the Need you heading counts tasks (as the summary does); other groups count items", () => {
+    expect(groupCount("needs", [wi("b", ["capped", "blocked"])])).toBe(2);
+    expect(groupCount("check", [wi("c", ["failed"]), wi("e", ["failed"])])).toBe(2);
+  });
   const items = [wi("a", ["blocked"]), wi("b", ["capped", "blocked"]), wi("c", ["failed"]), wi("d", ["done"], "ok")];
   it("counts attempts that need the owner, like /api/counts", () => {
     expect(needsOwnerCount(items)).toBe(3);

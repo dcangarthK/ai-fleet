@@ -7,6 +7,7 @@ because its local state or the fleet controller is unavailable.
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,10 @@ from urllib.request import urlopen
 CLAIM_TTL_SECONDS = 30 * 60
 HOOK_DEADLINE_SECONDS = 1.8
 TASK_URL = "http://127.0.0.1:8700/api/tasks/"
-MERGE_RE = re.compile(r"(?:^|[;&|]\s*|\s)git\s+merge(?:\s+[-\w=]+)*\s+(fleet/(t-[A-Za-z0-9-]+))(?=\s|$)")
+BRANCH_RE = re.compile(r"^(?:refs/heads/)?(fleet/(t-[A-Za-z0-9-]+))$")
+FALLBACK_RE = re.compile(r"\bmerge\b.*?(fleet/(t-[A-Za-z0-9-]+))")
+CHAIN_RE = re.compile(r"&&|\|\||[;|\n]")
+GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 WAIVER_RE = re.compile(r"(?:^|\s)FLEET_GATE_WAIVER=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
 
 
@@ -93,7 +97,7 @@ def message(text: str, code: int = 0, *, context_event: str | None = None) -> in
     if context_event:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": context_event, "additionalContext": text}}))
     else:
-        print(text)
+        print(text, file=sys.stderr if code else sys.stdout)
     return code
 
 
@@ -150,9 +154,31 @@ def waiver(command: str) -> str | None:
     return next((part for part in found.groups() if part is not None), None) if found else None
 
 
+def _merge_in_tokens(tokens: list[str]) -> tuple[str, str] | None:
+    for start, token in enumerate(tokens):
+        if os.path.basename(token) != "git":
+            continue
+        index = start + 1
+        while index < len(tokens) and tokens[index].startswith("-"):
+            index += 2 if tokens[index] in GIT_OPTS_WITH_VALUE else 1
+        if index < len(tokens) and tokens[index] == "merge":
+            for argument in tokens[index + 1:]:
+                found = BRANCH_RE.match(argument)
+                if found:
+                    return found.group(1), found.group(2)
+    return None
+
+
 def merge_task(command: str) -> tuple[str, str] | None:
-    found = MERGE_RE.search(command)
-    return (found.group(1), found.group(2)) if found else None
+    try:
+        for segment in CHAIN_RE.split(command):
+            found = _merge_in_tokens(shlex.split(segment))
+            if found:
+                return found
+        return None
+    except ValueError:  # Unparseable: fail closed into the checks.
+        found = FALLBACK_RE.search(command)
+        return (found.group(1), found.group(2)) if found else None
 
 
 def read_task(task_id: str) -> dict:
@@ -172,7 +198,7 @@ def branch_behind(repo: str | None, branch: str) -> bool:
     if not repo:
         return False
     try:
-        result = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", "main", branch],
+        result = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", "HEAD", branch],
                                 capture_output=True, timeout=0.4)
         return result.returncode == 1
     except (OSError, subprocess.SubprocessError):
@@ -237,6 +263,7 @@ def handle_merge(payload: dict, state: dict, sid: str, now: float) -> int:
     if gate_state(task) != "passed":
         return message(f"gate did not pass for {task_id}", 2)
     task_branch = task.get("branch") if isinstance(task.get("branch"), str) else branch
+    # Inert until the runner records the gate commit in gate_result.
     ran_on, head = gate_commit(task), branch_head(repo, task_branch)
     if ran_on and head and ran_on != head:
         return message(f"gate ran on a commit other than {task_branch}'s head", 2)

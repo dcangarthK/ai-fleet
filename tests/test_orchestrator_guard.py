@@ -27,13 +27,14 @@ class OrchestratorGuardTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("orchestrator_guard", HOOK)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        stdout = io.StringIO()
+        stdout, stderr = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False), \
              mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), \
-             mock.patch("sys.stdout", stdout), \
+             mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr), \
              mock.patch.object(module, "read_task", side_effect=error or (lambda _task_id: task)):
             code = module.main([])
-        return code, stdout.getvalue()
+        self.stderr = stderr.getvalue()
+        return code, stdout.getvalue() + self.stderr
 
     def spawn(self, session, item, repo="/repo"):
         return self.hook({"session_id": session, "tool_name": "mcp__local-llm__spawn_task",
@@ -124,11 +125,33 @@ class OrchestratorGuardTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("gate ran on a commit other", output)
 
+    def test_refusals_go_to_stderr(self):
+        code, _ = self.spawn("s-1", "")
+        self.assertEqual(code, 2)
+        self.assertIn("name work_item", self.stderr)
+
+    def test_catches_merge_bypass_forms(self):
+        for command in ('git merge --no-ff -m "merge t-1" fleet/t-1', "git merge -m msg fleet/t-1",
+                        "git -C /repo merge fleet/t-1", "cd /x && git -c a=b merge --no-edit fleet/t-1",
+                        "git merge -m 'unterminated fleet/t-1"):
+            code, _ = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                 "tool_input": {"command": command}, "cwd": str(ROOT)},
+                                task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1"})
+            self.assertEqual(code, 2, command)
+            self.assertIn("gate did not pass for t-1", self.stderr)
+
+    def test_ignores_non_merge_mentions(self):
+        code, _ = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                             "tool_input": {"command": "git log fleet/t-1"}, "cwd": str(ROOT)},
+                            task={"gate_result": {"state": "failed"}})
+        self.assertEqual(code, 0)
+
     def test_project_settings_register_all_guard_hooks(self):
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
         self.assertEqual(set(settings), {"hooks"})
         self.assertEqual(len(settings["hooks"]["PreToolUse"]), 2)
         self.assertIn("SessionStart", settings["hooks"])
+        self.assertIn('"$CLAUDE_PROJECT_DIR/.claude/hooks/orchestrator_guard.py"', json.dumps(settings).replace('\\"', '"'))
 
     def test_allows_when_controller_is_down(self):
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",

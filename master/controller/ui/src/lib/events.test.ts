@@ -36,7 +36,8 @@ describe("collapseEvents", () => {
   });
   it("keeps different types and subjects apart", () => {
     const rows = collapseEvents([e(4, "a"), e(3, "a", "t-1"), e(2, "b"), e(1, "a")]);
-    expect(rows.map((r) => r.count)).toEqual([1, 1, 1, 1]);
+    // The first and last "a" (no task) now fold within the group; the task-bound "a" and "b" stay apart.
+    expect(rows.map((r) => r.count)).toEqual([2, 1, 1]);
   });
   it("folds interleaved repeats from three nodes within one group, keeping the newest", () => {
     const n = (id: number, node: string): FleetEvent => ({ id, ts: id, task_id: null, type: "service.alert", data: { node, service: "ollama" } });

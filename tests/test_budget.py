@@ -1017,6 +1017,16 @@ class BudgetApiTests(unittest.TestCase):
         self.assertFalse(task_nodes.audit_support({"runner": {"budget": True}}))
         self.assertFalse(task_nodes.audit_support({}))
 
+    def test_a_heartbeat_without_kinds_clears_a_stored_audit_report(self):
+        # Fix round 2: after a runner downgrade a stale kinds=["audit"] must not keep admitting audits.
+        stored = task_nodes.merge_health({}, {"ok": True, "kinds": ["audit"]})
+        self.assertTrue(task_nodes.audit_support({"runner": stored}))
+        after = task_nodes.merge_health(stored, {"ok": True, "budget": True})
+        self.assertNotIn("kinds", after)
+        self.assertFalse(task_nodes.audit_support({"runner": after}))
+        kept = task_nodes.merge_health(stored, {"ok": True, "kinds": ["audit"]})
+        self.assertTrue(task_nodes.audit_support({"runner": kept}))
+
     def test_audit_has_a_model_preference_like_final_review(self):
         import intel
         self.assertEqual(intel.KIND_PREFERENCE["audit"], intel.KIND_PREFERENCE["final_review"])

@@ -728,6 +728,12 @@ LEAN_PROFILE_KIND = {"build": "build", "fix": "fix", "review": "review", "re_rev
                      "final_review": "review", "security_review": "review", "audit": "review", "test": "test"}
 # Kinds that only read and report (budget.REVIEW_KINDS). An audit reads an area, not a diff.
 REVIEW_KINDS = frozenset({"review", "re_review", "final_review", "security_review", "audit"})
+# The only tools a review or audit may run with, whatever the stored rules or the job body say (the controller's
+# budget.REVIEW_READ_TOOLS is the same list). A name may carry an argument, e.g. Grep(src/**).
+REVIEW_READ_TOOLS = ("Read", "Grep", "Glob")
+# Kinds this runner knows beyond the build caps; reported in /health so the controller can refuse `audit` on a
+# runner that predates it (an old runner would run it with the build caps).
+SUPPORTED_KINDS = ("audit",)
 # Same shape and defaults as master/controller/tokens.py DEFAULT_CAPS; FLEET_TOKEN_CAPS overrides per kind.
 DEFAULT_TOKEN_CAPS = {
     "build": {"turns": 120, "context": 150_000},
@@ -2654,7 +2660,8 @@ class JobManager:
     @staticmethod
     def _review_tools(job):
         """The review tool list, narrowed by the policy's claude_allow when it has one."""
-        tools = [str(item) for item in (job.get("tools") or [])]
+        tools = [str(item) for item in (job.get("tools") or [])
+                 if str(item).split("(", 1)[0] in REVIEW_READ_TOOLS]
         permitted = ((job.get("policy") or {}).get("tools") or {}).get("claude_allow")
         return [item for item in tools if item in permitted] if permitted is not None else tools
 
@@ -2776,6 +2783,10 @@ class JobManager:
     @staticmethod
     def budget_support():
         return True
+
+    @staticmethod
+    def supported_kinds():
+        return list(SUPPORTED_KINDS)
 
     def codex_home(self):
         return Path(os.path.expanduser(str(self.codex_profile_dir()) if self.codex_profile_ready()
@@ -4702,7 +4713,7 @@ class JobManager:
                 raise HttpError(409, "job has no resumable session")
             cap = token_caps(job.get("kind")).get("context")
             last = job.get("last_context")
-            if (cap and isinstance(last, int) and not isinstance(last, bool)
+            if (job.get("kind") in REVIEW_KINDS and cap and isinstance(last, int) and not isinstance(last, bool)
                     and last >= CONTEXT_RESUME_SHARE * cap):
                 raise HttpError(409, CONTEXT_CAPPED_TEXT)  # resuming would pass the cap on its first turn
             if (job["agent"] == "opencode" and job.get("max_cost_usd")
@@ -5978,7 +5989,7 @@ def health_report(manager):
               "max_jobs": manager.max_jobs,
               "models": manager.models_config,
               "policy": True, "network": manager.network,
-              "budget": manager.budget_support(), **manager.profiles(),
+              "budget": manager.budget_support(), "kinds": manager.supported_kinds(), **manager.profiles(),
               "profiles": manager.profile_report(), "checkpoint": True,
               "default_models": manager.default_models(),
               "codex_rate_limits": (manager.codex_rate_limits_cached()

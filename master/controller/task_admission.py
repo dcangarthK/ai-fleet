@@ -279,6 +279,13 @@ Task:
 """
 
 
+def audit_submit_checks(t: "TaskIn") -> None:
+    """An audit only reads and reports, like a map: it refuses a writable mode and runs no gate."""
+    if t.mode != "read-only":
+        raise HTTPException(400, "audit is read-only: use mode=read-only")
+    t.gate = None
+
+
 def map_submit_checks(t: "TaskIn") -> None:
     """docs/SPEC-opencode-map.md M4, M5, M7: a map is read-only, scoped by `paths`, has no gate, and shows as stage map."""
     if t.mode != "read-only":
@@ -441,6 +448,8 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         raise HTTPException(400, f"mode must be one of {task_state.MODES}")
     if t.agent == "ollama" and not t.model:
         raise HTTPException(400, "ollama tasks need a model")
+    if requested_kind == "audit":
+        audit_submit_checks(t)
     if requested_kind == "map" and t.agent == "opencode":
         map_submit_checks(t)
     elif t.agent == "opencode":
@@ -660,6 +669,9 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     if size > RUNNER_INSTRUCTIONS_LIMIT:
         raise HTTPException(400, f"effective instructions (fleet layers + skills) are {size} bytes; "
                                  f"the runner limit is {RUNNER_INSTRUCTIONS_LIMIT} bytes. Select fewer or smaller skills")
+    if kind == "audit" and not task_nodes.audit_support(node):
+        raise HTTPException(400, f"node {node['id']}'s runner predates audit (it would apply the build caps); "
+                                 "update the runner")
     if kind == "lead" and not task_nodes.budget_support(node):
         # Part H 3.4: the 30-turn and 30-minute caps set below are passed only to a runner that enforces them.
         raise HTTPException(400, f"lead tasks need caps (30 turns, 30 minutes) and node {node['id']}'s runner can't "

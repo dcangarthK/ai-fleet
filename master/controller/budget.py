@@ -28,6 +28,7 @@ KEY_AGENTS = {"claude", "codex", "opencode", "ollama"}
 # Never a fallback source or target, and never a limit-handoff slot (docs/SPEC-opencode-builder.md A11).
 FALLBACK_AGENTS = {"claude", "codex"}
 STAGES = ("local", "paid")
+REVIEW_READ_TOOLS = ("Read", "Grep", "Glob")  # the only tools a review or audit may run with (runner enforces too)
 TOOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\(.{0,200}\))?$")
 CONCRETE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$")
 GLOB_BAD = set("[]{}\\\x00")
@@ -336,6 +337,8 @@ def validate_rules(body) -> dict:
     if not isinstance(review.get("tools"), list) or not all(isinstance(t, str) and TOOL_RE.fullmatch(t)
                                                             for t in review["tools"]):
         raise ValueError("review_exec.tools must be tool names")
+    if any(t.split("(", 1)[0] not in REVIEW_READ_TOOLS for t in review["tools"]):
+        raise ValueError(f"review_exec.tools may only list read-only tools: {', '.join(REVIEW_READ_TOOLS)}")
     if review.get("max_turns") is not None and not _int(review["max_turns"], 1):
         raise ValueError("review_exec.max_turns must be a positive integer")
     if review.get("task_minutes") is not None and not _number(review["task_minutes"], 0):

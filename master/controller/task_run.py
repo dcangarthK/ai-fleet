@@ -656,6 +656,8 @@ def context_capped(task: dict) -> str | None:
     records `last_context` on every run), else None. Resuming such a session passes the cap on its first turn
     (docs/SPEC-review-caps-2026-12-05.md R2). A task with no recorded context is never refused."""
     last, cap = task.get("last_context"), tokens.context_cap(task.get("kind"))
+    if task.get("kind") not in budget.REVIEW_KINDS:
+        return None  # builds and fixes resume as before (pipeline fix rounds)
     if isinstance(last, int) and not isinstance(last, bool) and cap and last >= CONTEXT_CAPPED_SHARE * cap:
         return CONTEXT_CAPPED
     return None

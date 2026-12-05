@@ -22,6 +22,7 @@ KIND_PREFERENCE = {
     "review": ["claude:claude-sonnet-5-5", "claude:claude-fable-5-2", "claude:claude-haiku-5-5"],
     "re_review": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
     "final_review": ["codex", "claude:claude-fable-5-2", "claude:claude-opus-5-5"],
+    "audit": ["codex", "claude:claude-fable-5-2", "claude:claude-opus-5-5"],
     "security_review": ["codex", "claude:claude-fable-5-2", "claude:claude-opus-5-5"],
     "merge": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],
     "benchmark": ["claude:claude-haiku-5-5", "claude:claude-sonnet-5-5"],

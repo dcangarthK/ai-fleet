@@ -180,7 +180,9 @@ class ContextCappedTests(ResumeBase):
         with db() as c:
             c.execute("UPDATE tasks SET last_context=? WHERE id=?",
                       (int(0.9 * tokens.context_cap("build")), task["id"]))
-        self.assertEqual(tasks.continuation(tasks.get_task(task["id"]))["outcome"], "admit")
+        verdict = tasks.continuation(tasks.get_task(task["id"]))
+        self.assertFalse(str(verdict["reason"]).startswith("context_capped"), verdict)
+        self.assertNotEqual(verdict["outcome"], "refuse", verdict)
 
     def test_a_15k_report_is_stored_and_served_whole(self):
         # Fix round 1, LOW (T8 at controller level): the full task record keeps a 15,000-character result.

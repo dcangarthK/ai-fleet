@@ -7,6 +7,8 @@
 - A move is one compare-and-set on the task row (state='queued' AND node/profile/account/key = old) under the task
   lock, so `recover()` and a second tick can never start or move it twice (Part G 3a). Moves stay on the task's own
   node (its policy, instructions and repo paths were resolved for it) and its own agent.
+- `slot_reroute_tick()` (docs/SPEC-slot-reroute-2026-12-06.md Q5) runs in both modes, switched by
+  `limits.on_slot_full`: a task queued for a busy slot moves to another model of its own agent with a free slot.
 - Pins: an explicit `profile` pins the account, an explicit `model` pins the model key, `pin: true` pins both. A pinned
   field is never changed.
 """
@@ -280,6 +282,87 @@ async def _apply_move(task_id: str, slot: dict, reason: str, ranked: dict) -> bo
         return True
 
 
+# ---------- slot-full reroute of queued tasks (docs/SPEC-slot-reroute-2026-12-06.md Q5) ----------
+
+def _slot_waiting() -> list[dict]:
+    with db() as c:
+        ids = [r[0] for r in c.execute(
+            "SELECT id FROM tasks WHERE state='queued' AND budget_wait='slot' AND COALESCE(runs,0)=0 "
+            "AND agent IN ('claude','codex') AND kind IS NOT NULL AND budget_key IS NOT NULL "
+            "ORDER BY created_at, rowid")]
+    return [tasks.get_task(i) for i in ids]
+
+
+def choose_slot_reroute(task: dict, now: float, claimed: dict, nodes: list[dict]) -> dict | None:
+    """The slot (rank_slots row) of another model of the task's own agent that is free right now and passes the
+    admission fallback loop (`budget.first_fallback`, need_free_slot) as for a new task, or None."""
+    rules = budget.current_rules()
+    mode, max_tier = budget.slot_policy(rules)
+    placed = task.get("placement") or {}
+    if mode != "fallback" or placed.get("pin") or placed.get("profile"):
+        return None  # a pin or a pinned profile never moves; a named model alone does (D1a)
+    kind = task.get("kind") or "draft"
+    frozen = budget.held_accounts()
+    if budget.task_account(task) in frozen:
+        return None
+    if choose_move(task, now, claimed, nodes) is not None:
+        return None  # a same-model or cheaper slot is free: migrate_tick owns this task (one actor per task)
+    slots = [s for s in handoff.rank_slots(kind, [], {"id": task["id"], "node_id": task["node_id"]}, now=now, nodes=nodes)
+             if s["agent"] == task["agent"] and s["node"] == task["node_id"] and s["state"] == "free"
+             and s["account"] not in frozen]
+    if not slots:
+        return None
+    source = task["budget_key"]
+    accounts = {}
+    for slot in slots:
+        accounts.setdefault(slot["agent"], []).append(slot["account"])
+    snapshots: dict = {}
+
+    def snapshot(account):
+        if account not in snapshots:
+            snapshots[account] = budget.limit_snapshot(rules, now, account)
+        return snapshots[account]
+
+    place = budget.make_placer(rules, now, snapshot, lambda agent: list(dict.fromkeys(accounts.get(agent) or [])) or [None])
+
+    def ahead(key, account):  # tasks queued before this one for the target, plus the slots this tick has handed out
+        return (budget.slot_queue_count(key, account, before=task, exclude=task["id"])
+                + claimed.get((account, key), 0))
+
+    forbidden = set(handoff.build_attempts(task["id"])) if kind in tasks.INDEPENDENT_KINDS else None
+    found = budget.first_fallback(rules, place, key=source, kind=kind, origin_kind=task.get("origin_kind"),
+                                  node_id=task["node_id"], forbidden=forbidden, need_free_slot=True,
+                                  max_tier=max_tier, queued_ahead=ahead, same_agent=task["agent"])
+    if not found:
+        return None
+    account = found["placed"][0]
+    options = [s for s in slots if s["key"] == found["key"] and s["account"] == account]
+    return next((s for s in options if s["model"] == found["model"]), options[0] if options else None)
+
+
+async def slot_reroute_tick(now: float | None = None) -> list[str]:
+    """Move tasks queued for a full slot to another model with a free slot. Returns the ids moved. Runs in both
+    capacity modes (`limits.on_slot_full` is the switch, not FLEET_CAPACITY_MODE): one narrow move, same node and
+    agent, a task that never started, with `_apply_move`'s compare-and-set. Oldest first; each free slot is
+    handed out once per tick (`claimed`)."""
+    now = usage.now() if now is None else now
+    if budget.slot_policy(budget.current_rules())[0] != "fallback":
+        return []
+    claimed: dict = {}
+    moved_ids = []
+    nodes = tasks.node_rows()
+    for task in _slot_waiting():
+        slot = choose_slot_reroute(task, now, claimed, nodes)
+        if slot is None:
+            continue
+        claimed[(slot["account"], slot["key"])] = claimed.get((slot["account"], slot["key"]), 0) + 1
+        if await _apply_move(task["id"], slot, "slot full", task):
+            moved_ids.append(task["id"])
+        else:
+            claimed[(slot["account"], slot["key"])] -= 1
+    return moved_ids
+
+
 # ---------- requirement 4: limit failures re-queue ----------
 
 async def requeue_on_limit(task_id: str, now: float | None = None) -> bool:
@@ -382,4 +465,11 @@ async def tick(now: float | None = None) -> None:
         shadow_limits(now)
     except Exception as exc:  # observation must never stop placement
         print(f"capacity shadow failed: {exc!r}")
+    # Order: migrate_tick first. It owns a task whose own model (or a cheaper one) has a free slot, in live mode it
+    # moves it and in shadow mode it records the move; slot_reroute_tick skips any task choose_move would move, and
+    # reads the queue after the moves, so one task never gets two decisions in a tick.
     await migrate_tick(now)
+    try:
+        await slot_reroute_tick(now)
+    except Exception as exc:  # a failed slot reroute must not stop the poll loop
+        print(f"slot reroute failed: {exc!r}")

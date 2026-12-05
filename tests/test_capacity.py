@@ -9,7 +9,7 @@ import unittest.mock
 
 from tests.test_budget import events_of, rules
 from tests.test_controller import wait_for
-from tests.test_limit_handoff import HandoffBase, OPUS, FABLE, FakeRunner
+from tests.test_limit_handoff import HandoffBase, OPUS, SONNET, FABLE, FakeRunner, rules as handoff_rules
 
 import budget
 import capacity
@@ -251,6 +251,130 @@ class RequeueTests(CapacityBase):
         self.assertIsNone(after["not_before"])
         self.assertTrue(self.posts(a["id"], "message"))
         self.assertTrue([e for e in events_of("task.resumed") if e["task_id"] == a["id"]])
+
+
+class SlotRerouteTickTests(CapacityBase):
+    """docs/SPEC-slot-reroute-2026-12-06.md Q5 (AC9-AC11): a task already queued for a Sonnet slot moves to another
+    model of the same agent when that model has a free slot. Sonnet allows one run per account here."""
+
+    def setUp(self):
+        super().setUp()
+        self.real_tick = capacity.tick
+        idle = unittest.mock.patch.object(capacity, "tick", unittest.mock.AsyncMock(return_value=None))
+        idle.start()  # the app's own poll must not act before the test calls the tick it is about
+        self.addCleanup(idle.stop)
+
+    def switch_on(self, targets=("claude:" + OPUS,), **limits):
+        self.put_rules(handoff_rules(limits__on_limit="fallback", limits__on_slot_full="fallback",
+                             limits__fallbacks={"claude:claude-sonnet-*": list(targets)}, **limits))
+
+    def queued_sonnet(self, **kw):
+        """Both accounts run Sonnet, so the next Sonnet build queues for a slot (rules still say wait)."""
+        a, b = self.build(), self.build()
+        c = self.build(**kw)
+        self.assertEqual((a["state"], b["state"], c["state"]), ("working", "working", "queued"))
+        self.assertEqual(tasks.get_task(c["id"])["budget_wait"], "slot")
+        return a, b, c
+
+    def reroute(self):
+        return self.c.portal.call(capacity.slot_reroute_tick, usage.now())
+
+    def moved_events(self, task):
+        return [e for e in events_of("placement.moved") if e["task_id"] == task["id"]]
+
+    def test_ac9_a_queued_task_moves_to_a_free_opus_slot_in_shadow_mode(self):
+        self.mode("shadow")
+        a, b, c = self.queued_sonnet()
+        self.switch_on()
+        self.assertEqual(self.reroute(), [c["id"]])
+        got = wait_for(lambda: (lambda t: t if t["state"] == "working" else None)(tasks.get_task(c["id"])))
+        self.assertEqual((got["budget_key"], got["model"]), ("claude:claude-opus-*", OPUS))
+        events = self.moved_events(c)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["data"]["reason"], "slot full")
+        self.assertEqual(events[0]["data"]["to"]["key"], "claude:claude-opus-*")
+        starts = [b for p, b in FakeRunner.calls if p == "/jobs" and b["id"] == c["id"]]
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(self.reroute(), [])  # nothing left to move
+
+    def test_the_switch_off_moves_nothing(self):
+        self.mode("shadow")
+        a, b, c = self.queued_sonnet()
+        self.put_rules(handoff_rules(limits__on_limit="fallback", limits__on_slot_full="wait",
+                             limits__fallbacks={"claude:claude-sonnet-*": [f"claude:{OPUS}"]}))
+        self.assertEqual(self.reroute(), [])
+        self.assertEqual(tasks.get_task(c["id"])["state"], "queued")
+
+    def test_ac9_live_mode_moves_it_too(self):
+        self.mode("live")
+        a, b, c = self.queued_sonnet()
+        self.switch_on()
+        self.assertEqual(self.reroute(), [c["id"]])
+        self.assertEqual(tasks.get_task(c["id"])["budget_key"], "claude:claude-opus-*")
+
+    def test_ac10_a_different_agent_is_not_a_move_for_a_queued_task(self):
+        self.mode("shadow")
+        o1, o2 = self.build(model=OPUS), self.build(model=OPUS)  # Opus full on both accounts
+        a, b, c = self.queued_sonnet()
+        self.switch_on(targets=("claude:" + OPUS, "codex:gpt-5.6-terra"))
+        self.assertEqual(self.reroute(), [])
+        got = tasks.get_task(c["id"])
+        self.assertEqual((got["state"], got["agent"], got["budget_key"]), ("queued", "claude", "claude:claude-sonnet-*"))
+        self.assertEqual(self.moved_events(c), [])
+
+    def test_ac11_one_free_slot_goes_to_the_oldest_only(self):
+        self.mode("shadow")
+        o1 = self.build(model=OPUS)  # one of the two Opus accounts is taken, one slot is free
+        a, b, c = self.queued_sonnet()
+        d = self.build()
+        self.assertEqual(d["state"], "queued")
+        self.switch_on()
+        self.assertEqual(self.reroute(), [c["id"]])
+        self.assertEqual(tasks.get_task(d["id"])["state"], "queued")
+        self.assertEqual(tasks.get_task(d["id"])["budget_key"], "claude:claude-sonnet-*")
+        self.assertEqual(self.moved_events(d), [])
+
+    def test_a_pin_or_a_profile_never_moves(self):
+        self.mode("shadow")
+        a, b, c = self.queued_sonnet(pin=True)
+        self.switch_on()
+        self.assertEqual(self.reroute(), [])
+        self.assertEqual(tasks.get_task(c["id"])["state"], "queued")
+
+    def test_a_named_model_without_pin_does_move(self):
+        self.mode("shadow")
+        a, b, c = self.queued_sonnet(model=SONNET)  # D1a: naming a model is not a pin
+        self.switch_on()
+        self.assertEqual(self.reroute(), [c["id"]])
+
+    def test_a_held_target_account_is_respected(self):
+        self.mode("shadow")
+        a, b, c = self.queued_sonnet()
+        self.switch_on()
+        for account in {t["account"] for t in (tasks.get_task(a["id"]), tasks.get_task(b["id"]))}:
+            budget.set_hold(account, True, "test")
+            self.addCleanup(budget.set_hold, account, False, "test")
+        self.assertEqual(self.reroute(), [])
+
+    def test_tier_cap_standard_keeps_it_off_opus(self):
+        self.mode("shadow")
+        a, b, c = self.queued_sonnet()
+        self.switch_on(limits__slot_max_tier="standard")
+        self.assertEqual(self.reroute(), [])
+
+    def test_a_free_same_model_slot_is_left_to_migrate_tick_and_never_both_act(self):
+        """Sonnet frees on the other account: migrate_tick owns that move (shadow: records it, live: does it).
+        slot_reroute_tick must not also send the task to Opus, so one task never gets two decisions in a tick."""
+        self.mode("shadow")
+        a, b, c = self.queued_sonnet()
+        self.switch_on()
+        self.free(b if c["account"] != "claude/spare" else a)
+        self.c.portal.call(self.real_tick, usage.now())  # the app's tick, patched idle in setUp, run for real
+        shadow = [e for e in events_of("placement.shadow_move") if e["task_id"] == c["id"]]
+        self.assertEqual(len(shadow), 1)
+        self.assertEqual(self.moved_events(c), [])
+        self.assertEqual(tasks.get_task(c["id"])["state"], "queued")
+        self.assertEqual(tasks.get_task(c["id"])["budget_key"], "claude:claude-sonnet-*")
 
 
 if __name__ == "__main__":

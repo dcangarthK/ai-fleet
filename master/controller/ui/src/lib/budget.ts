@@ -32,6 +32,10 @@ export interface BudgetRules {
     on_task_limit?: Record<string, "handoff" | "wait">;
     max_handoffs?: number;
     allow_cross_vendor?: boolean;
+    // A model whose slots are all taken: wait (the default when absent) or move to a fallback that is free now.
+    on_slot_full?: "wait" | "fallback";
+    // The scarcest tier a slot-full move may reach (default premium when absent).
+    slot_max_tier?: "cheap" | "standard" | "premium" | "scarce";
   };
   effort_ladder: Record<string, string[]>;
   limit_scope: "auto" | "model" | "account";
@@ -298,6 +302,8 @@ export interface RulesForm {
   max_line_chars: string;
   exclude_globs: string;
   on_limit: BudgetRules["limits"]["on_limit"];
+  on_slot_full: "wait" | "fallback";
+  slot_max_tier: NonNullable<BudgetRules["limits"]["slot_max_tier"]>;
   fallbacks: string;
   limit_scope: BudgetRules["limit_scope"];
   stages: string[];
@@ -328,6 +334,8 @@ export function rulesToForm(rules: BudgetRules): RulesForm {
     max_line_chars: s(rules.prompt.max_line_chars),
     exclude_globs: rules.prompt.exclude_globs.join("\n"),
     on_limit: rules.limits.on_limit,
+    on_slot_full: rules.limits.on_slot_full ?? "wait",
+    slot_max_tier: rules.limits.slot_max_tier ?? "premium",
     fallbacks: Object.entries(rules.limits.fallbacks ?? {}).map(([from, to]) => `${from}: ${to.join(", ")}`).join("\n"),
     limit_scope: rules.limit_scope,
     stages: [...rules.reviews.stages],
@@ -378,7 +386,13 @@ export function formToRules(f: RulesForm): BudgetRules {
     unlisted: f.unlisted,
     prompt: { ...f.base.prompt, max_kb: Number(f.max_kb), hard_max_kb: Number(f.hard_max_kb),
               max_line_chars: Number(f.max_line_chars), exclude_globs: lines(f.exclude_globs) },
-    limits: { ...f.base.limits, on_limit: f.on_limit, fallbacks },
+    // The two slot fields are written only when the stored rules had them or the form moved off the defaults, so
+    // rules saved before they existed round-trip unchanged.
+    limits: {
+      ...f.base.limits, on_limit: f.on_limit, fallbacks,
+      ...(f.base.limits.on_slot_full !== undefined || f.on_slot_full !== "wait" ? { on_slot_full: f.on_slot_full } : {}),
+      ...(f.base.limits.slot_max_tier !== undefined || f.slot_max_tier !== "premium" ? { slot_max_tier: f.slot_max_tier } : {}),
+    },
     limit_scope: f.limit_scope,
     reviews: {
       ...f.base.reviews,

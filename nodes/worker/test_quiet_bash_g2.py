@@ -186,7 +186,11 @@ class G2(unittest.TestCase):
                   "python3 -m unittest {a,b}", "python3 -m unittest x # c", "python3 -m unittest !x",
                   "(python3 -m unittest x)", "python3 -m unittest x &",
                   "python3 -m unittest a | tee out"):  # a pipe into a non-test command is never wrapped (round 3)
-            self.assertIsNone(self.run_hook(c), c)
+            h = self.run_hook(c)
+            if c == "python3 -m unittest x > out":  # T4 fix: a file redirect is asked, which is stricter
+                self.assertEqual(h and h.get("permissionDecision"), "ask", c)
+            else:
+                self.assertIsNone(h, c)
             self.assertFalse(quiet_bash.can_wrap(c), c)
 
     def test_allowlist_still_wrapped(self):
@@ -253,9 +257,10 @@ class G2(unittest.TestCase):
 
     def test_rules(self):
         rules = set(wprofile.BASH_RULES)
-        for r in ("cd:*", "npx tsc:*", "npm run typecheck", "npm run lint"):
+        # find:* is granted since T4 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); quiet_bash refuses its write flags.
+        for r in ("cd:*", "npx tsc:*", "npm run typecheck", "npm run lint", "find:*"):
             self.assertIn("Bash(%s)" % r, rules)
-        for r in ("npm run:*", "sed:*", "sed -i:*", "echo", "find:*"):
+        for r in ("npm run:*", "sed:*", "sed -i:*", "echo"):
             self.assertNotIn("Bash(%s)" % r, rules)
 
     def test_test_command_after_cd_still_wrapped(self):

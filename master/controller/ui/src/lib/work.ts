@@ -79,8 +79,11 @@ const rankOf = (s: string): number => { const i = (STAGE_ORDER as readonly strin
 /**
  * The server's needs-you rule (master/controller/ui_api.py `_needs_you`): waiting on approval, blocked, or capped with
  * no resolution and not superseded. Detail and work-list attempts both carry `resolution` and `superseded_by`.
+ * A work-list entry is one RUN of a task; an earlier run (`current === false`) was resumed and never needs the owner.
+ * No `current` field (detail attempts, old fixtures) counts as current.
  */
-export function attemptNeedsOwner(a: { state: string; resolution?: unknown; superseded_by?: string | null }): boolean {
+export function attemptNeedsOwner(a: { state: string; resolution?: unknown; superseded_by?: string | null; current?: boolean }): boolean {
+  if (a.current === false) return false;
   if (a.state === "awaiting_approval" || a.state === "blocked") return true;
   return a.state === "capped" && !a.resolution && !a.superseded_by;
 }

@@ -247,7 +247,10 @@ def _superseded_by(row: dict, ctx: "DisplayContext | None") -> str | None:
 
 
 def attempt_entries(row: dict, resumed: list[dict], ctx: "DisplayContext | None" = None) -> list[dict]:
-    """One entry per run of a task: earlier runs come from task.resumed events, the last from the row."""
+    """One entry per run of a task: earlier runs come from task.resumed events, the last from the row.
+
+    `current` is True only on the last entry (the row's own state). Only a current run can need the owner; the console
+    must not count resumed history (docs/SPEC-dashboard-fixes-2.md E7)."""
     try:
         extra = json.loads(row.get("launch_extra") or "{}") or {}
     except (TypeError, ValueError):
@@ -278,10 +281,10 @@ def attempt_entries(row: dict, resumed: list[dict], ctx: "DisplayContext | None"
             shown = {"tone": "muted", "label": "Resumed"}
         out.append(entry(state=data.get("from"), display=shown,
                          failure_reason=data.get("failure_reason"), started_at=started, ended_at=data.get("ended_at"),
-                         run=number, at=at))
+                         run=number, at=at, current=False))
         at = started = event["ts"]
     out.append(entry(state=row["state"], display=live_display(row, ctx=ctx), failure_reason=row["failure_reason"],
                      started_at=started if resumed else row["started_at"], ended_at=row["ended_at"],
-                     run=len(resumed) + 1, at=at,
+                     run=len(resumed) + 1, at=at, current=True,
                      resolution=row.get("resolution") or None, superseded_by=_superseded_by(row, ctx)))
     return out

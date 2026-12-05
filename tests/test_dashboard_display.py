@@ -370,6 +370,20 @@ class FixtureWorkItems(DisplayBase):
                            display={"tone": "attention", "label": "Blocked: needs approval"})
         self.assertEqual(self.first_run(t, t), {"tone": "muted", "label": "Approved and resumed"})
 
+    def test_only_the_last_run_of_a_task_is_current(self):
+        """A task resumed twice from blocked and now in review: three entries, only the last is the current run."""
+        t = self.put(state="review", failure_reason=None, exit_code=0, runs=3)
+        for number in (2, 3):
+            self.resumed_event(t, run=number, **{"from": "blocked"}, failure_reason="denied")
+        attempts = [a for a in self.work(t)[0]["attempts"] if a["id"] == t]
+        self.assertEqual([a["run"] for a in attempts], [1, 2, 3])
+        self.assertEqual([a["state"] for a in attempts], ["blocked", "blocked", "review"])
+        self.assertEqual([a["current"] for a in attempts], [False, False, True])
+
+    def test_a_task_with_one_run_is_current(self):
+        t = self.put(state="blocked", failure_reason="denied")
+        self.assertEqual([a["current"] for a in self.work(t)[0]["attempts"]], [True])
+
     def test_earlier_run_in_a_merged_item_reads_merged(self):
         root = self.put(outcome={"kind": "merged", "commit": "ec2ab20", "at": time.time()}, state="done",
                         failure_reason=None, exit_code=0)

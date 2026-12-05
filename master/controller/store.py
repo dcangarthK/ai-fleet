@@ -155,7 +155,10 @@ MIGRATIONS = {
     # contract: JSON object (docs/SPEC-controller-intelligence.md C4); null when none was stored
     "plan_items": {"revision": "INTEGER NOT NULL DEFAULT 1", "contract": "TEXT"},
     "eval_runs": {"engine": "TEXT DEFAULT 'ollama'"},
-    "leader": {"plan_revision": "INTEGER DEFAULT 0", "halted": "INTEGER NOT NULL DEFAULT 0"},
+    "leader": {"plan_revision": "INTEGER DEFAULT 0", "halted": "INTEGER NOT NULL DEFAULT 0",
+               # docs/SPEC-leader-item-choice.md M2, M3: the item the last lead was started for and its revision,
+               # a JSON log of recent leads ({id, item, at}), and the item an escalation was already sent for
+               "lead_item": "TEXT", "lead_item_revision": "INTEGER", "lead_log": "TEXT", "cap_item": "TEXT"},
 }
 
 

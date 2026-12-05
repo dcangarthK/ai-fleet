@@ -59,6 +59,8 @@ keeps them here.
   with work that needs no such account. `left`: re-send with `message_task` once the account is free.
 - After a reset, check every waiting task; "resume scheduled" is a plan, not a result.
 - Never end a turn with work owed and a known reset time: schedule the wake-up and say when you will be back.
+- An item whose next step is an owner decision is stored with status `blocked`, never `open`: the leader starts a paid
+  lead on any `open` item that nobody is working (docs/SPEC-leader-item-choice.md M4, 2026-12-05).
 - A task in `working` whose agent has exited and whose gate has shown no result for longer than the gate timeout is stuck:
   report it and verify the branch another way (one gate run on an integration branch).
 

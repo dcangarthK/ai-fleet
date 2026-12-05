@@ -15,7 +15,8 @@ def slot(agent, model, state="free", until=None):
             "concrete_model": model, "state": state, "until": until, "allowed_kinds": ["lead", "review"]}
 
 
-class LeaderTests(HandoffBase):
+class LeaderBase(HandoffBase):
+    """Shared setup and helpers; holds no tests, so each test runs once."""
     def setUp(self):
         super().setUp()
         with db() as c:
@@ -39,6 +40,12 @@ class LeaderTests(HandoffBase):
     def tick(self):
         return self.c.portal.call(leader.tick)
 
+    def lead_count(self):
+        with db() as c:
+            return c.execute("SELECT COUNT(*) FROM tasks WHERE kind='lead'").fetchone()[0]
+
+
+class LeaderTests(LeaderBase):
     def test_handover_on_limit_to_codex(self):
         self.plan()
         leader.handoff.resources = lambda **_: [slot("claude", OPUS)]
@@ -184,10 +191,6 @@ class LeaderTests(HandoffBase):
         task = self.ok(agent="claude", model=OPUS, kind="lead", mode="supervised", worktree=False)
         self.assertEqual(self.c.post(f"/api/tasks/{task['id']}/approve", headers=operate).status_code, 403)
     # docs/SPEC-lead-loop-limit.md L2: no respawn onto an account that just refused the lead on a limit.
-    def lead_count(self):
-        with db() as c:
-            return c.execute("SELECT COUNT(*) FROM tasks WHERE kind='lead'").fetchone()[0]
-
     def fail_first(self, resets_at, ended_at):
         self.base = self.lead_count()  # other tests leave lead rows behind: count the ones made here
         self.plan()
@@ -226,6 +229,213 @@ class LeaderTests(HandoffBase):
         current = self.c.portal.call(leader.tick, ended + 5)
         self.assertEqual(current["account"], "codex/owner-plus")
         self.assertEqual(events_of("leader.assigned")[-1]["data"]["reason"], "account_limited")
+
+
+class LeaderItemChoiceTests(LeaderBase):
+    """docs/SPEC-leader-item-choice.md M1 to M5. Time is passed through tick(now=...)."""
+    H = {"X-Fleet": "1", "X-Fleet-Scope": "operate"}
+
+    def setUp(self):
+        super().setUp()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        self.base = self.lead_count()
+
+    def tearDown(self):
+        with db() as c:  # tasks on these items would keep the leader off them in the next test
+            c.execute("DELETE FROM tasks WHERE work_item IN ('w-1','w-2','w-a','w-b')")
+        super().tearDown()
+
+    def put_items(self, items):
+        current = {i["work_item"]: i["revision"] for i in self.c.get("/api/plan", headers=self.H).json()["items"]}
+        body = {"items": [{"work_item": n, "next_steps": steps, "status": status, "revision": current.get(n)}
+                          for n, steps, status in items]}
+        response = self.c.put("/api/plan", json=body, headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def work(self, item, state="working", created=None, ended=None, kind="build"):
+        task = self.build(work_item=item)
+        with db() as c:
+            c.execute("UPDATE tasks SET state=?,created_at=?,ended_at=?,kind=? WHERE id=?",
+                      (state, created if created is not None else time.time(), ended, kind, task["id"]))
+        return task["id"]
+
+    def at(self, now):
+        return self.c.portal.call(leader.tick, now)
+
+    def settle_lead(self, task_id, reason="error"):
+        with db() as c:
+            c.execute("UPDATE tasks SET state='failed',failure_reason=?,ended_at=? WHERE id=?",
+                      (reason, time.time(), task_id))
+
+    def test_m1_item_with_an_active_task_gets_no_lead(self):
+        self.plan()
+        self.work("w-1")
+        now = time.time()
+        for n in range(20):
+            self.assertIsNone(self.at(now + n * 3))
+        self.assertEqual(self.lead_count(), self.base)
+
+    def test_m1_recently_ended_task_blocks_and_old_one_does_not(self):
+        self.plan()
+        now = time.time()
+        self.work("w-1", state="done", created=now - 3600, ended=now - 600)
+        self.assertIsNone(self.at(now))
+        self.assertEqual(self.lead_count(), self.base)
+        self.assertIsNotNone(self.at(now + 31 * 60 - 600))  # 31 minutes after the end
+        self.assertEqual(self.lead_count(), self.base + 1)
+
+    def test_m1_second_item_is_led_when_the_first_is_busy(self):
+        self.put_items([("w-1", ["a"], "open"), ("w-2", ["b"], "open")])
+        self.work("w-1")
+        current = self.at(time.time())
+        self.assertEqual(leader.record()["lead_item"], "w-2")
+        self.assertIsNotNone(current)
+
+    def test_m1_lead_tasks_do_not_count_as_someone_working(self):
+        self.plan()
+        self.work("w-1", kind="lead")
+        self.assertIsNotNone(self.at(time.time()))
+
+    def halt_on_b(self):
+        self.put_items([("w-a", ["x"], "blocked"), ("w-b", ["y"], "open")])
+        now = time.time()
+        first = self.at(now)
+        self.settle_lead(first["session_task_id"])
+        self.assertEqual(self.at(now + 10), {"halted": True})
+        return now
+
+    def test_m2_halt_ignores_writes_and_decisions_on_other_items(self):
+        now = self.halt_on_b()
+        self.put_items([("w-a", ["changed"], "blocked")])
+        self.c.post("/api/plan/w-a/decisions", json={"text": "d"}, headers=self.H)
+        for n in range(5):
+            self.assertEqual(self.at(now + 20 + n), {"halted": True})
+        self.assertEqual(self.lead_count(), self.base + 1)
+
+    def test_m2_change_to_the_halted_item_starts_a_lead(self):
+        now = self.halt_on_b()
+        self.put_items([("w-b", ["new step"], "open")])
+        self.assertIsNotNone(self.at(now + 20))
+        self.assertEqual(self.lead_count(), self.base + 2)
+
+    def test_m2_halt_holds_with_fresh_module_state(self):
+        now = self.halt_on_b()
+        self.put_items([("w-a", ["changed"], "blocked")])
+        self.assertEqual(self.at(now + 30), {"halted": True})  # nothing but the stored record is read
+        self.assertEqual(leader.record()["lead_item"], "w-b")
+
+    def test_m3_three_leads_per_item_per_hour_then_escalates(self):
+        self.plan()
+        now = time.time()
+        for n in range(3):
+            current = self.at(now + n * 100)
+            self.assertIsNotNone(current)
+            self.settle_lead(current["session_task_id"])
+            self.put_items([("w-1", [f"step {n}"], "open")])  # progress, so the settle check does not halt
+        before = len(events_of("leader.escalated"))
+        self.assertEqual(self.at(now + 400), {"halted": True})
+        self.assertEqual(self.at(now + 410), {"halted": True})
+        escalated = events_of("leader.escalated")
+        self.assertEqual(len(escalated), before + 1)
+        self.assertEqual(escalated[-1]["data"]["reason"], "3 leads in an hour on w-1")
+        self.assertEqual(self.lead_count(), self.base + 3)
+        self.assertIsNotNone(self.at(now + 3601))
+        self.assertEqual(self.lead_count(), self.base + 4)
+
+    def test_m3_a_lead_that_failed_on_a_limit_is_not_counted(self):
+        self.plan()
+        now = time.time()
+        for n in range(3):
+            current = self.at(now + n * 100)
+            self.settle_lead(current["session_task_id"], "limit" if n == 0 else "error")
+            with db() as c:
+                c.execute("UPDATE tasks SET resets_at=? WHERE id=?", (now + n * 100 + 1, current["session_task_id"]))
+            self.put_items([("w-1", [f"step {n}"], "open")])
+        self.assertIsNotNone(self.at(now + 400))
+        self.assertEqual(self.lead_count(), self.base + 4)
+
+    def test_m3_count_survives_a_restart(self):
+        self.plan()
+        now = time.time()
+        for n in range(3):
+            current = self.at(now + n * 100)
+            self.settle_lead(current["session_task_id"])
+            self.put_items([("w-1", [f"step {n}"], "open")])
+        self.assertEqual(json_len(leader.record()["lead_log"]), 3)
+        self.assertEqual(self.at(now + 500), {"halted": True})
+
+    def test_blocked_item_is_never_led(self):
+        self.put_items([("w-1", ["owner input"], "blocked")])
+        self.assertIsNone(self.at(time.time()))
+        self.assertEqual(self.lead_count(), self.base)
+
+    def test_m5_halted_flag_is_cleared_when_the_session_task_is_active_again(self):
+        self.plan()
+        now = time.time()
+        first = self.at(now)
+        self.settle_lead(first["session_task_id"])
+        self.assertEqual(self.at(now + 5), {"halted": True})
+        with db() as c:  # a continuation of the same lead task puts it back to work
+            c.execute("UPDATE tasks SET state='working',failure_reason=NULL WHERE id=?", (first["session_task_id"],))
+        self.assertIsNone(self.at(now + 10))
+        self.assertEqual(leader.record()["halted"], 0)
+
+    def test_m5_a_successor_made_by_handoff_is_adopted_not_duplicated(self):
+        self.plan()
+        now = time.time()
+        first = self.at(now)
+        self.settle_lead(first["session_task_id"], "limit")
+        with db() as c:
+            c.execute("UPDATE tasks SET resets_at=? WHERE id=?", (now + 3600, first["session_task_id"]))
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra"), slot("claude", SONNET)]
+        successor = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None,
+                            parent_id=first["session_task_id"], replaces=first["session_task_id"])
+        self.at(now + 2)
+        self.assertEqual(self.lead_count(), self.base + 2)
+        self.assertEqual(leader.record()["session_task_id"], successor["id"])
+
+    def adopt_round(self, now, n, reason):
+        """One lead limits, a handoff child exists for it; the tick adopts the child. Returns the child id."""
+        self.assertIsNotNone(self.at(now))  # makes (or keeps) the root lead of this round
+        root = leader.record()["session_task_id"]
+        self.settle_lead(root, "limit")
+        with db() as c:
+            c.execute("UPDATE tasks SET resets_at=? WHERE id=?", (now + 3600, root))
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra"), slot("claude", SONNET)]
+        child = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None, parent_id=root, replaces=root)
+        self.at(now + 1)
+        self.assertEqual(leader.record()["session_task_id"], child["id"])
+        self.at(now + 2)  # adopting again on a later tick must not count it twice
+        self.settle_lead(child["id"], reason)
+        if reason == "limit":
+            with db() as c:
+                c.execute("UPDATE tasks SET resets_at=? WHERE id=?", (now + 3600, child["id"]))
+        self.put_items([("w-1", [f"step {n}"], "open")])
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        return child["id"]
+
+    def test_m3_adopted_successors_count_toward_the_cap(self):
+        self.plan()
+        now = time.time()
+        for n in range(3):
+            self.adopt_round(now + n * 100, n, "error")
+        log = leader.record()["lead_log"]
+        self.assertEqual(json_len(log), 6)  # three roots (limited, uncounted) and three adopted children
+        before = len(events_of("leader.escalated"))
+        self.assertEqual(self.at(now + 500), {"halted": True})
+        self.assertEqual(len(events_of("leader.escalated")), before + 1)
+
+    def test_m3_adopted_successor_that_ended_on_a_limit_is_not_counted(self):
+        self.plan()
+        now = time.time()
+        for n in range(3):
+            self.adopt_round(now + n * 100, n, "limit" if n == 0 else "error")
+        self.assertIsNotNone(self.at(now + 500))
+
+
+def json_len(raw):
+    import json
+    return len(json.loads(raw or "[]"))
 
 
 if __name__ == "__main__":

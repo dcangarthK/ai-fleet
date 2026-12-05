@@ -188,7 +188,8 @@ def contract_view(work_item: str) -> dict | None:
 
 def record() -> dict | None:
     with db() as c:
-        row = c.execute("SELECT account,model,since,session_task_id,not_before,plan_revision,halted FROM leader WHERE id=1").fetchone()
+        row = c.execute("SELECT account,model,since,session_task_id,not_before,plan_revision,halted,"
+                        "lead_item,lead_item_revision,lead_log,cap_item FROM leader WHERE id=1").fetchone()
     return dict(row) if row else None
 
 
@@ -287,8 +288,83 @@ def get_leader() -> dict:
                         "not_before": None, "plan_revision": 0, "halted": False}
 
 
-def _next_item(items: list[dict]) -> dict | None:
-    return next((item for item in items if item["status"] in ACTIVE_STATUSES and item["next_steps"]), None)
+LEAD_QUIET_SECONDS = 30 * 60  # an item another session touched this recently stays with that session (M1)
+LEAD_CAP = 3  # leads per item inside LEAD_CAP_WINDOW that did not end on a limit (M3)
+LEAD_CAP_WINDOW = 3600
+LEAD_LOG_MAX = 50
+
+
+def _items_worked_by_others(names: list[str], now: float) -> set[str]:
+    """M1, one query for every candidate: items with a non-lead task that is active, or was created or ended
+    inside the quiet window."""
+    if not names:
+        return set()
+    active = ",".join("?" * len(tasks.ACTIVE))
+    named = ",".join("?" * len(names))
+    with db() as c:
+        rows = c.execute(f"SELECT DISTINCT work_item FROM tasks WHERE work_item IN ({named}) AND COALESCE(kind,'')<>'lead' "
+                         f"AND (state IN ({active}) OR MAX(COALESCE(created_at,0),COALESCE(ended_at,0))>?)",
+                         (*names, *tasks.ACTIVE, now - LEAD_QUIET_SECONDS)).fetchall()
+    return {row["work_item"] for row in rows}
+
+
+def _next_item(items: list[dict], now: float | None = None) -> dict | None:
+    now = time.time() if now is None else now
+    candidates = [i for i in items if i["status"] in ACTIVE_STATUSES and i["next_steps"]]
+    busy = _items_worked_by_others([i["work_item"] for i in candidates], now)
+    return next((i for i in candidates if i["work_item"] not in busy), None)
+
+
+def _load_log(raw: str | None) -> list[dict]:
+    try:
+        value = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    if not isinstance(value, list):
+        return []
+    return [e for e in value if isinstance(e, dict) and "id" in e and "item" in e and "at" in e]
+
+
+def _prune_log(old: dict | None, items: list[dict]) -> None:
+    """Forget leads of an item that is no longer open: a status change resets its count (M3)."""
+    if not old or not old.get("lead_log"):
+        return
+    log = _load_log(old["lead_log"])
+    open_items = {i["work_item"] for i in items if i["status"] in ACTIVE_STATUSES}
+    kept = [e for e in log if e["item"] in open_items]
+    if len(kept) != len(log):
+        with db() as c:
+            c.execute("UPDATE leader SET lead_log=? WHERE id=1", (json.dumps(kept),))
+        old["lead_log"] = json.dumps(kept)
+
+
+def _counted_leads(old: dict | None, work_item: str, now: float, replaced: str | None) -> list[dict]:
+    """Leads for the item inside the window that did not end on a limit (a limit replacement is not a new try)."""
+    log = [e for e in _load_log((old or {}).get("lead_log")) if e["item"] == work_item and e["at"] > now - LEAD_CAP_WINDOW
+           and e["id"] != replaced]
+    if not log:
+        return []
+    marks = ",".join("?" * len(log))
+    with db() as c:
+        limited = {r["id"] for r in c.execute(f"SELECT id FROM tasks WHERE failure_reason='limit' AND id IN ({marks})",
+                                               [e["id"] for e in log])}
+    return [e for e in log if e["id"] not in limited]
+
+
+def _adopt_successor(old: dict | None, old_task: dict, work_item: str, now: float) -> dict | None:
+    """M5: a lead that a handoff already made for the limited one is the leader; a second would double the spend.
+    It is logged once against the item, so its own outcome counts toward the cap like a lead the tick made."""
+    marks = ",".join("?" * len(tasks.ACTIVE))
+    with db() as c:
+        row = c.execute(f"SELECT id,account,model FROM tasks WHERE kind='lead' AND parent_id=? AND state IN ({marks}) "
+                        "ORDER BY created_at LIMIT 1", (old_task["id"], *tasks.ACTIVE)).fetchone()
+        if row:
+            log = [e for e in _load_log((old or {}).get("lead_log")) if e["at"] > now - LEAD_CAP_WINDOW]
+            if all(e["id"] != row["id"] for e in log):
+                log = (log + [{"id": row["id"], "item": (old or {}).get("lead_item") or work_item, "at": now}])[-LEAD_LOG_MAX:]
+            c.execute("UPDATE leader SET session_task_id=?,account=?,model=?,not_before=NULL,halted=0,lead_log=? WHERE id=1",
+                      (row["id"], row["account"], row["model"], json.dumps(log)))
+    return dict(row) if row else None
 
 
 def _waits(row: dict, now: float, kind: str = "lead") -> bool:
@@ -429,10 +505,11 @@ async def tick(now: float | None = None) -> dict | None:
     async with _lock:
         await _queue_pending_reviews(now)
         plan = plan_view()
-        item = _next_item(plan["items"])
-        if not item:  # blocked and pending-review items must not keep paid leaders alive
-            return None
         old = record()
+        _prune_log(old, plan["items"])
+        item = _next_item(plan["items"], now)
+        if not item:  # blocked, pending-review and other sessions' items must not keep paid leaders alive
+            return None
         old_task = None
         if old and old.get("session_task_id"):
             try:
@@ -449,18 +526,36 @@ async def tick(now: float | None = None) -> dict | None:
             if not moved:
                 return {"waiting": old_task.get("budget_wait") or old_task.get("error") or "lead task queued"}
             old_task = tasks.get_task(old_task["id"])
-        if old and old.get("halted") and old.get("plan_revision") == plan["revision"]:
+        scoped = bool(old and old.get("lead_item"))  # rows from before M2 have no item and compare the whole plan
+        same_item = bool(scoped and old["lead_item"] == item["work_item"] and old.get("lead_item_revision") == item["revision"])
+        unchanged = same_item if scoped else bool(old and old.get("plan_revision") == plan["revision"])
+        if old and old.get("halted") and old_task and old_task["state"] in tasks.ACTIVE:
+            with db() as c:  # a continuation put the halted lead back to work: the flag is stale (M5)
+                c.execute("UPDATE leader SET halted=0 WHERE id=1")
+            old["halted"] = 0
+        if old and old.get("halted") and unchanged:
             return {"halted": True}
         if old_task and old_task["state"] in tasks.ACTIVE and not old_limited:
             return None
         is_limit = bool(old_limited or moved or (old_task and old_task.get("failure_reason") == "limit"))
-        if old_task and not is_limit and old_task["state"] not in tasks.ACTIVE and old.get("plan_revision") == plan["revision"]:
+        if old_task and not is_limit and old_task["state"] not in tasks.ACTIVE and unchanged:
             with db() as c:
                 c.execute("UPDATE leader SET halted=1 WHERE id=1")
             emit(old_task["id"], "leader.escalated", {"reason": "lead settled without plan progress"})
             return {"halted": True}
         if old_task and old_task["state"] in tasks.ACTIVE and old_limited and not await _cancel_old(old_task):
             return {"waiting": "old leader could not be cancelled"}
+        adopted = _adopt_successor(old, old_task, item["work_item"], now) if old_task and is_limit else None
+        if adopted:
+            return None
+        replace = old_task["id"] if old_task and is_limit else None
+        counted = _counted_leads(old, item["work_item"], now, replace)
+        if len(counted) >= LEAD_CAP:
+            if (old or {}).get("cap_item") != item["work_item"]:
+                with db() as c:
+                    c.execute("UPDATE leader SET cap_item=? WHERE id=1", (item["work_item"],))
+                emit(counted[-1]["id"], "leader.escalated", {"reason": f"{LEAD_CAP} leads in an hour on {item['work_item']}"})
+            return {"halted": True}
         slots = _lead_slots(now)
         refused_until = _refused_until(old, old_task, now)
         if refused_until:
@@ -475,20 +570,24 @@ async def tick(now: float | None = None) -> dict | None:
                           "ON CONFLICT(id) DO UPDATE SET not_before=excluded.not_before", (reset, plan["revision"]))
             return {"waiting_until": reset}
         slot = slots[0]
-        replace = old_task["id"] if old_task and is_limit else None
         repo, worktree = _lead_location(item["work_item"])
         task = await tasks.create_task(tasks.TaskIn(agent=slot["agent"], model=slot["concrete_model"], profile=slot["profile"],
                                                      node=slot["node"], kind="lead", effort="medium", mode="auto-edit",
                                                      repo=repo, worktree=worktree, title="Controller lead", prompt=prompt(item, plan["revision"]),
                                                      replaces=replace), scope="operate")
+        log = [e for e in _load_log((old or {}).get("lead_log")) if e["at"] > now - LEAD_CAP_WINDOW]
+        log = (log + [{"id": task["id"], "item": item["work_item"], "at": now}])[-LEAD_LOG_MAX:]
         current = {"account": task.get("account"), "model": task.get("model"), "since": now,
                    "session_task_id": task["id"], "not_before": None, "plan_revision": plan["revision"], "halted": False}
         with db() as c:
-            c.execute("INSERT INTO leader (id,account,model,since,session_task_id,not_before,plan_revision,halted) "
-                      "VALUES (1,?,?,?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET account=excluded.account,model=excluded.model,"
+            c.execute("INSERT INTO leader (id,account,model,since,session_task_id,not_before,plan_revision,halted,"
+                      "lead_item,lead_item_revision,lead_log,cap_item) VALUES (1,?,?,?,?,?,?,0,?,?,?,NULL) "
+                      "ON CONFLICT(id) DO UPDATE SET account=excluded.account,model=excluded.model,"
                       "since=excluded.since,session_task_id=excluded.session_task_id,not_before=NULL,"
-                      "plan_revision=excluded.plan_revision,halted=0",
-                      (current["account"], current["model"], now, current["session_task_id"], None, plan["revision"]))
+                      "plan_revision=excluded.plan_revision,halted=0,lead_item=excluded.lead_item,"
+                      "lead_item_revision=excluded.lead_item_revision,lead_log=excluded.lead_log,cap_item=NULL",
+                      (current["account"], current["model"], now, current["session_task_id"], None, plan["revision"],
+                       item["work_item"], item["revision"], json.dumps(log)))
         reason = "plan_started" if not old else "account_limited" if is_limit else ("capacity_available"
                  if not old.get("session_task_id") else "plan_progressed")
         emit(task["id"], "leader.assigned", {"from": old if old and old.get("session_task_id") else None,

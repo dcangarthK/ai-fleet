@@ -27,6 +27,7 @@ RULES = {
     "c10e_planned_on_limit": ["read `planned`", "`wait`: set your own wake-up for `planned.at`", "`left`: re-send with `message_task`"],
     "c10e_check_after_reset": "\"resume scheduled\" is a plan, not a result",
     "c10e_never_end_turn_owed": "never end a turn with work owed",
+    "m4_owner_wait_is_blocked": ["next step is an owner decision", "status `blocked`, never `open`"],
     "c10e_stuck_gate": "gate has shown no result for longer than the gate timeout",
 }
 

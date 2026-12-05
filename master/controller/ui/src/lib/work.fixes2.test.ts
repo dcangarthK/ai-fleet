@@ -1,7 +1,7 @@
 // Dashboard fixes round 2 (docs/SPEC-dashboard-fixes-2.md): E2 default attempt, E7 one meaning of "need you".
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { attemptNeedsOwner, defaultAttemptId, deriveChain, detailPollMs, detailRedirect, groupCount, groupHeading, groupOf, needsGroups, retryDetail, needsOwnerCount, VIEWS, workSummary, type DetailAttempt } from "./work";
+import { attemptNeedsOwner, defaultAttemptId, deriveChain, detailPollMs, detailRedirect, groupCount, groupHeading, groupOf, hashSelection, needsGroups, refreshNotice, retryDetail, needsOwnerCount, VIEWS, workSummary, type DetailAttempt } from "./work";
 import type { WorkItem } from "./lineage";
 
 const att = (o: Partial<DetailAttempt>): DetailAttempt => ({
@@ -42,6 +42,49 @@ describe("defaultAttemptId (E2)", () => {
     const chain = deriveChain({ attempts: [att({ id: "t-capped", state: "capped", stage: "build" }), att({ id: "t-cancelled", state: "cancelled", stage: "build" })], chain: null });
     expect(chain[0].taskId).toBe("t-capped");
     expect(chain[0].detail).toContain("capped");
+  });
+});
+
+describe("hashSelection (a link to another attempt on the same page)", () => {
+  const list = [att({ id: "t-a" }), att({ id: "t-b" })];
+  it("selects the attempt a new hash names", () => {
+    expect(hashSelection(list, "#t-b", null)).toBe("t-b");
+  });
+  it("does nothing for a hash already applied, so a hand pick stays", () => {
+    expect(hashSelection(list, "#t-b", "#t-b")).toBeNull();
+  });
+  it("selects again when the hash changes to another attempt after a hand pick", () => {
+    expect(hashSelection(list, "#t-a", "#t-b")).toBe("t-a");
+  });
+  it("leaves the selection alone for a hash that names no attempt (log lines)", () => {
+    expect(hashSelection(list, "#L12", "#t-b")).toBeNull();
+    expect(hashSelection(list, "", null)).toBeNull();
+  });
+  it("waits while the attempts have not loaded", () => {
+    expect(hashSelection([], "#t-b", null)).toBeNull();
+  });
+});
+
+describe("refresh failure notice", () => {
+  it("a 4xx will not retry and offers a reload", () => {
+    const n = refreshNotice(new ApiError(404, "gone"));
+    expect(n.retries).toBe(false);
+    expect(n.text).toContain("will not retry");
+    expect(n.text).toContain("Reload");
+    expect(n.text).not.toContain("try again");
+  });
+  it("other errors say it will try again", () => {
+    for (const e of [new ApiError(500, "x"), new TypeError("Failed to fetch")]) {
+      const n = refreshNotice(e);
+      expect(n.retries).toBe(true);
+      expect(n.text).toContain("try again");
+      expect(n.text).not.toContain("will not retry");
+    }
+  });
+  it("agrees with the polling rule", () => {
+    for (const e of [new ApiError(403, "x"), new ApiError(500, "x"), new Error("n")]) {
+      expect(refreshNotice(e).retries).toBe(detailPollMs(e, []) !== false);
+    }
   });
 });
 

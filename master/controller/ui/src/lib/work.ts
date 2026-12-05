@@ -114,6 +114,24 @@ export function detailPollMs(err: unknown, attempts: { state: string }[]): numbe
   return attempts.some((a) => ACTIVE.has(a.state)) ? 5000 : 30_000;
 }
 
+/** The notice under a failed refetch that kept the old data. The wording follows the polling rule: only a 4xx stops retrying. */
+export function refreshNotice(err: unknown): { retries: boolean; text: string } {
+  const retries = detailPollMs(err, []) !== false;
+  return retries
+    ? { retries, text: "The last refresh failed. Showing the data from before; it will try again." }
+    : { retries, text: "This item could not be refreshed and will not retry. Showing the data from before. Reload the page to fetch it again." };
+}
+
+/**
+ * The attempt to select because the URL hash changed to name one, or null. `applied` is the hash already acted on, so a
+ * later hand pick stays until the hash changes again. A hash naming no attempt (a log line like #L12) selects nothing.
+ */
+export function hashSelection(attempts: { id: string }[], hash: string, applied: string | null): string | null {
+  const named = hash.replace(/^#/, "");
+  if (!named || hash === applied) return null;
+  return attempts.some((a) => a.id === named) ? named : null;
+}
+
 /** The attempt the detail page opens on: the one named in the URL hash, else the newest that needs the owner, else the newest. */
 export function defaultAttemptId(attempts: DetailAttempt[], hash: string): string | undefined {
   const named = hash.replace(/^#/, "");

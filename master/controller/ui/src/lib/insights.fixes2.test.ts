@@ -27,14 +27,24 @@ describe("E3: blocked work that is already merged", () => {
   it("offers Close when the work item has a merged outcome", () => {
     const t = task({ id: "t-o", root_id: "t-root", state: "awaiting_approval", outcome: { kind: "merged", at: 1 } });
     const a = nextActions(inp({ tasks: [t] })).find((x) => x.id === "approve:t-o")!;
-    expect(a.title).toContain("Close t-o");
+    expect(a.title).toContain("Reject or resolve t-o");
     expect(a.action).toBeUndefined();
   });
-  it("only points at Accept as partial when the state has that control", () => {
+  it("blocked and merged keeps the Close wording and names Accept as partial", () => {
     const blocked = nextActions(inp({ tasks: [task({ id: "t-b2", state: "blocked", merge_hint: "merged" })] })).find((x) => x.id === "approve:t-b2")!;
-    const waiting = nextActions(inp({ tasks: [task({ id: "t-w2", state: "awaiting_approval", merge_hint: "merged" })] })).find((x) => x.id === "approve:t-w2")!;
+    expect(blocked.title).toBe("Close t-b2: its work is merged");
     expect(blocked.why).toContain("Accept as partial");
+    expect(blocked.action).toBeUndefined();
+  });
+  it("awaiting_approval and merged names Reject or Resolve, which that state has, and no Approve", () => {
+    const waiting = nextActions(inp({ tasks: [task({ id: "t-w2", state: "awaiting_approval", merge_hint: "merged" })] })).find((x) => x.id === "approve:t-w2")!;
+    expect(waiting.title).toBe("Reject or resolve t-w2: its work is merged");
+    expect(waiting.title).not.toContain("Close");
+    expect(waiting.why).toContain("Reject");
+    expect(waiting.why).toContain("Resolve");
     expect(waiting.why).not.toContain("Accept as partial");
+    expect(waiting.action).toBeUndefined();
+    expect(waiting.evidence[0].to).toBe("/work/t-w2#t-w2");
   });
   it("keeps Approve and says so when the branch is gone with no merge proof", () => {
     const a = nextActions(inp({ tasks: [task({ id: "t-n", state: "blocked", merge_hint: "no_branch" })] })).find((x) => x.id === "approve:t-n")!;

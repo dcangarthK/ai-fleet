@@ -101,11 +101,12 @@ export function nextActions(inp: Inputs): Proposal[] {
       if (t.merge_hint === "merged" || t.outcome?.kind === "merged") {
         out.push({
           id: `approve:${t.id}`, kind: "Already merged", rank: 90, confidence: 0.95, tone: "warn",
-          title: `Close ${t.id}: its work is merged`,
-          // Accept as partial exists only for the PARTIAL states (lib/complete.ts); an awaiting-approval task has no such control.
+          // Accept as partial exists only for the PARTIAL states (lib/states.ts, lib/complete.ts); awaiting_approval is not one,
+          // but the work page offers Reject and Resolve for every waiting attempt (components/work/Actions.tsx).
+          title: PARTIAL.has(t.state) ? `Close ${t.id}: its work is merged` : `Reject or resolve ${t.id}: its work is merged`,
           why: PARTIAL.has(t.state)
             ? "Its work is on main, so approving would resume a finished task. Close it with Accept as partial on its work page."
-            : "Its work is on main, so approving would start a finished task. Check it on its work page before doing anything.",
+            : "Its work is on main, so approving would start a finished task. On its work page, use Reject, or Resolve if it was finished elsewhere.",
           cost: "No cost; no task is resumed.",
           evidence: [{ label: t.id, to: `/work/${t.root_id ?? t.id}#${t.id}` }],
         });

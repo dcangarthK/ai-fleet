@@ -18,7 +18,7 @@ import { useArrivals } from "../components/motion/Arrive";
 import { Sparkline } from "../components/motion/Sparkline";
 import { parseGateResults, pushSample, settleOrder, severityOrder, staggerDelay, tokenRateSeries, type TokenSample } from "../lib/workMotion";
 import "../components/motion/work-motion.css";
-import { chainSummary, defaultAttemptId, deriveChain, detailPollMs, detailRedirect, gateRounds, retryDetail, parseFindings, sameModelWarning, tokenTotal, VERDICT_LABEL, parseVerdict, type DetailAttempt, type Finding, type WorkDetail } from "../lib/work";
+import { chainSummary, defaultAttemptId, deriveChain, detailPollMs, detailRedirect, gateRounds, hashSelection, refreshNotice, retryDetail, parseFindings, sameModelWarning, tokenTotal, VERDICT_LABEL, parseVerdict, type DetailAttempt, type Finding, type WorkDetail } from "../lib/work";
 
 const n = (x: number) => x.toLocaleString();
 
@@ -93,7 +93,13 @@ export function WorkDetailPage() {
   useEffect(() => { if (redirect) navigate(redirect, { replace: true }); }, [redirect, navigate]);
   const [sel, setSel] = useState<string | null>(null);
   const attempts = d?.attempts ?? [];
-  useEffect(() => { setSel(null); }, [root]);
+  const appliedHash = useRef<string | null>(null);
+  useEffect(() => { setSel(null); appliedHash.current = null; }, [root]);
+  // A link to another attempt on this page (e.g. from Now) selects it, even after a hand pick; #L<n> log lines select nothing.
+  useEffect(() => {
+    const id = hashSelection(attempts, hash, appliedHash.current);
+    if (id) { appliedHash.current = hash; setSel(id); }
+  }, [attempts, hash]);
   const chain = useMemo(() => (d ? deriveChain(d) : []), [d]);
   // Default: the attempt in the URL hash, else the newest that needs the owner, else the newest (spec E2).
   const pickedId = sel ?? defaultAttemptId(attempts, hash);
@@ -110,7 +116,7 @@ export function WorkDetailPage() {
   if (q.isLoading || redirect) return <Loading />;
   // A failed refetch after a good load keeps the data on screen; the error state is for a load that never worked.
   if (!d) return <ErrorState error={q.error} title="Couldn't load this work item" />;
-  const refreshFailed = !!q.error;
+  const refreshFailed = q.error ? refreshNotice(q.error) : null;
 
   const findings = parseFindings(current?.result_excerpt);
   const verdict = parseVerdict(current?.result_excerpt);
@@ -134,7 +140,7 @@ export function WorkDetailPage() {
         actions={<Link className="button-link" to={`/lineage/${d.root_id}`}>Open trace</Link>}
       />
       <div className="stack stack-lg">
-        {refreshFailed && <div role="status"><Badge tone="warn">Not refreshed</Badge> The last refresh failed. Showing the data from before; it will try again.</div>}
+        {refreshFailed && <div role="status"><Badge tone="warn">Not refreshed</Badge> {refreshFailed.text}</div>}
         {warn && <div role="alert"><Badge tone="warn">Same model</Badge> {warn}</div>}
         <Card><ChainStrip chain={chain} selected={current?.id ?? null} onSelect={setSel} /></Card>
         <Card>

@@ -34,7 +34,8 @@ def task_view(row, ctx: "DisplayContext | None" = None) -> dict:
         t[field] = value if value is not None or not t.get(field) else {"kind": "unknown", "raw": t[field]}
     t["hidden"] = bool(t.get("hidden"))
     for field, fallback in (("usage", None), ("prompt_omitted", []), ("launch_extra", {}), ("limits_applied", None),
-                            ("independence", None), ("placement", None), ("chain", None), ("stall", None)):
+                            ("independence", None), ("placement", None), ("chain", None), ("stall", None),
+                            ("cap", None), ("message_history", [])):
         try:
             t[field] = json.loads(t[field]) if t.get(field) else fallback
         except (TypeError, ValueError):
@@ -141,6 +142,10 @@ def live_display(t: dict, now: float | None = None, ctx: DisplayContext | None =
     now = time.time() if now is None else now
     shown = display_status(t, now=now, merge_hint=lineage.MERGE_HINTS.get(t.get("id")))
     state = t.get("state")
+    if state == "capped" and not t.get("resolution") and isinstance(t.get("cap"), dict):
+        label = cap_label(t["cap"])
+        if label:
+            shown = {"tone": "attention", "label": label}
     ctx = ctx or DisplayContext(now)
     # Row 1 wins for every state: a finished attempt of a merged work item reads Merged too. A running attempt
     # is still running.
@@ -165,6 +170,26 @@ def live_display(t: dict, now: float | None = None, ctx: DisplayContext | None =
     if until:
         return {"tone": "paused", "label": f"Paused: limit, resets {clock(until)}"}
     return {"tone": "attention", "label": "Limit cleared: resume or hand off"}
+
+
+def cap_label(cap: dict) -> str | None:
+    """A compact runner-cap explanation for the task row."""
+    reason = cap.get("reason")
+    if not isinstance(reason, str) or not reason:
+        return None
+    used = cap.get(reason)
+    if used is None and reason == "max_turns":
+        used = cap.get("turns")
+    limit = cap.get(f"{reason}_limit", cap.get("limit"))
+    if isinstance(used, (int, float)) and not isinstance(used, bool) and isinstance(limit, (int, float)) and not isinstance(limit, bool):
+        return f"Capped: {reason} {_cap_number(used)} / {_cap_number(limit)}"
+    return f"Capped: {reason}"
+
+
+def _cap_number(value: int | float) -> str:
+    if abs(value) >= 1000:
+        return f"{value / 1000:g}k"
+    return f"{value:g}"
 
 
 def map_reason(task: dict, reason: str | None) -> str | None:

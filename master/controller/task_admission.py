@@ -41,6 +41,8 @@ class TaskIn(BaseModel):
     repo: str | None = None
     worktree: bool = True
     gate: str | None = None
+    # docs/SPEC-tandem-audit-fixes-2026-12-05.md T5.2: why a build/fix has no gate (stored in the placement JSON)
+    no_gate_reason: str | None = Field(default=None, max_length=200)
     node: str | None = None
     parent_id: str | None = None
     link: str | None = None  # why this task exists relative to parent_id: retry, resume, review, fix, merge, check
@@ -431,7 +433,15 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             t.gate = t.brief["gate"]
     elif not t.prompt.strip():
         raise HTTPException(400, "prompt is empty")
+    # docs/SPEC-tandem-audit-fixes-2026-12-05.md T5.2: a build/fix names its gate or says why it has none.
+    # Continuations (replaces/continue_job) and the pipeline engine inherit their source's gate setting.
+    if (requested_kind in ("build", "fix") and not t.gate and not (t.no_gate_reason or "").strip()
+            and not (t.replaces or t.continue_job or pipeline)):
+        raise HTTPException(400, "a build needs a gate profile, or no_gate_reason")
     checks = preflight(t)  # C6: before auto_pick and admission, so a refusal writes and logs nothing
+    if not t.dry_run:
+        import disk_guard
+        disk_guard.admission_check(requested_kind)  # T3: a nearly full disk refuses new build/fix/test/benchmark; running ones continue
     if t.dry_run:
         return {"dry_run": True, "ok": True, "checked": list(PREFLIGHT_CHECKED),
                 "not_checked": list(PREFLIGHT_NOT_CHECKED), "contract_block": bool(checks["block"]),
@@ -623,7 +633,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         decision = budget.admit(agent=t.agent, model=t.model or kind_default, kind=kind, effort=t.effort, override=bool(override),
                                 failures=failures, node_id=t.node, origin_kind=t.origin_kind, repo=t.repo,
                                 accounts_for=lambda of_agent: task_nodes.accounts_of(slots_for(of_agent), of_agent),
-                                forbidden=forbidden, reroute=not t.profile)  # a pinned profile never moves
+                                forbidden=forbidden, reroute=not (t.profile or t.pin))  # a pinned profile or pin: never moves
     except budget.Refusal as refusal:
         budget.log_decision("refused", refusal.detail, agent=t.agent, model=t.model, kind=kind,
                             title=(t.title or title_source.strip().splitlines()[0])[:80])
@@ -656,13 +666,12 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                                                        allowed={s["node"] for s in on_account} if on_account else None,
                                                        engine=engine or "ollama", task_id=first_id)
         except HTTPException as exc:
-            # docs/SPEC-opencode-builder.md A10: no node has opencode yet -> queue on an approved node, don't fail.
-            held = [n for n in task_nodes.node_rows() if n["status"] == "approved"] if agent == "opencode" and not t.node else []
-            if exc.status_code != 409 or not held:
-                raise
-            node = min(held, key=lambda n: n["running_tasks"])
-            effective = task_nodes.effective_policy(node["id"], t.role, agent, task_policy, t.skills)
-            queued_reason = "no node has opencode"
+            # docs/SPEC-tandem-audit-fixes-2026-12-05.md T5.1 (replaces SPEC-opencode-builder.md A10, which queued):
+            # no node has opencode -> refuse 409 and list the nodes; a queued task would wait for ever.
+            if agent == "opencode" and not t.node and exc.status_code == 409:
+                names = ", ".join(n["id"] for n in task_nodes.node_rows()) or "none"
+                raise HTTPException(409, f"no node has opencode (nodes: {names})")
+            raise
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     size = len(effective.get("instructions", "").encode("utf-8"))
@@ -691,7 +700,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
               "accounts": [s["node"] for s in on_account] if on_account else None, "allocated": allocated,
               "pin": bool(t.pin), "model_pinned": bool(t.model),
               "default_model": kind_default if kind_default and agent == t.agent and model == kind_default else None,
-              "brief": t.brief}
+              "brief": t.brief, "no_gate_reason": (t.no_gate_reason or "").strip() or None}
     now = time.time()
     title = (t.title or title_source.strip().splitlines()[0])[:80]
     auto = (effective["policy"].get("auto_approve") or {})
@@ -803,10 +812,11 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                 budget.log_decision("override", decision["routed_why"], task_id=task_id, title=part_title,
                                     kind=kind, routed_why=decision["routed_why"], identity=decision["identity"])
             if decision["routed_from"]:
-                budget.log_decision("rerouted", decision.get("routed_why")
-                                    or f"{decision['routed_from']} is limited; sent to {decision['identity']}",
+                why = decision.get("routed_why") or ""
+                cause = "slot_full" if why.startswith("slot full: ") else ("draft" if why.startswith("draft kind") else "limit")
+                budget.log_decision("rerouted", why or f"{decision['routed_from']} is limited; sent to {decision['identity']}",
                                     task_id=task_id, title=part_title, routed_from=decision["routed_from"],
-                                    to=decision["identity"], kind=kind)
+                                    to=decision["identity"], kind=kind, cause=cause)
             if decision["wait"]:
                 budget.log_decision("queued", decision["reason"], task_id=task_id, title=part_title,
                                     wait=decision["wait"], kind=kind, key=decision["key"])

@@ -250,8 +250,34 @@ def _controller(method: str, path: str, body: dict | None = None, scope: str | N
     except httpx.HTTPError as e:
         return f"controller unreachable ({e.__class__.__name__}); is it running on the master?"
     if r.is_error:
-        return f"error {r.status_code}: {r.json().get('detail', r.text) if r.content else ''}"
+        detail = r.json().get("detail", r.text) if r.content else ""
+        out = f"error {r.status_code}: {detail}"
+        if r.status_code in (400, 422) and path.split("?")[0] in ("/api/tasks", "/api/plan"):
+            hint = _schema_hint(str(detail))
+            if hint:
+                out += f"\nhint: {hint}"
+        return out
     return json.dumps(r.json(), indent=2)
+
+
+# docs/SPEC-tandem-audit-fixes-2026-12-05.md T5.4: a one-line expected shape per field a 400/422 can name.
+SCHEMA_HINTS = (
+    ("contract.repos", 'contract.repos: [{"repo": "<abs path>"}]'),
+    ("context_refs", "context_refs: list of strings, each 'path:line' (e.g. 'master/mcp/server.py:625')"),
+    ("gate", "gate: a gate profile name from fleet_status (e.g. 'pytest'), or empty with no_gate_reason (<=200 chars)"),
+    ("link", "link: one of retry, resume, review, fix, merge, check"),
+    ("kind", "kind: one of build, fix, review, re_review, final_review, security_review, audit, merge, "
+             "benchmark, check, draft, test, lead, map"),
+)
+
+
+def _schema_hint(detail: str) -> str:
+    """The hint for the first schema field the error text names, or ''."""
+    low = detail.lower()
+    for field, hint in SCHEMA_HINTS:
+        if re.search(r"(?<![a-z_])" + re.escape(field) + r"(?![a-z_])", low):
+            return hint
+    return ""
 
 
 _FINDING_RE = re.compile(
@@ -334,7 +360,7 @@ def trim_task(t: dict) -> dict:
     else:
         gate = None
     keep = ("id", "title", "state", "agent", "node_id", "exit_code", "error", "kind", "branch", "planned",
-            "budget_wait")
+            "budget_wait", "cap")  # cap: T2's field, e.g. "context 155k/150k"; absent means nothing is shown
     out = {k: t[k] for k in keep if k in t}
     if isinstance(out.get("planned"), dict):
         out["planned"] = _planned_view(out["planned"])
@@ -508,7 +534,7 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
                profile: str = "", stage: str = "", independence: str = "", independence_reason: str = "",
                brief: dict | None = None, paths: list[str] | None = None, work_item: str = "",
                allow_duplicate: bool = False, duplicate_reason: str = "", dry_run: bool = False,
-               supersedes: str = "", skills: list[str] | None = None) -> str:
+               supersedes: str = "", skills: list[str] | None = None, no_gate_reason: str = "") -> str:
     """Start a task for an agent on the fleet; returns at once; wait_tasks blocks until it settles.
     agent: 'codex' or 'claude' (coding agents), 'opencode' (DeepSeek via OpenCode Zen: kind build/fix only,
     auto-edit/full; kind map: read-only survey, needs paths, docs/OPENCODE.md), or 'ollama' (one-shot answer; needs model).
@@ -527,7 +553,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
     second spawn with the same work_item, repo, kind and role while the first is active is refused (409) unless
     allow_duplicate=True with duplicate_reason. dry_run=True runs only those checks and creates nothing.
     supersedes: a failed/interrupted/blocked/capped task this one replaces (e.g. resubmitted against the right repo).
-    skills: ids of fleet skills to attach to this task."""
+    skills: ids of fleet skills to attach to this task.
+    A build or fix needs a gate, or no_gate_reason (at most 200 characters) saying why it has none."""
     body = {"agent": agent, "prompt": prompt, "mode": mode, "worktree": worktree}
     for k, v in {"allow_duplicate": allow_duplicate, "dry_run": dry_run}.items():
         if v:
@@ -542,7 +569,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
                  "parent_id": parent_id, "role": role, "kind": kind, "effort": effort,
                  "budget_override": budget_override, "link": link, "profile": profile, "stage": stage,
                  "independence": independence, "independence_reason": independence_reason,
-                 "work_item": work_item, "duplicate_reason": duplicate_reason, "supersedes": supersedes}.items():
+                 "work_item": work_item, "duplicate_reason": duplicate_reason, "supersedes": supersedes,
+                 "no_gate_reason": no_gate_reason}.items():
         if v:
             body[k] = v
     # A model-less ordinary review delegates reviewer selection to the controller.  A parent is the builder task
@@ -628,28 +656,109 @@ def wait_tasks(ids: list[str], timeout_seconds: int = 600, any_of: bool = False,
     wait. Returns each task's state, verdict line, findings and gate summary; full=True returns the result text
     (first 2000 chars) instead. Max timeout 1800s.
     A failed task with a resume scheduled (planned.action "wait") is not settled yet: the wait goes on until the
-    resume runs or is left (planned.action "left", with its reason), waking on the task's events."""
+    resume runs or is left (planned.action "left", with its reason), waking on the task's events.
+    A task queued for over 5 minutes with a queued reason (or on a node that is offline or not approved) is
+    returned as settled with "stuck": "<reason>". A task replaced by another (replaced_by, or a handoff) is
+    followed to the newest id; the result carries "replaces": "<old id>"."""
     deadline = time.monotonic() + timeout_seconds
+    watch = list(ids)
     while True:
         cursor = _event_cursor()  # before reading state, so an event in between still wakes the wait below
         remaining = max(1, int(deadline - time.monotonic()))
-        params = f"ids={','.join(_q(i) for i in ids)}&timeout={remaining}&mode={'any' if any_of else 'all'}"
+        poll = min(remaining, STUCK_POLL_SECONDS)  # short polls, so a stuck queue is noticed
+        params = f"ids={','.join(_q(i) for i in watch)}&timeout={poll}&mode={'any' if any_of else 'all'}"
         try:
-            r = httpx.get(f"{CONTROLLER}/api/tasks/wait?{params}", headers=_headers(), timeout=remaining + 30)
+            r = httpx.get(f"{CONTROLLER}/api/tasks/wait?{params}", headers=_headers(), timeout=poll + 30)
         except httpx.HTTPError as e:
             return f"controller unreachable ({e.__class__.__name__})"
         data = r.json()
         listed = data.get("tasks") if isinstance(data.get("tasks"), list) else None
         records = [_full_record(t) for t in listed] if listed is not None else None
+        if records is not None:
+            records = [_follow_replaced(t) for t in records]
+            watch = [t["id"] for t in records if t.get("id")] + [i for i in watch if i not in {t.get("id") for t in records}]
+            records = [_mark_stuck(_queued_row(t)) for t in records]
+            if data.get("timed_out"):  # the short poll ended: settled by stuck/follow, or look again
+                data["timed_out"] = not _wait_done(records, any_of) and time.monotonic() >= deadline
         pending = records is not None and not data.get("timed_out") and not _wait_done(records, any_of)
         if pending and cursor is not None and time.monotonic() < deadline \
-                and _await_task_event(ids, cursor, deadline - time.monotonic()):
+                and _await_task_event(watch, cursor, min(deadline - time.monotonic(), STUCK_POLL_SECONDS)):
+            continue
+        if pending and time.monotonic() < deadline:
             continue
         if pending:
             data["timed_out"] = True  # only scheduled resumes were left when the time ran out
         if _trim_on(full) and records is not None:
             data["tasks"] = [trim_task(t) for t in records]
         return json.dumps(data, indent=2)
+
+
+STUCK_SECONDS = 300  # a queued task with a reason for this long is stuck (T5.5)
+STUCK_POLL_SECONDS = 60
+
+
+def _successor_id(t: dict) -> str | None:
+    """The task that replaced this one: replaced_by, or the task a handoff resolution names."""
+    if t.get("replaced_by"):
+        return str(t["replaced_by"])
+    done = t.get("resolution")
+    if isinstance(done, str):
+        try:
+            done = json.loads(done)
+        except ValueError:
+            done = None
+    if isinstance(done, dict) and done.get("kind") == "handed_off" and done.get("task_id"):
+        return str(done["task_id"])
+    return None
+
+
+def _follow_replaced(t: dict) -> dict:
+    """Follow replaced_by / handoff links to the newest task (at most 5 hops); the result shows both ids."""
+    current, origin = t, t.get("id")
+    for _ in range(5):
+        nxt = _successor_id(current)
+        if not nxt or nxt == current.get("id"):
+            break
+        try:
+            newer = json.loads(_controller("GET", f"/api/tasks/{_q(nxt)}"))
+        except ValueError:
+            break
+        if not isinstance(newer, dict) or not newer.get("id"):
+            break
+        current = newer
+    if current is t:
+        return t
+    return {**current, "replaces": origin}
+
+
+def _queued_row(t: dict) -> dict:
+    """The wait endpoint's row has no timestamps; a queued task is read in full so its age is known."""
+    if t.get("state") != "queued" or "created_at" in t or not t.get("id"):
+        return t
+    try:
+        row = json.loads(_controller("GET", f"/api/tasks/{_q(t['id'])}"))
+    except ValueError:
+        return t
+    return row if isinstance(row, dict) else t
+
+
+def _mark_stuck(t: dict, now: float | None = None) -> dict:
+    """A task queued over STUCK_SECONDS with a queued reason (the row's error) or on a node that is not
+    approved or offline is settled with stuck=<reason>. The controller row is the source (T5.5)."""
+    if t.get("state") != "queued":
+        return t
+    now = time.time() if now is None else now
+    since = t.get("updated_at") or t.get("created_at")
+    if not isinstance(since, (int, float)) or now - since <= STUCK_SECONDS:
+        return t
+    reason = t.get("queued_reason") or t.get("error")
+    if not reason and t.get("node_status") not in (None, "approved"):
+        reason = f"node {t.get('node_id')} is {t['node_status']}"
+    if not reason and t.get("node_online") is False:
+        reason = f"node {t.get('node_id')} is offline"
+    if not reason:
+        return t
+    return {**t, "state": "stuck", "stuck": str(reason)}
 
 
 EVENT_READ_SECONDS = 25  # the controller's SSE stream sends a keepalive every 15 s

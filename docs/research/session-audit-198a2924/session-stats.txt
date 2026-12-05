@@ -1,0 +1,40 @@
+first 2026-12-05T05:31:32 last 2026-12-05T21:13:01 (UTC)
+user_msgs 23
+asst_turns 782
+tool_result_chars 1128014
+compactions 13
+cache_read_tokens 99776935
+output_tokens 710321
+
+Tool calls:
+  160 Bash
+   70 mcp__ccd_turn__update_plan
+   52 mcp__local-llm__wait_tasks
+   29 mcp__local-llm__spawn_task
+   29 mcp__local-llm__complete_task
+   24 ToolSearch
+   22 mcp__local-llm__cleanup_task
+   21 mcp__local-llm__message_task
+   15 mcp__ccd_turn__wrap_up
+   12 mcp__local-llm__task_status
+    8 mcp__local-llm__fleet_status
+    6 mcp__local-llm__put_plan
+    6 mcp__local-llm__update_plan_item
+    5 mcp__local-llm__get_plan
+    5 mcp__local-llm__record_decision
+    4 WebSearch
+    2 Skill
+    2 Read
+    1 Write
+    1 mcp__local-llm__cancel_task
+    1 mcp__Claude_Browser__browser_batch
+    1 SendUserFile
+    1 mcp__computer-use__request_access
+
+Tool errors (first 60 chars):
+    2 Error executing tool wait_tasks: Expecting value: line 1 col …[+14]
+    1 Exit code 1 Dec 5 07:32:10 2026 32 916K a9db6289-130e-40ca-b …[+94]
+    1 MCP server "local-llm" tool "wait_tasks" sent no response or …[+239]
+    1 [navigate] opened file:///Users/duncansynthesis.co.za/.ai-fl …[+497]
+    1 <tool_use_error>Blocked: sleep 25 followed by: tail -4 ~/Lib …[+524]
+    1 Nobody answered the permission prompt, and macOS Screen Reco …[+270]

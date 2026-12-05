@@ -496,7 +496,7 @@ async def message(task_id: str, m: task_admission.MessageIn) -> dict:
         if task["state"] not in task_state.RESUMABLE:
             raise HTTPException(409, f"can't message a task that is {task['state']}")
         # resume() applies the continuation admission (docs/SPEC-limit-handoff.md 4.5): a defer or refusal is a 409.
-        await task_run.resume(task, m.text, [], reset_auto_approvals=True)
+        await task_run.resume(task, m.text, [], reset_auto_approvals=True, record_message=True)
     return task_state.get_task(task_id)
 
 
@@ -548,6 +548,7 @@ async def cancel(task_id: str) -> dict:
                     raise
         if task_state.transition(task, task_state.ACTIVE | task_state.RESUMABLE, "cancelled", **fields) and was_running:
             task_run.record_usage(task_id)
+        task_run.clear_unreachable(task_id)
     return task_state.get_task(task_id)
 
 

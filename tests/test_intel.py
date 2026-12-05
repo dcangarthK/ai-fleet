@@ -290,7 +290,7 @@ class RouteTests(unittest.TestCase):
 
     def test_9_auto_model_fills_concrete_and_records_one_auto_pick(self):  # criterion 9
         from store import db
-        body = dict(agent="claude", model="auto", kind="build", prompt="x")
+        body = dict(agent="claude", model="auto", kind="build", gate="pytest", prompt="x")
         r = self.c.post("/api/tasks", json=body, headers=self.H)
         self.assertLess(r.status_code, 500, r.text)  # admission may still queue or refuse (spec R6)
         with db() as conn:

@@ -19,6 +19,16 @@ from store import db
 
 
 class TandemAuditT2Tests(HandoffBase):
+    def setUp(self):
+        # These tests put tasks in 'capped' by hand and then continue or resume them. The controller's background
+        # poll_loop (task_run.poll_loop) runs continuation_sweep every tick, which would auto-continue the same
+        # capped task first and mark it handed off, so the test's own call got 409 "work moved to ..." or found
+        # no child. Stop the background sweep for this class; the tests call auto_continue/resume themselves.
+        sweep = patch.object(task_run, "continuation_sweep", AsyncMock(return_value=[]))
+        sweep.start()
+        self.addCleanup(sweep.stop)
+        super().setUp()
+
     def test_continuation_keeps_original_prompt_and_messages_before_trimming_handoff(self):
         original = "original-" + "p" * 5_000
         source = self.build(prompt=original)

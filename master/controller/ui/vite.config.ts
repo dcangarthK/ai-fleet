@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
 // Served by the FastAPI controller at /app/. `npm run dev` proxies the API to a local controller.

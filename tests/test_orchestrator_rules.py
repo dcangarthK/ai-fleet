@@ -43,6 +43,16 @@ RULES = {
     "t1_budget_refusal_final": "never relabel a task's kind",
     "t1_no_real_install": "never run install, packaging or login-item scripts against the owner's real machine",
     "t1_edit_tools": ["not `sed -i`, heredocs or `python3 -` scripts", "one command per bash call"],
+    # docs/SPEC-session-audit-fixes-2026-12-06.md S6
+    "s6_done_with_merge": "set to `done` in the same turn as its merge",
+    "s6_owner_check_in_closing_question": ["goes in the closing question", "never a tool call that waits on the owner"],
+    "s6_web_research_not_review": ["web research is done by the orchestrator or a `kind=\"audit\"` task", "never a `review` task"],
+}
+
+# CLAUDE.md only (not batch-loop rules, so not mirrored in the fleet-batch skill)
+CLAUDE_ONLY_RULES = {
+    "s6_compact_instructions": ["## compact instructions", "work item", "task ids", "revisions",
+                                "device recipes by file reference", "open owner questions"],
 }
 
 
@@ -68,6 +78,8 @@ for _f, _p in FILES.items():
     for _r, _ph in RULES.items():
         _slug = re.sub(r"\W+", "_", _f)
         setattr(OrchestratorRules, f"test_{_slug}_{_r}", _make(_f, _p, _r, _ph))
+for _r, _ph in CLAUDE_ONLY_RULES.items():
+    setattr(OrchestratorRules, f"test_CLAUDE_md_{_r}", _make("CLAUDE.md", FILES["CLAUDE.md"], _r, _ph))
 
 if __name__ == "__main__":
     unittest.main()

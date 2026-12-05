@@ -117,5 +117,24 @@ class IntegrityTests(unittest.TestCase):
         self.assertIn(f"SQLite {sqlite3.sqlite_version}", out.getvalue())
 
 
+class LiveAlertTests(unittest.TestCase):
+    def setUp(self):
+        store.init_db()
+        with store.db() as c:
+            c.execute("DELETE FROM events")
+
+    def test_alert_open_then_resolved_when_cleared(self):
+        import events
+        import live
+        events.emit(None, "fleet.db_integrity", {"state": "started", "result": "bad"})
+        got = [a for a in live.alerts(include_resolved=True) if a["type"] == "fleet.db_integrity"]
+        self.assertEqual([(a["state"], a["event_state"]) for a in got], [("open", "started")])
+        events.emit(None, "fleet.db_integrity", {"state": "cleared", "result": "ok"})
+        got = [a for a in live.alerts(include_resolved=True) if a["type"] == "fleet.db_integrity"]
+        self.assertEqual(len(got), 1)
+        self.assertEqual((got[0]["state"], got[0]["resolved_by"]), ("resolved", "integrity_ok"))
+        self.assertEqual([a for a in live.alerts() if a["type"] == "fleet.db_integrity"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

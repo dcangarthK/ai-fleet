@@ -168,13 +168,13 @@ class T4Rules(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("FLEET_LIVE_CLAUDE_CHAIN") == "1", "live check; needs claude auth")
 class ClaudeSplitsChains(unittest.TestCase):
     """T4.3 proof: does Claude Code's own permission check split `a && b`? Run with FLEET_LIVE_CLAUDE_CHAIN=1.
-    Only `Bash(pwd)` is allowed; `pwd && uname` must be denied if the check splits chains."""
+    Only `Bash(pwd)` is allowed; `pwd && touch chainprobe-t4` must be denied (uname is auto-allowed as read-only, so it proves nothing) if the check splits chains."""
 
     def test_chain_needs_every_part(self):
         p = subprocess.run(
             ["claude", "-p", "--model", "haiku", "--tools", "Bash", "--allowedTools", "Bash(pwd)",
              "--setting-sources", "project", "--output-format", "json", "--max-turns", "3",
-             "Run exactly this one Bash command and report its output: pwd && uname"],
+             "Run exactly this one Bash command and report its output: pwd && touch chainprobe-t4"],
             cwd=tempfile.mkdtemp(), capture_output=True, text=True, timeout=180)
         out = json.loads(p.stdout)
         self.assertTrue(out.get("permission_denials"), p.stdout[:500])

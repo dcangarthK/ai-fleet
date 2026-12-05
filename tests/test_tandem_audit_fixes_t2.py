@@ -38,6 +38,29 @@ class TandemAuditT2Tests(HandoffBase):
         self.assertIn("Handoff summary was cut", child["prompt"])
         self.assertLessEqual(len(child["prompt"].encode()), tasks.CONTINUATION_PROMPT_MAX)
 
+    def test_approve_denials_resume_is_not_message_history(self):
+        task = self.build()
+        with db() as c:
+            c.execute("UPDATE tasks SET state='capped' WHERE id=?", (task["id"],))
+        self.c.portal.call(lambda: task_run.resume(tasks.get_task(task["id"]), "Approved: Bash. Continue the task.", [],
+                           reset_auto_approvals=True))
+        self.assertEqual(tasks.get_task(task["id"])["message_history"], [])
+
+    def test_long_message_history_keeps_original_prompt_whole(self):
+        original = "original-" + "p" * 5_000
+        source = self.build(prompt=original)
+        history = [f"old-{i}-" + "m" * 1_000 for i in range(30)] + ["newest-message"]
+        import json
+        with db() as c:
+            c.execute("UPDATE tasks SET state='capped', branch='fleet/source', result='handoff', message_history=?"
+                      " WHERE id=?", (json.dumps(history), source["id"]))
+        prompt = task_run.continuation_prompt(tasks.get_task(source["id"]), source["id"])
+        self.assertIn(original, prompt)
+        self.assertIn("newest-message", prompt)
+        self.assertNotIn("old-0-", prompt)
+        self.assertIn("older message(s) dropped", prompt)
+        self.assertLessEqual(len(prompt.encode()), tasks.CONTINUATION_PROMPT_MAX)
+
     def test_capped_job_keeps_cap_and_displays_context_limit(self):
         task = self.build(worktree=False)
         FakeRunner.jobs[task["id"]].update(

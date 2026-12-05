@@ -156,10 +156,12 @@ def _hint(task: dict, cache: dict | None, proofs: dict | None = None) -> str | N
     if not _build_like(task, task_id):
         return None
     review = task["state"] == "review"
-    waiting = task["state"] in ("blocked", "awaiting_approval")  # hint only: never closed (spec E3)
+    # Hint only, never closed (spec E3). The runner reports `branch` only when it made a worktree branch and the
+    # controller stores it when the job starts, so a row without one never had a branch to lose.
+    waiting = task["state"] in ("blocked", "awaiting_approval") and bool(task.get("branch"))
     repo = task.get("repo")
     if not repo or not os.path.isdir(repo):
-        return "no_branch" if review or waiting else None
+        return "no_branch" if review else None
     target = _checkable(task, task_id)
     if not target:
         return None

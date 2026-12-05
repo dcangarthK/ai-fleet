@@ -10,6 +10,7 @@ import time
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import budget
@@ -36,10 +37,21 @@ CITE_RE = re.compile(r"\[L(\d+)\]")
 TOKEN_KEYS = ("turns", "input", "cache_read", "cache_write", "output")
 
 
+class NotARoot(HTTPException):
+    """404 for a known child task id; carries the root id so GET /api/work/<id> can name it."""
+
+    def __init__(self, task_id: str, root_id: str):
+        super().__init__(404, f"{task_id} is not a work item; its work item is {root_id}")
+        self.root_id = root_id
+
+
 def _work_members(root_id: str) -> list[dict]:
     with db() as c:
-        if not c.execute("SELECT 1 FROM tasks WHERE id=?", (root_id,)).fetchone() or task_root(c, root_id) != root_id:
+        if not c.execute("SELECT 1 FROM tasks WHERE id=?", (root_id,)).fetchone():
             raise HTTPException(404, f"unknown work item {root_id}")
+        root = task_root(c, root_id)
+        if root != root_id:  # a child id: tell the client which work item holds it (spec E1)
+            raise NotARoot(root_id, root)
         rows = c.execute(
             "WITH RECURSIVE tree(id) AS (SELECT ? UNION ALL SELECT t.id FROM tasks t JOIN tree ON t.parent_id=tree.id) "
             "SELECT * FROM tasks WHERE id IN (SELECT id FROM tree) ORDER BY created_at, rowid", (root_id,)).fetchall()
@@ -89,7 +101,10 @@ def _attempt(t: dict) -> dict:
 
 @router.get("/api/work/{root_id}")
 def work_item(root_id: str) -> dict:
-    members = _work_members(root_id)
+    try:
+        members = _work_members(root_id)
+    except NotARoot as e:
+        return JSONResponse({"detail": e.detail, "root_id": e.root_id}, status_code=404)
     root = members[0]
     truncated = len(members) > WORK_MAX_ATTEMPTS
     attempts = [_attempt(t) for t in members[:WORK_MAX_ATTEMPTS]]

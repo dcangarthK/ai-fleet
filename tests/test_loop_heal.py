@@ -276,6 +276,16 @@ class SelfHealTests(DbCase):
         loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW + 180, grace=False)
         self.assertEqual(len(events_of("service.alert")), before + 1)  # alert raised once
 
+    def test_a_two_hour_outage_alerts_once_and_a_new_failure_alerts_again(self):
+        before = len(events_of("service.alert"))
+        for step in range(0, 7200, 60):  # eight 15-minute windows of an unrecovered service
+            loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW + step, grace=False)
+        self.assertEqual(len(events_of("service.alert")), before + 1)
+        loopheal.heal_tick(self.svc(missed_beats=0), self.restart, lambda *a: True, NOW + 7300, grace=False)
+        for step in (7400, 7460, 7520):
+            loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW + step, grace=False)
+        self.assertEqual(len(events_of("service.alert")), before + 2)
+
     def test_counters_survive_a_restart_and_the_window_expires(self):
         loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW, grace=False)
         loopheal.heal_tick(self.svc(), self.restart, lambda *a: False, NOW + 100, grace=False)

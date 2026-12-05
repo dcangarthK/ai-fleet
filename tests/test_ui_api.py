@@ -131,6 +131,17 @@ class UiApiTests(LiveBase):
         self.assertEqual(self.c.get("/api/work/t-00000000").status_code, 404)
         self.assertEqual(self.c.get(f"/api/work/{CHILD}").status_code, 404)  # a child is not a work item root
 
+    def test_work_404_for_a_child_names_its_root(self):
+        r = self.c.get(f"/api/work/{CHILD}")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(r.json()["root_id"], ROOT)
+        self.assertIn("detail", r.json())
+
+    def test_work_404_for_an_unknown_id_has_no_root_id(self):
+        r = self.c.get("/api/work/t-00000000")
+        self.assertEqual(r.status_code, 404)
+        self.assertNotIn("root_id", r.json())
+
     def test_search_matches_each_type(self):
         with db() as c:
             c.execute("INSERT OR REPLACE INTO roles (name,fallback,description) VALUES ('zzrole',NULL,'')")

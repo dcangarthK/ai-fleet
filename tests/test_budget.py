@@ -954,11 +954,33 @@ class BudgetApiTests(unittest.TestCase):
         t = self.ok(agent="claude", model="claude-opus-5-5", kind="review", mode="read-only", worktree=False)
         sent = self.sent(t["id"])
         self.assertEqual(sent["tools"], ["Read", "Grep", "Glob"])
-        self.assertEqual(sent["max_turns"], 8)
+        self.assertFalse(sent.get("max_turns"))  # R4: the 8-turn limit was never enforced and is gone
         self.assertEqual(sent["policy"]["limits"]["task_minutes"], 15)
         self.settle_all()
         build = self.ok(agent="claude", model="claude-sonnet-5-5", kind="build", gate="pytest")
         self.assertNotIn("tools", self.sent(build["id"]))
+
+    # --- review/audit caps (docs/SPEC-review-caps-2026-12-05.md R1, R4: T1, T7) ---
+    def test_t1_audit_is_a_review_kind_and_fable_may_run_it_on_defaults(self):
+        self.assertIn("audit", budget.KINDS)
+        self.assertIn("audit", budget.REVIEW_KINDS)
+        self.assertIn("audit", budget.DEFAULT_RULES["models"]["claude:claude-fable-*"]["kinds"])
+        t = self.ok(agent="claude", model="claude-fable-5-2", kind="audit", mode="read-only", worktree=False)
+        sent = self.sent(t["id"])
+        self.assertEqual(sent["tools"], ["Read", "Grep", "Glob"])
+        self.assertEqual(sent["policy"]["limits"]["task_minutes"], 45)
+        self.settle_all()
+        review = self.ok(agent="claude", model="claude-opus-5-5", kind="review", mode="read-only", worktree=False)
+        self.assertEqual(self.sent(review["id"])["policy"]["limits"]["task_minutes"], 15)
+
+    def test_t7_review_exec_has_no_max_turns_and_a_stored_one_is_not_sent(self):
+        self.assertNotIn("max_turns", budget.DEFAULT_RULES["review_exec"])
+        stored = rules()
+        stored["review_exec"]["max_turns"] = 8
+        budget.validate_rules(stored)  # still accepted
+        self.put_rules(stored)
+        t = self.ok(agent="claude", model="claude-opus-5-5", kind="review", mode="read-only", worktree=False)
+        self.assertFalse(self.sent(t["id"]).get("max_turns"))
 
     def test_an_explicitly_empty_review_tool_list_means_no_tools(self):
         self.put_rules(rules(review_exec__tools=[]))

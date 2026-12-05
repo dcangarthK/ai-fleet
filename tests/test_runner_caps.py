@@ -148,6 +148,90 @@ class Caps(CapsHelpers, Base):
         self.assertEqual(self.m.claude_usage(), {})
 
 
+# A claude whose every turn reports the context in FAKE_CTX; it ends by itself after three turns (a stop run
+# resumes with --resume and writes its report). At 150,000 it keeps going so the cap fires.
+CTX_FAKE = r'''#!{python}
+import json, os, sys
+sys.stdin.read()
+if "--resume" in sys.argv:
+    print(json.dumps({{"type": "assistant", "message": {{"id": "r1", "content": [{{"type": "text", "text": "report"}}]}}}}))
+    sys.exit(0)
+print(json.dumps({{"type": "system", "session_id": "s1"}}), flush=True)
+ctx = int(os.environ["FAKE_CTX"])
+for i in range(1, 40):
+    msg = {{"id": "m%d" % i, "content": [{{"type": "text", "text": "t%d" % i}}],
+           "usage": {{"input_tokens": 10, "cache_read_input_tokens": ctx - 10}}}}
+    print(json.dumps({{"type": "assistant", "message": msg}}), flush=True)
+    print(json.dumps({{"type": "user", "message": {{"content": [{{"type": "tool_result"}}]}}}}), flush=True)
+    if i == 3 and ctx < 150000:
+        break
+    import time; time.sleep(0.05)
+print(json.dumps({{"type": "result", "subtype": "success", "session_id": "s1", "num_turns": 3,
+                   "result": "done", "permission_denials": []}}), flush=True)
+'''
+
+
+class AuditCaps(CapsHelpers, Base):
+    """docs/SPEC-review-caps-2026-12-05.md R1, R2: T3, T4 (runner half), T8."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("FLEET_TOKEN_CAPS", None)
+        os.environ.pop("FAKE_CTX", None)
+
+    def tearDown(self):
+        os.environ.pop("FAKE_CTX", None)
+        super().tearDown()
+
+    def run_audit(self, ctx, job_id):
+        os.environ["FAKE_CTX"] = str(ctx)
+        self.fake(CTX_FAKE)
+        job = self.start(self.body(id=job_id, kind="audit", mode="read-only"))
+        self.wait(job)
+        return job
+
+    def test_t3_audit_at_120k_context_does_not_cap_and_records_last_context(self):
+        job = self.run_audit(120_000, "aud1")
+        self.assertNotEqual(job["state"], "capped")
+        self.assertIsNone(job.get("cap"))
+        self.assertEqual(job["last_context"], 120_000)
+        self.assertEqual(self.m.public(job)["last_context"], 120_000)
+
+    def test_t3_audit_at_150k_context_caps_on_context(self):
+        job = self.run_audit(150_000, "aud2")
+        self.assertEqual((job["state"], job["cap"]["reason"], job["cap"]["limit"]), ("capped", "context", 150_000))
+        self.assertEqual(job["last_context"], 150_000)
+
+    def capped_job(self, reason, context, kind="audit"):
+        job = self.job(kind=kind, state="capped", mode="read-only", cwd=str(self.code), runs=1, session_id="s1",
+                       last_context=context, cap={"reason": reason, "limit": 1})
+        self.m.jobs[job["id"]] = job
+        return job
+
+    def test_t4_message_refuses_a_session_at_80_percent_of_its_cap_whatever_stopped_it(self):
+        for reason in ("context", "turns"):
+            job = self.capped_job(reason, 120_000)  # 80% of the audit's 150,000
+            with self.assertRaises(runner.HttpError) as caught:
+                self.m.message(job, {"text": "go on"})
+            self.assertEqual(caught.exception.status, 409)
+            self.assertEqual(caught.exception.detail,
+                             "context_capped: this session is at its context cap; start a fresh task seeded with its "
+                             "report or handoff")
+
+    def test_t4_message_resumes_below_80_percent(self):
+        launched = []
+        self.m._launch = lambda *args, **kw: launched.append(args)
+        job = self.capped_job("turns", 119_999)
+        self.m.message(job, {"text": "go on"})
+        self.assertEqual(len(launched), 1)
+
+    def test_t8_a_15k_report_is_kept_whole(self):
+        report = "R" * 15_000
+        job = self.job(kind="audit", state="exited", result=report)
+        self.assertEqual(len(self.m.public(job)["result"]), 15_000)
+        self.assertEqual(runner.trim(report), report)
+
+
 class WipCheckpoint(CapsHelpers, Base):
     def test_capped_worktree_commits_progress_and_agent_tail(self):
         self.fake(MAX_TURNS_WIP)

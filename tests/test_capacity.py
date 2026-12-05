@@ -8,6 +8,7 @@ import unittest
 import unittest.mock
 
 from tests.test_budget import events_of, rules
+from tests.test_controller import wait_for
 from tests.test_limit_handoff import HandoffBase, OPUS, FABLE, FakeRunner
 
 import budget
@@ -133,9 +134,17 @@ class MigrationTests(CapacityBase):
         target = freed["profile"]
         self.free(freed)
         self.tick()  # the app's own poll loop ticks too: whichever runs first moves it, once
-        moved = tasks.get_task(c["id"])
+        # The other ticker may have won the move and still be in try_start (queued -> starting -> working, the last
+        # step after the runner's POST /jobs returns): wait for it to settle instead of reading a transient state.
+        def settled():
+            task = tasks.get_task(c["id"])
+            return task if task["state"] == "working" else None
+
+        moved = wait_for(settled)
         self.assertEqual((moved["state"], moved["profile"]), ("working", target))
-        self.assertEqual(self.sent(c["id"])["profile"], target)  # a real start on the new account
+        starts = [b for p, b in FakeRunner.calls if p == "/jobs" and b["id"] == c["id"]]
+        self.assertEqual(len(starts), 1)  # one real start, not two
+        self.assertEqual(starts[0]["profile"], target)  # a real start on the new account
         got = [e for e in events_of("placement.moved") if e["task_id"] == c["id"]]
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["data"]["to"]["profile"], target)

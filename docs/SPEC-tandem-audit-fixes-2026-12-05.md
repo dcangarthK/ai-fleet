@@ -102,6 +102,7 @@ Files: `master/controller/controller.py`, `store.py`, new `master/controller/dis
    - Every 60 s, check free space on the DB's filesystem.
    - Below `FLEET_MIN_FREE_GB` (default 5): emit `fleet.disk_low` (once per crossing) and raise an alert on Live.
    - Below `FLEET_STOP_FREE_GB` (default 2): admission refuses new tasks with `disk nearly full (<n> GB free); free space first`. Running tasks continue.
+   - The refusal applies only to disk-growing kinds (`build`, `fix`, `test`, `benchmark`). Reviews, checks and other read-only kinds write almost nothing and stay admitted so recovery work can still run (final review t-87c38491, 2026-12-06).
    - Tests with a stubbed `shutil.disk_usage`.
 3. **Daily DB backup.**
    - Once a day and at startup, if more than 20 h have passed, write `sqlite3.Connection.backup()` to `<DB_PATH>.backup-<YYYY-MM-DD>`.

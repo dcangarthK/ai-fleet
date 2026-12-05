@@ -19,6 +19,16 @@ from store import db
 
 
 class TandemAuditT2Tests(HandoffBase):
+    def setUp(self):
+        # These tests put tasks in 'capped' by hand and then continue or resume them. The controller's background
+        # poll_loop (task_run.poll_loop) runs continuation_sweep every tick, which would auto-continue the same
+        # capped task first and mark it handed off, so the test's own call got 409 "work moved to ..." or found
+        # no child. Stop the background sweep for this class; the tests call auto_continue/resume themselves.
+        sweep = patch.object(task_run, "continuation_sweep", AsyncMock(return_value=[]))
+        sweep.start()
+        self.addCleanup(sweep.stop)
+        super().setUp()
+
     def test_continuation_keeps_original_prompt_and_messages_before_trimming_handoff(self):
         original = "original-" + "p" * 5_000
         source = self.build(prompt=original)
@@ -59,6 +69,22 @@ class TandemAuditT2Tests(HandoffBase):
         self.assertIn("newest-message", prompt)
         self.assertNotIn("old-0-", prompt)
         self.assertIn("older message(s) dropped", prompt)
+        self.assertLessEqual(len(prompt.encode()), tasks.CONTINUATION_PROMPT_MAX)
+
+    def test_durable_context_over_8k_fits_whole_and_only_handoff_is_cut(self):
+        original = "original-" + "p" * 4_000
+        source = self.build(prompt=original)
+        history = [f"msg-{i}-" + "m" * 1_000 for i in range(6)]
+        import json
+        with db() as c:
+            c.execute("UPDATE tasks SET state='capped', branch='fleet/source', result=?, message_history=?"
+                      " WHERE id=?", ("handoff-" + "h" * 20_000, json.dumps(history), source["id"]))
+        prompt = task_run.continuation_prompt(tasks.get_task(source["id"]), source["id"])
+        self.assertIn(original, prompt)
+        for message in history:
+            self.assertIn(message, prompt)
+        self.assertNotIn("dropped", prompt)
+        self.assertIn("Handoff summary was cut", prompt)
         self.assertLessEqual(len(prompt.encode()), tasks.CONTINUATION_PROMPT_MAX)
 
     def test_capped_job_keeps_cap_and_displays_context_limit(self):

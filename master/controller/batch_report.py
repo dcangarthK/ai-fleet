@@ -9,7 +9,7 @@ VERDICT_RE = re.compile(r"^\W*verdict\b.*$", re.M | re.I)
 
 SQL = """
 SELECT t.id, t.title, t.kind, t.state, t.agent, t.model, t.account_label, t.branch, t.outcome, t.resolution,
-       t.gate, t.gate_result, t.result,
+       t.gate, t.gate_result, t.result, t.placement,
        COUNT(u.id) AS usage_rows, COALESCE(SUM(u.input), 0) AS tokens_in, COALESCE(SUM(u.output), 0) AS tokens_out,
        COALESCE(SUM(u.cached), 0) AS tokens_cached, COALESCE(SUM(u.cost_usd), 0) AS spend_usd,
        COALESCE(SUM(u.outcome = 'limit'), 0) AS limit_hits,
@@ -48,6 +48,7 @@ def report(ids: list[str]) -> list[dict]:
             out.append({"id": task_id, "error": "not found"})
             continue
         gate = _json(r["gate_result"])
+        placement = _json(r["placement"])  # T5.2: no_gate_reason lives in the placement JSON
         state = gate.get("state") if isinstance(gate, dict) else None
         verdict = VERDICT_RE.search(r["result"] or "")
         out.append({
@@ -60,5 +61,6 @@ def report(ids: list[str]) -> list[dict]:
             "spend_usd": round(r["spend_usd"], 4),
             "cost_sources": r["cost_sources"].split(",") if r["cost_sources"] else [],
             "runs": r["usage_rows"], "limit_hits": r["limit_hits"],
+            "no_gate_reason": (placement or {}).get("no_gate_reason") if isinstance(placement, dict) else None,
         })
     return out

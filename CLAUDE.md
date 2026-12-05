@@ -64,6 +64,12 @@ keeps them here.
   lead on any `open` item that nobody is working (docs/SPEC-leader-item-choice.md M4, 2026-12-05).
 - A task in `working` whose agent has exited and whose gate has shown no result for longer than the gate timeout is stuck:
   report it and verify the branch another way (one gate run on an integration branch).
+- A finished item is set to `done` in the same turn as its merge. Reason: merged items stayed open and were picked up
+  again (2026-12-06, docs/research/session-audit-198a2924/AUDIT.md).
+- A check that needs the owner (screen control, a device, a dashboard approval) goes in the closing question. It is
+  never a tool call that waits on the owner. Reason: such calls stalled the session (2026-12-06, same audit).
+- Web research is done by the orchestrator or a `kind="audit"` task, never a `review` task: a review has no web tools
+  and 30 turns. Reason: 2026-12-06, same audit.
 
 ### Owner asks, device checks, sizing (docs/SPEC-tandem-audit-fixes-2026-12-05.md T1; 2026-12-05)
 Orchestrator rules. Reason: the 2026-12-05 Tandem day audit (docs/research/tandem-day-audit-2026-12-05/AUDIT.md section 4).
@@ -87,6 +93,11 @@ Orchestrator rules. Reason: the 2026-12-05 Tandem day audit (docs/research/tande
   once the owner has added it to Fable's kinds; until then use `kind="review"` with a condensed pack.
 - **A budget refusal is final.** Never relabel a task's kind to get past it (for example a re-review sent as
   `security_review`). Use the routed alternative, or ask the owner.
+
+## Compact instructions
+When the conversation is compacted, the summary must keep: the work item, task ids, revisions, device recipes by file
+reference (a path, not pasted steps) and open owner questions. Reason: state was lost across a compaction (2026-12-06,
+docs/research/session-audit-198a2924/AUDIT.md).
 
 ## Pipeline (every feature or fix)
 1. **Spec.** Write acceptance criteria and test cases. Get the user's OK before building.

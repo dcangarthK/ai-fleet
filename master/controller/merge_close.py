@@ -3,7 +3,7 @@ the orchestrator. Runs as a pass of stall.sweep (itself a pass of live.sweep_onc
 
 Only tasks in state review are looked at. A task closes only on positive proof (`merged_proof`, dashboard D4a):
 - its kind is a build-like one (read-only reviews and checks never own commits, so their branch tip is trivially
-  "merged": review, re_review, final_review, security_review, check are skipped, as is anything with review_of),
+  "merged": review, re_review, final_review, security_review, audit, check are skipped, as is anything with review_of),
 - and either the branch has commits of its own (the tip differs from the commit the branch was created at, the
   oldest reflog entry; no reflog means it can't be proven) and its tip is an ancestor of main,
 - or the branch ref is gone and main's first-parent history has a `Merge fleet/<id>` commit for this exact id.
@@ -31,7 +31,7 @@ from store import db, task_root
 
 _failed_seen: set[str] = set()  # tasks whose auto_close_failed was already emitted (once per task, per process)
 PROTECTED = {"main", "master"}
-READ_ONLY_KINDS = {"review", "re_review", "final_review", "security_review", "check"}
+READ_ONLY_KINDS = {"review", "re_review", "final_review", "security_review", "audit", "check"}
 HISTORY_LIMIT = 2000  # first-parent commits of main read per repository per sweep
 HINT_LIMIT = 300  # tasks that get a merge hint per sweep, newest first
 OPEN_STATES = task_state.ACTIVE | {"review", "blocked"}  # a chain member in one of these still needs a decision

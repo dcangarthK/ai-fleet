@@ -124,6 +124,8 @@ MIGRATIONS = {
               "prompt_stripped_bytes": "INTEGER DEFAULT 0", "prompt_omitted": "TEXT", "run_prompt_bytes": "INTEGER",
               "usage": "TEXT", "num_turns": "INTEGER", "review_of": "TEXT", "launch_extra": "TEXT",
               "limits_applied": "TEXT",
+              # context tokens of the session's last assistant message, from the runner (review-caps spec R2)
+              "last_context": "INTEGER",
               # why a queued task waits on the budget: 'limit' or 'slot' (null: not held by the budget)
               "budget_wait": "TEXT",
               # which agent profile and account ran it (docs/SPEC-limit-handoff.md 3.2)

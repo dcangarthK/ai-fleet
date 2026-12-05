@@ -83,7 +83,7 @@ export type Stage = (typeof STAGES)[number];
 
 const KIND_STAGE: Record<string, Stage> = {
   draft: "spawn", build: "build", check: "gate", test: "gate", benchmark: "gate", review: "review",
-  security_review: "review", final_review: "review", fix: "fix", re_review: "re-review", merge: "merge",
+  security_review: "review", final_review: "review", audit: "review", fix: "fix", re_review: "re-review", merge: "merge",
 };
 
 /** The pipeline stage an attempt belongs to, from its kind first and its stage label ("fix-2") second. */
@@ -96,7 +96,7 @@ export function stageOf(n: Pick<LNode, "kind" | "stage" | "parent_id">): Stage {
 export const stageRank = (s: Stage): number => STAGES.indexOf(s);
 
 export const KIND_GLYPH: Record<string, string> = {
-  build: "B", fix: "F", review: "R", re_review: "R2", final_review: "R", security_review: "S", merge: "M",
+  build: "B", fix: "F", review: "R", re_review: "R2", final_review: "R", security_review: "S", audit: "A", merge: "M",
   check: "C", test: "T", benchmark: "K", draft: "D",
 };
 export const kindGlyph = (kind: string | null): string => (kind ? KIND_GLYPH[kind] ?? kind.slice(0, 1).toUpperCase() : "·");

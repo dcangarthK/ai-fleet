@@ -25,7 +25,7 @@ RUNNING = {"queued": "Queued", "starting": "Starting", "working": "Working"}
 # A successful attempt linked like this continues the work of the attempt it follows.
 CHAIN_LINKS = {"retry", "resume", "fix"}
 # A `review` task of these kinds only reads code; its finished state is not "ready to merge".
-READ_ONLY_REVIEW_KINDS = ("review", "re_review", "final_review", "security_review", "check")
+READ_ONLY_REVIEW_KINDS = ("review", "re_review", "final_review", "security_review", "audit", "check")
 # Findings of merge_close's sweep, task id -> "merged" | "merged_unproven" | "no_branch". In memory only. The sweep
 # replaces the whole dict (`lineage.MERGE_HINTS = hints`), so read it through the module at call time, never copy it.
 MERGE_HINTS: dict[str, str] = {}

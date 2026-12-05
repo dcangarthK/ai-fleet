@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from events import emit
 import budget
 import loopheal
+import tokens
 import usage as capacity_usage
 from lineage import clock, display_status, provider_limit, tail
 from store import db
@@ -645,12 +646,30 @@ def _guard_refusal(task: dict, verdict: dict) -> bool:
     return bool(guard) and verdict["reason"] == guard
 
 
+CONTEXT_CAPPED = ("context_capped: this session is at its context cap; start a fresh task seeded with its report "
+                  "or handoff")
+CONTEXT_CAPPED_SHARE = 0.8
+
+
+def context_capped(task: dict) -> str | None:
+    """CONTEXT_CAPPED when the task's session already holds at least 80% of its kind's context cap (the runner
+    records `last_context` on every run), else None. Resuming such a session passes the cap on its first turn
+    (docs/SPEC-review-caps-2026-12-05.md R2). A task with no recorded context is never refused."""
+    last, cap = task.get("last_context"), tokens.context_cap(task.get("kind"))
+    if isinstance(last, int) and not isinstance(last, bool) and cap and last >= CONTEXT_CAPPED_SHARE * cap:
+        return CONTEXT_CAPPED
+    return None
+
+
 def continuation(task: dict, *, effort: str | None = None, now: float | None = None, resume: bool = False) -> dict:
     """The one admission for more work on an existing task (a message, an approval, an automatic tool approval,
     a scheduled resume, a pipeline fix round): the budget (kinds, the account's limit, concurrency, hard budget)
     and the node's policy. {"outcome": "admit"|"defer"|"refuse", "until", "reason", "wait"}.
     resume=True (a scheduled limit resume, C10a): the model guard is skipped when resume_not_new_admission holds."""
     now = time.time() if now is None else now
+    full = context_capped(task)
+    if full:
+        return {"outcome": "refuse", "until": None, "reason": full, "wait": None}
     verdict = budget.admission(task, now, effort=effort)
     if resume and _guard_refusal(task, verdict) and resume_not_new_admission(task):
         # The guard yields only to an override, which admit() also lets past the kind check: that was re-checked

@@ -175,6 +175,9 @@ def job_fields(job: dict, task: dict | None = None) -> dict:
             "usage": json.dumps(job["usage"]) if isinstance(job.get("usage"), dict) else None,
             "num_turns": job.get("num_turns") if isinstance(job.get("num_turns"), int) else None,
             "limits_applied": json.dumps(job["limits_applied"]) if isinstance(job.get("limits_applied"), dict) else None}
+    context = job.get("last_context")
+    if isinstance(context, int) and not isinstance(context, bool) and context >= 0:
+        fields["last_context"] = context  # kept when the runner (an older one) reports none
     # Which profile and account ran it, when the runner says (otherwise the stored default stays).
     if isinstance(job.get("profile"), str) and job["profile"]:
         fields["profile"] = job["profile"][:64]

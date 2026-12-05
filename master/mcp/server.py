@@ -514,7 +514,8 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
     auto-edit/full; kind map: read-only survey, needs paths, docs/OPENCODE.md), or 'ollama' (one-shot answer; needs model).
     prompt: the instructions (legacy). Or pass brief={goal, files_allowed, acceptance, context_refs, done_when, gate}.
     repo: absolute git repo path; the agent works in its own worktree/branch.
-    kind: build, fix, review, re_review, final_review, security_review, merge, benchmark, check, draft, test, lead,
+    kind: build, fix, review, re_review, final_review, security_review, audit (read-only review of an
+    area that is not a diff), merge, benchmark, check, draft, test, lead,
     map (opencode only: mode=read-only, paths=[repo-relative files or dirs], at most 2,000 tracked files).
     The budget rules refuse a kind a model isn't for.
     model: 'auto' picks the best eligible model for kind.

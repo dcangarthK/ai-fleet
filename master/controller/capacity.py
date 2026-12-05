@@ -324,6 +324,13 @@ async def restart_requeued(task: dict) -> bool:
     session, as a scheduled resume does. It passes the same continuation admission; it stays queued if refused."""
     verdict = tasks.continuation(task, now=usage.now())
     if verdict["outcome"] != "admit":
+        if str(verdict["reason"]).startswith("context_capped"):
+            # Its session cannot be resumed, so a retry on every poll would only refuse again: end it here.
+            tasks.transition(task, {"queued"}, "failed", ended_at=time.time(), error=verdict["reason"],
+                             budget_wait=None)
+            emit(task["id"], "task.restart_gave_up", {"title": task.get("title"), "run": task.get("runs") or 0,
+                                                      "tries": 0, "reason": verdict["reason"]})
+            return False
         tasks.update(task["id"], error=verdict["reason"])
         return False
     node = tasks.node_of(task)

@@ -301,7 +301,8 @@ def eligible(node: dict, agent: str, model: str | None, mode: str, gate: str | N
     runner = node["runner"]
     if (gate and str(runner.get("version")) == "2"
             and gate not in (runner.get("gate_profiles") or []) and not runner.get("allow_raw_gates")):
-        return f"gate profile {gate} not on this node"
+        valid = ", ".join(sorted(runner.get("gate_profiles") or [])) or "none"
+        return f"gate profile {gate} not on node {node['id']}; valid: {valid}"
     if rank(mode) > rank(ceiling(node)):
         return f"mode {mode} is above this node's ceiling ({ceiling(node)})"
     policy_ceiling = (policy or {}).get("mode_ceiling")

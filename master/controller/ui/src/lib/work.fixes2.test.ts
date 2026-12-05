@@ -1,7 +1,7 @@
 // Dashboard fixes round 2 (docs/SPEC-dashboard-fixes-2.md): E2 default attempt, E7 one meaning of "need you".
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { attemptNeedsOwner, defaultAttemptId, deriveChain, detailPollMs, detailRedirect, groupCount, groupHeading, groupOf, hashSelection, needsGroups, refreshNotice, retryDetail, needsOwnerCount, VIEWS, workSummary, type DetailAttempt } from "./work";
+import { attemptNeedsOwner, defaultAttemptId, deriveChain, detailPollMs, detailRedirect, groupHeading, groupOf, hashSelection, needsGroups, refreshNotice, retryDetail, needsOwnerCount, VIEWS, workSummary, type DetailAttempt } from "./work";
 import type { WorkItem } from "./lineage";
 
 const att = (o: Partial<DetailAttempt>): DetailAttempt => ({
@@ -148,10 +148,6 @@ describe("needs-you rule (E7)", () => {
     expect(needsOwnerCount([wi("p", ["capped"], "paused")])).toBe(1);
     expect(groupOf(wi("p", ["capped"], "paused"))).toBe("needs");
   });
-  it("the Need you heading counts tasks (as the summary does); other groups count items", () => {
-    expect(groupCount("needs", [wi("b", ["capped", "blocked"])])).toBe(2);
-    expect(groupCount("check", [wi("c", ["failed"]), wi("e", ["failed"])])).toBe(2);
-  });
   it("the heading names its unit, so it cannot read as a count of work items", () => {
     expect(groupHeading("needs", [wi("b", ["capped", "blocked"])])).toBe("Need you: 2 tasks");
     expect(groupHeading("needs", [wi("a", ["blocked"])])).toBe("Need you: 1 task");
@@ -169,7 +165,7 @@ describe("needs-you rule (E7)", () => {
     expect(needsOwnerCount(items)).toBe(3);
   });
   it("summary reads N need you, M to check", () => {
-    const s = workSummary(items);
+    const s = workSummary(items, 3);
     expect(s).toContain("3 need you");
     expect(s).toContain("1 to check");
   });

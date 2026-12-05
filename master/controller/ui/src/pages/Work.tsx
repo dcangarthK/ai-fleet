@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { useWork } from "../lib/data";
+import { useCounts, useWork } from "../lib/data";
 import { ago } from "../lib/format";
 import { PageHead, StatusPill } from "../components/bits";
 import { Card, Empty, ErrorState, Input, Loading, Select, Table, Truncate, type Column } from "../components/ui";
@@ -136,6 +136,7 @@ export function WorkPage() {
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
   const q = useWork(true);
+  const counts = useCounts();
   const items: WorkRow[] = q.data ?? [];
   const f: WorkFilters = { q: sp.get("q") ?? "", model: sp.get("model") ?? "", account: sp.get("account") ?? "", kind: sp.get("kind") ?? "", view: sp.get("view") ?? "all" };
   const set = (k: string, v: string) => setSp((p) => {
@@ -153,7 +154,7 @@ export function WorkPage() {
 
   return (
     <>
-      <PageHead title="Work" intro={workSummary(items)} />
+      <PageHead title="Work" intro={workSummary(items, counts.data?.needs_you)} />
       <div className="row" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
         <Input type="search" aria-label="Search work" placeholder="Search work" value={f.q} onChange={(e) => set("q", e.target.value)} />
         <Select aria-label="View" value={f.view} onChange={(e) => set("view", e.target.value)}>{VIEWS.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}</Select>

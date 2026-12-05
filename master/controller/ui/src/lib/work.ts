@@ -88,11 +88,6 @@ export function attemptNeedsOwner(a: { state: string; resolution?: unknown; supe
   return a.state === "capped" && !a.resolution && !a.superseded_by;
 }
 
-/** The number in a group heading: tasks that need the owner for "needs" (the same unit as the summary), work items otherwise. */
-export function groupCount(id: GroupId, items: WorkItem[]): number {
-  return id === "needs" ? needsOwnerCount(items) : items.length;
-}
-
 /**
  * Where a failed work-detail load should go: a 404 that names a root (the id was a child task) goes to that root with the
  * task id in the hash, so the attempt is selected. Any other error returns null and the page shows its error state.
@@ -520,11 +515,23 @@ export function findWorkRoot(items: WorkItem[], taskId: string): string | null {
 /** Attempts waiting for the owner across the items: the same count as `/api/counts` `needs_you` for the same data. */
 export const needsOwnerCount = (items: WorkItem[]): number => items.reduce((n, i) => n + i.attempts.filter(attemptNeedsOwner).length, 0);
 
-/** One sentence under the page title. "Need you" is the server rule; "to check" is the other attention items. */
-export function workSummary(items: WorkItem[]): string {
+/**
+ * One sentence under the page title. "Need you" is the server rule; "to check" is the other attention items.
+ * `serverNeedsYou` is `/api/counts` `needs_you`, which counts every task; the loaded items are only the newest page,
+ * so when the two differ the sentence says how many the loaded items account for. Until counts load there is no
+ * server figure to show, and a locally derived one would disagree with the badge, so need-you is left out.
+ */
+export function workSummary(items: WorkItem[], serverNeedsYou?: number): string {
   const g = (id: GroupId) => items.filter((i) => groupOf(i) === id).length;
   if (items.length === 0) return "No work items yet.";
-  return `${items.length} work item${items.length === 1 ? "" : "s"}. ${needsOwnerCount(items)} need you, ${g("check")} to check, ${g("running")} running, ${g("merge")} waiting to merge.`;
+  const prefix = `${items.length} work item${items.length === 1 ? "" : "s"}.`;
+  const rest = `${g("check")} to check, ${g("running")} running, ${g("merge")} waiting to merge.`;
+  if (serverNeedsYou === undefined) return `${prefix} ${rest}`;
+  const loaded = needsOwnerCount(items);
+  const needsText = serverNeedsYou !== loaded
+    ? `${serverNeedsYou} need you (${loaded} in the items shown)`
+    : `${serverNeedsYou} need you`;
+  return `${prefix} ${needsText}, ${rest}`;
 }
 
 // ---------- tokens ----------

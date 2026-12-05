@@ -87,7 +87,7 @@ class BriefRouteTests(ControllerCase):
         self.assertEqual(task["placement"]["brief"]["files_allowed"], ["master/controller/tasks.py"])
 
     def test_task_row_has_brief_and_cost_source(self):
-        body = {"agent": "claude", "kind": "build", "mode": "auto-edit", "prompt": "",
+        body = {"agent": "claude", "kind": "build", "mode": "auto-edit", "prompt": "", "gate": "pytest",
                 "brief": {"goal": "Add endpoint", "files_allowed": ["a.py"], "acceptance": ["ok"]}}
         with_brief = self.c.post("/api/tasks", json=body, headers=W).json()["id"]
         self.forget(with_brief)

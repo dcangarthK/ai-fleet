@@ -369,8 +369,14 @@ def continuation_prompt(task: dict, task_id: str) -> str:
     intro = (f"Continue the work of capped task {task_id} on branch {task['branch']} (same worktree). Read "
              f"`git log` for what is committed, finish the remaining work, and commit.\n\n"
              f"Original task:\n{task['prompt']}\n\n")
-    # The original prompt stays whole; when the messages don't fit, the oldest go first (newest kept whole).
-    budget_left = task_state.CONTINUATION_PROMPT_MAX // 2 - len(intro.encode())
+    # T2.1: the original prompt and every message stay whole while they fit in the full cap (less the fixed
+    # framing and the cut note); the handoff gets what remains and is cut first. Only if original + messages alone
+    # overflow are the oldest messages dropped (noted), and if the original alone overflows it is clipped last.
+    limit = task_state.CONTINUATION_PROMPT_MAX
+    suffix = "Handoff summary:\n"
+    cut_note = "Handoff summary was cut because the continuation prompt reached its limit.\n"
+    framing = len(("Messages from the orchestrator:\n\n\n" + suffix + cut_note + "\n").encode())
+    budget_left = limit - len(intro.encode()) - framing - 64  # 64: room for the drop note
     kept: list[str] = []
     for message in reversed(messages):
         size = len(message.encode()) + 2
@@ -384,16 +390,15 @@ def continuation_prompt(task: dict, task_id: str) -> str:
         owner_messages = f"({dropped} older message(s) dropped to fit the limit)\n\n" + owner_messages
     header = intro + f"Messages from the orchestrator:\n{owner_messages.strip() or '(none)'}\n\n"
     handoff = (task.get("result") or "").strip() or "(none was written)"
-    remaining = task_state.CONTINUATION_PROMPT_MAX - len(header.encode())
-    if remaining <= 0:
-        # The continuation limit is deliberately larger than normal continuation input; if durable inputs still
-        # exceed it, omit the handoff before taking the final bounded slice.
-        return _clip(header + "Handoff summary was cut because the durable continuation context reached its limit.\n",
-                     task_state.CONTINUATION_PROMPT_MAX)
-    suffix = "Handoff summary:\n"
+    remaining = limit - len(header.encode())
+    if remaining <= len((suffix + cut_note + "\n").encode()):
+        # The original prompt alone overflows the cap: omit the handoff and take the final bounded slice; the note
+        # says so up front so dropped messages are never silent.
+        note = (f"({len(messages)} message(s) and the handoff summary were dropped: the original task alone "
+                f"reached the continuation limit)\n\n")
+        return _clip(note + header, limit)
     if len((suffix + handoff + "\n").encode()) <= remaining:
         return header + suffix + handoff + "\n"
-    cut_note = "Handoff summary was cut because the continuation prompt reached its limit.\n"
     summary = _clip(handoff, max(0, remaining - len((suffix + cut_note + "\n").encode())))
     return header + suffix + cut_note + summary + "\n"
 

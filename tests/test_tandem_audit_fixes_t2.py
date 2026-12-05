@@ -61,6 +61,22 @@ class TandemAuditT2Tests(HandoffBase):
         self.assertIn("older message(s) dropped", prompt)
         self.assertLessEqual(len(prompt.encode()), tasks.CONTINUATION_PROMPT_MAX)
 
+    def test_durable_context_over_8k_fits_whole_and_only_handoff_is_cut(self):
+        original = "original-" + "p" * 4_000
+        source = self.build(prompt=original)
+        history = [f"msg-{i}-" + "m" * 1_000 for i in range(6)]
+        import json
+        with db() as c:
+            c.execute("UPDATE tasks SET state='capped', branch='fleet/source', result=?, message_history=?"
+                      " WHERE id=?", ("handoff-" + "h" * 20_000, json.dumps(history), source["id"]))
+        prompt = task_run.continuation_prompt(tasks.get_task(source["id"]), source["id"])
+        self.assertIn(original, prompt)
+        for message in history:
+            self.assertIn(message, prompt)
+        self.assertNotIn("dropped", prompt)
+        self.assertIn("Handoff summary was cut", prompt)
+        self.assertLessEqual(len(prompt.encode()), tasks.CONTINUATION_PROMPT_MAX)
+
     def test_capped_job_keeps_cap_and_displays_context_limit(self):
         task = self.build(worktree=False)
         FakeRunner.jobs[task["id"]].update(

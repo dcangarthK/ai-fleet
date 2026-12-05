@@ -247,9 +247,19 @@ class LeaderItemChoiceTests(LeaderBase):
     def setUp(self):
         super().setUp()
         leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        # The controller's background leader.loop ticks every 3 s on the real clock (controller.lifespan). Between a
+        # test's steps it would act on its own: e.g. replace a lead the test just limited, so the test's replacing
+        # child got 409 "already resolved". loop() looks tick up by name each round, so these tests drive the only
+        # ticks.
+        self.real_tick = leader.tick
+
+        async def idle(now=None):
+            return None
+        leader.tick = idle
         self.base = self.lead_count()
 
     def tearDown(self):
+        leader.tick = self.real_tick
         with db() as c:  # tasks on these items would keep the leader off them in the next test
             c.execute("DELETE FROM tasks WHERE work_item IN ('w-1','w-2','w-a','w-b')")
         super().tearDown()
@@ -274,7 +284,7 @@ class LeaderItemChoiceTests(LeaderBase):
         return task["id"]
 
     def at(self, now):
-        return self.c.portal.call(leader.tick, now)
+        return self.c.portal.call(self.real_tick, now)
 
     def settle_lead(self, task_id, reason="error"):
         with db() as c:
@@ -406,6 +416,14 @@ class LeaderItemChoiceTests(LeaderBase):
         self.assertIsNone(self.at(time.time()))
         self.assertEqual(self.lead_count(), self.base)
 
+    def test_s1_lead_that_ended_before_the_write_does_not_release_the_hold(self):
+        self.plan()
+        now = time.time()
+        self.work("w-1", state="done", created=now - 20 * 60, ended=now - 10 * 60, kind="lead")
+        self.written(now - 5 * 60)
+        self.assertIsNone(self.at(now))
+        self.assertEqual(self.lead_count(), self.base + 1)  # only the ended lead made above
+
     def test_m5_halted_flag_is_cleared_when_the_session_task_is_active_again(self):
         self.plan()
         now = time.time()
@@ -439,7 +457,8 @@ class LeaderItemChoiceTests(LeaderBase):
         with db() as c:
             c.execute("UPDATE tasks SET resets_at=? WHERE id=?", (now + 3600, root))
         leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra"), slot("claude", SONNET)]
-        child = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None, parent_id=root, replaces=root)
+        child = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None, parent_id=root,
+                        replaces=root)
         self.at(now + 1)
         self.assertEqual(leader.record()["session_task_id"], child["id"])
         self.at(now + 2)  # adopting again on a later tick must not count it twice

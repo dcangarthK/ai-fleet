@@ -29,6 +29,20 @@ RULES = {
     "c10e_never_end_turn_owed": "never end a turn with work owed",
     "m4_owner_wait_is_blocked": ["next step is an owner decision", "status `blocked`, never `open`"],
     "c10e_stuck_gate": "gate has shown no result for longer than the gate timeout",
+    # docs/SPEC-tandem-audit-fixes-2026-12-05.md T1
+    "t1_batched_owner_ask": ["one owner question covers spec approval, build, merge and install", "never ask again for each step"],
+    "t1_standing_envelope": "under about 200 changed lines, no new permissions or wire changes",
+    "t1_queue_while_waiting": "queue every step that does not depend on the answer",
+    "t1_device_check": ["confirm the new build is the one running", "one numbered checklist"],
+    "t1_logging_with_fix": "ships its logging in the same build as the fix",
+    "t1_owed_check": "never silently dropped",
+    "t1_build_sizing": ["one build task per spec part", "more than about 8 files", "read its `cap` field"],
+    "t1_one_item_per_chat": ["start a fresh session for the next work item", "never write to the same repo at once"],
+    "t1_audit_pack": ["over 60 kb is split by area or condensed", "`kind=\"audit\"`"],
+    "t1_gate_doc": ["gate=\"<gate profile name, e.g. fleet-gate>\"", "`gate_profiles`"],
+    "t1_budget_refusal_final": "never relabel a task's kind",
+    "t1_no_real_install": "never run install, packaging or login-item scripts against the owner's real machine",
+    "t1_edit_tools": ["not `sed -i`, heredocs or `python3 -` scripts", "one command per bash call"],
 }
 
 

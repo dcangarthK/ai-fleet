@@ -171,16 +171,6 @@ export function modelLabel(key: string): string {
 
 export type Tone = "ok" | "warn" | "bad" | "quiet";
 
-/** The two Codex windows (5-hour, weekly) of an account as display rows; empty when no record. A window past its reset is left out (spec E6). */
-export function rateWindows(r: RateLimits | undefined | null, now: number): { label: string; used: string; resets: number }[] {
-  if (!r) return [];
-  const out: { label: string; used: string; resets: number }[] = [];
-  for (const [name, w] of [["5-hour", r.primary], ["Weekly", r.secondary]] as const) {
-    if (w && w.resets_at > now) out.push({ label: name, used: `${Math.round(w.used_percent)}% used`, resets: w.resets_at });
-  }
-  return out;
-}
-
 /** One status card per paid model: OK, limited until a time, or at its soft budget. */
 export function statusCard(s: ModelStatus): { tone: Tone; label: string } {
   if (s.state === "limited") {

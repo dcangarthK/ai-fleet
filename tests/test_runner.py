@@ -228,7 +228,7 @@ class RunnerTests(unittest.TestCase):
             [sys.executable, str(RUNNER)], env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        deadline = time.time() + 10
+        deadline = time.time() + 60
         while time.time() < deadline:
             try:
                 status, _ = cls.request("GET", "/health")

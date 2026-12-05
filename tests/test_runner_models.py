@@ -275,7 +275,7 @@ class RunnerModels(unittest.TestCase):
                     "FLEET_FREE_DISK_GB": str(free_disk_gb)})
         self.proc = subprocess.Popen([sys.executable, str(base.RUNNER)], env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        end = time.time() + 10
+        end = time.time() + 60
         while time.time() < end:
             try:
                 if self.req("GET", "/health")[0] == 200:

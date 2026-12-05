@@ -26,7 +26,15 @@ p = argparse.ArgumentParser()
 p.add_argument("--models"); p.add_argument("--roles"); p.add_argument("--runner"); p.add_argument("--out")
 p.add_argument("--engine", default="ollama")
 a = p.parse_args()
-with open(str(Path(__file__).parent / "eval_args.log"), "a") as f: f.write(a.models + " " + a.engine + "\\n")
+here = Path(__file__).parent
+with open(str(here / "eval_args.log"), "a") as f: f.write(a.models + " " + a.engine + "\\n")
+# Optional gate, used by the queueing test to hold this run open while it inspects the queue. The 20s deadline
+# keeps a broken test from hanging the suite.
+gate, release = here / "eval_gate", here / "eval_release"
+if gate.exists():
+    deadline = time.time() + 20
+    while not release.exists() and time.time() < deadline:
+        time.sleep(0.02)
 time.sleep(0.25)
 path = Path(a.out) / "results.json"
 path.parent.mkdir(parents=True, exist_ok=True)
@@ -216,7 +224,9 @@ controller.probe_from_runner = lambda health: None  # the fake runner's /models 
 W = {"X-Fleet": "1"}
 
 
-def wait_for(fn, timeout=5):
+# A generous deadline costs nothing on a passing run (it only elapses when the condition never comes true); under
+# heavy machine load (>100 on 12 cores, 2026-12-05) a healthy controller can need more than 5s to reach a state.
+def wait_for(fn, timeout=30):
     end = time.time() + timeout
     while time.time() < end:
         v = fn()
@@ -1171,6 +1181,14 @@ Imported body.
         self.c.post(f"/api/tasks/{filtered['id']}/cancel", headers=W)
 
     def test_evals_queue_scores_catalog_and_recommendations(self):
+        # Hold the first eval open on a file we control, so the queued state is observed while it is genuinely
+        # running instead of racing the fake eval's completion (master/controller/evaluations.py:_claim only
+        # starts a run when no row is 'running', and this test proves that from a snapshot it can rely on).
+        gate, release = FAKE_EVAL.parent / "eval_gate", FAKE_EVAL.parent / "eval_release"
+        release.unlink(missing_ok=True)
+        gate.touch()
+        self.addCleanup(gate.unlink, missing_ok=True)
+        self.addCleanup(release.unlink, missing_ok=True)
         bad = self.c.post("/api/evals", json={"model": "not-installed:1b", "node": "master"}, headers=W)
         self.assertEqual(bad.status_code, 409)
         first = self.c.post("/api/evals", json={"model": "fake-model:1b", "node": "master",
@@ -1183,12 +1201,20 @@ Imported body.
             return rows[first["id"]]["state"], rows[second["id"]]["state"]
 
         wait_for(lambda: "running" in states())
-        self.assertEqual(states().count("running"), 1)
-        self.assertIn("queued", states())
-        wait_for(lambda: states() == ("done", "done"), timeout=20)
+        # The first run cannot finish until the gate is released, so one snapshot read here is deterministic:
+        # the second run must still be queued while the first is running.
+        held = states()
+        self.assertEqual(held.count("running"), 1, held)
+        self.assertIn("queued", held)
+        release.touch()
+        wait_for(lambda: states() == ("done", "done"), timeout=30)
         payload = self.c.get("/api/evals").json()
         done = {row["id"]: row for row in payload["runs"]}
         self.assertEqual(done[first["id"]]["scores"], {"coder": 91.0, "reviewer": 91.0})
+        # Recorded times: whichever run went first, the two windows never overlapped.
+        a, b = done[first["id"]], done[second["id"]]
+        self.assertTrue(a["ended_at"] <= b["started_at"] or b["ended_at"] <= a["started_at"],
+                        (a["started_at"], a["ended_at"], b["started_at"], b["ended_at"]))
         self.assertTrue(any(row["model"] == "fake-model:1b" for row in payload["leaderboard"]))
         catalog = next(row for row in self.c.get("/api/models").json() if row["reference"] == "fake-model:1b")
         self.assertEqual(catalog["evals"], {"fast": 91.0})
@@ -1219,14 +1245,14 @@ Imported body.
         self.assertEqual(200, ok.status_code, ok.text)
         self.assertEqual("dmr", ok.json()["engine"])
         wait_for(lambda: {r["id"]: r for r in self.c.get("/api/evals").json()["runs"]}[ok.json()["id"]]["state"] == "done",
-                 timeout=20)
+                 timeout=30)
         self.assertIn("ai/evalmodel dmr", log.read_text())
         # ollama path: default engine, no --engine flag changes the run
         plain = self.c.post("/api/evals", json={"model": "fake-model:1b", "node": "master",
                                                  "roles": ["fast"]}, headers=W).json()
         self.assertEqual("ollama", plain["engine"])
         wait_for(lambda: {r["id"]: r for r in self.c.get("/api/evals").json()["runs"]}[plain["id"]]["state"] == "done",
-                 timeout=20)
+                 timeout=30)
         self.assertIn("fake-model:1b ollama", log.read_text())
 
     def test_eval_runs_old_schema_migrates_without_loss(self):
@@ -1348,7 +1374,7 @@ Imported body.
             p = self.c.post("/api/pipelines", json=body, headers=W).json()
             build = p["build_task"]
             FakeRunner.jobs[build].update(state="exited", exit_code=0, gate={"state": "passed", "exit_code": 0})
-            wait_for(lambda: self.c.get(f"/api/pipelines/{p['id']}").json()["reviews"].get("0", {}).get("task_id"), timeout=20)
+            wait_for(lambda: self.c.get(f"/api/pipelines/{p['id']}").json()["reviews"].get("0", {}).get("task_id"), timeout=30)
             rid = self.c.get(f"/api/pipelines/{p['id']}").json()["reviews"]["0"]["task_id"]
             sent = [b for path, b in FakeRunner.calls if path == "/jobs" and b["id"] == rid][0]
             self.assertEqual((sent["repo"], sent["cwd"], sent["worktree"]), (None, "/w", False))
@@ -1712,7 +1738,7 @@ Imported body.
             FakeRunner.jobs[p["build_task"]].update(state="exited", exit_code=0, gate={"state": "passed", "exit_code": 0})
             finish_build(p)
             done = wait_for(lambda: (lambda x: x if x["state"] == "ready" else None)(
-                self.c.get(f"/api/pipelines/{p['id']}").json()), timeout=20)
+                self.c.get(f"/api/pipelines/{p['id']}").json()), timeout=30)
             self.assertEqual(calls, ["slowrole", "fastrole"])
             self.assertIn("fallback role fastrole", done["reviews"]["0"]["reason"])
             # Both roles failing: escalated, with the reason, and a retry runs the reviews again.
@@ -1721,12 +1747,12 @@ Imported body.
             FakeRunner.jobs[p2["build_task"]].update(state="exited", exit_code=0, gate={"state": "passed", "exit_code": 0})
             finish_build(p2)
             esc = wait_for(lambda: (lambda x: x if x["state"] == "escalated" else None)(
-                self.c.get(f"/api/pipelines/{p2['id']}").json()), timeout=20)
+                self.c.get(f"/api/pipelines/{p2['id']}").json()), timeout=30)
             self.assertIn("ConnectionError", esc["history"][-1]["note"])
             self.assertEqual(self.c.post(f"/api/pipelines/{p['id']}/retry", headers=W).status_code, 409)
             controller.pipeline_model_call = lambda role, spec, diff: json.dumps({"verdict": "approve", "issues": []})
             self.assertEqual(self.c.post(f"/api/pipelines/{p2['id']}/retry", headers=W).status_code, 200)
-            wait_for(lambda: self.c.get(f"/api/pipelines/{p2['id']}").json()["state"] == "ready", timeout=20)
+            wait_for(lambda: self.c.get(f"/api/pipelines/{p2['id']}").json()["state"] == "ready", timeout=30)
         finally:
             controller.pipeline_model_call = original
             FakeRunner.agents["codex"] = None
@@ -1806,7 +1832,7 @@ Imported body.
 
     def wait_install(self, model_id, state, node="master"):
         return wait_for(lambda: (self.models().get(model_id, {}).get("nodes", {}).get(node, {}).get("state") == state)
-                        and self.models()[model_id]["nodes"][node], timeout=20)
+                        and self.models()[model_id]["nodes"][node], timeout=30)
 
     def test_catalog_add_validates_against_registry(self):
         r = self.c.post("/api/models", json={"reference": "qwen3:8b", "display_name": "Qwen3 8B",
@@ -1868,7 +1894,7 @@ Imported body.
             a = [x for x in r.json()["assignments"] if x["role"] == "reviewer" and x["model"] == "qwen3:8b"][0]
             self.assertEqual(a["state"], "pending_install")
             wait_for(lambda: [x for x in self.c.get("/api/fleet").json()["assignments"]
-                              if x["role"] == "reviewer" and x["model"] == "qwen3:8b"][0]["state"] == "active", timeout=20)
+                              if x["role"] == "reviewer" and x["model"] == "qwen3:8b"][0]["state"] == "active", timeout=30)
         finally:
             FakeRunner.op_script = []
 
@@ -1949,7 +1975,7 @@ Imported body.
             for op in FakeRunner.ops.values():
                 op["script"] = ["ready"]
             wait_for(lambda: [x for x in self.c.get("/api/fleet").json()["assignments"]
-                              if x["role"] == "fast" and x["model"] == "qwen3:8b"][0]["state"] == "active", timeout=20)
+                              if x["role"] == "fast" and x["model"] == "qwen3:8b"][0]["state"] == "active", timeout=30)
             self.c.request("DELETE", "/api/roles", json={"role": "fast", "node": "master", "model": "qwen3:8b"}, headers=W)
             self.c.put("/api/nodes/master/models/qwen3-8b", json={"desired": "absent"}, headers=W)
             self.wait_install("qwen3-8b", "removed")

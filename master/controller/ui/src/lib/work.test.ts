@@ -121,7 +121,7 @@ describe("needs-you counts current runs only", () => {
     const w = item("r", [run("t-1", "blocked", false), run("t-1", "blocked", false), run("t-1", "review", true)], "ok");
     expect(needsOwnerCount([w])).toBe(0);
     expect(groupOf(w)).not.toBe("needs");
-    expect(workSummary([w])).toContain("0 need you");
+    expect(workSummary([w], 0)).toContain("0 need you");
   });
   it("a task whose current run is blocked counts exactly once, however many earlier runs it has", () => {
     const w = item("r", [run("t-1", "blocked", false), run("t-1", "awaiting_approval", false), run("t-1", "blocked", false), run("t-1", "blocked", true)]);
@@ -130,5 +130,21 @@ describe("needs-you counts current runs only", () => {
   });
   it("an entry without `current` still counts", () => {
     expect(needsOwnerCount([item("r", [run("t-1", "blocked")])])).toBe(1);
+  });
+  it("summary uses the server's need-you count when it is given and equal", () => {
+    const w = item("r", [run("t-1", "blocked")]);
+    expect(workSummary([w], 1)).toContain("1 need you,");
+    expect(workSummary([w], 1)).not.toContain("in the items shown");
+  });
+  it("summary names the loaded count in brackets when the server count differs", () => {
+    const w = item("r", [run("t-1", "blocked")]);
+    expect(workSummary([w], 3)).toContain("3 need you (1 in the items shown)");
+  });
+  it("summary leaves the need-you figure out while counts have no data", () => {
+    const w = item("r", [run("t-1", "blocked")]);
+    const s = workSummary([w]);
+    expect(s).not.toContain("need you");
+    expect(s).toContain("1 work item.");
+    expect(s).toContain("0 to check");
   });
 });

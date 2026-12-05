@@ -583,11 +583,13 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
     """Alerts are computed, not stored (docs/SPEC-dashboard-truth.md req 4): each call rebuilds them from `events`,
     checking a task alert against the task's current state, budget.limit against the account's current limit state
     and a node alert against the node's later recovery. Every alert gets `state` open|resolved and `resolved_by`
-    (settled, superseded, limit_reset, node_recovered; null while open). Resolved ones only with `include_resolved`.
-    One alert per task (the latest) and per (type, node) or account."""
+    (settled, superseded, limit_reset, node_recovered, rules_valid; null while open). Resolved ones only with
+    `include_resolved`. One alert per task (the latest) and per (type, node) or account, and per type for
+    budget.rules_invalid."""
     marks = ",".join("?" * len(ALERT_TYPES))
     now = time.time()
-    rules = budget.current_rules()
+    rules, rules_error = budget.resolve_rules()  # one read: the rules in force and why the stored ones aren't
+    stored_version = None  # the stored version, read once and only when a budget.rules_invalid alert needs it
     ctx = ctx or tasks.DisplayContext(now)
     out, seen, snaps = [], set(), {}
     n_open = n_resolved = 0
@@ -631,6 +633,16 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                 seen.add(key)
                 if restarted.get((node, data.get("service")), 0) > r["id"]:
                     by = "service_restarted"
+            elif r["type"] == "budget.rules_invalid":  # open while the stored rules are invalid and this is their version
+                if ("rules_invalid",) in seen:
+                    continue
+                seen.add(("rules_invalid",))
+                if stored_version is None:
+                    stored_version = budget.rules_row()["version"]
+                if rules_error is not None and data.get("version") == stored_version:
+                    pass  # the stored rules are invalid now, and this event is for that version
+                else:
+                    by = "rules_valid"
             elif r["type"].startswith("node."):
                 node = data.get("node") if isinstance(data.get("node"), str) else None
                 if (r["type"], node) in seen:

@@ -959,6 +959,51 @@ class AlertTests(LiveBase):
         got = [a for a in self.all_alerts(tid) if a["type"] == "budget.limit"]
         self.assertEqual([(a["state"], a["resolved_by"]) for a in got], [("resolved", "limit_reset")])
 
+    # ---- budget.rules_invalid: resolved once the stored rules validate again ----
+
+    def store_rules(self, body):
+        """Store `body` as the newest budget rules version, so a rules_invalid event can name it."""
+        with db() as c:
+            version = c.execute("SELECT COALESCE(MAX(version),0) FROM budget_rules").fetchone()[0] + 1
+            c.execute("INSERT INTO budget_rules (version, body, author, created_at) VALUES (?,?,?,?)",
+                      (version, json.dumps(body), "test", time.time()))
+        return version
+
+    def rules_alerts(self, tid, **params):
+        return [a for a in self.c.get("/api/live", params=params).json()["alerts"]
+                if a["type"] == "budget.rules_invalid" and a["task_id"] == tid]
+
+    def mark_current_rules_version_reported(self, version):
+        """resolve_rules() emits its event once per stored version; keep the test's own timeline in charge."""
+        budget.resolve_rules()
+        with db() as c:
+            c.execute("DELETE FROM events WHERE type='budget.rules_invalid' AND json_extract(data,'$.version')=?",
+                      (version,))
+
+    def test_a_rules_invalid_alert_closes_when_the_stored_rules_validate(self):
+        tid = self.task("done")
+        self.event(tid, "budget.rules_invalid", version=budget.rules_row()["version"])
+        self.assertEqual(self.rules_alerts(tid), [])  # the stored rules validate: nothing open
+        (a,) = self.rules_alerts(tid, include_resolved=1)
+        self.assertEqual((a["state"], a["resolved_by"]), ("resolved", "rules_valid"))
+
+    def test_a_rules_invalid_alert_for_an_older_version_is_resolved(self):
+        tid = self.task("done")
+        current = self.store_rules(rules(models__codex__tier="platinum"))  # the stored rules are invalid now
+        self.mark_current_rules_version_reported(current)
+        self.event(tid, "budget.rules_invalid", version=current - 1)
+        self.assertEqual(self.rules_alerts(tid), [])
+        (a,) = self.rules_alerts(tid, include_resolved=1)
+        self.assertEqual((a["state"], a["resolved_by"]), ("resolved", "rules_valid"))
+
+    def test_a_rules_invalid_alert_for_the_current_invalid_version_stays_open(self):
+        tid = self.task("done")
+        current = self.store_rules(rules(models__codex__tier="platinum"))
+        self.mark_current_rules_version_reported(current)
+        self.event(tid, "budget.rules_invalid", version=current)
+        (a,) = self.rules_alerts(tid)
+        self.assertEqual((a["state"], a["resolved_by"]), ("open", None))
+
     def test_resolved_by_node_recovered(self):
         node = "node-x"
 

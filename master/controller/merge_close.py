@@ -152,7 +152,8 @@ def merged_proof(task: dict, histories: dict | None = None) -> str | None:
 def _hint(task: dict, cache: dict | None, proofs: dict | None = None) -> str | None:
     """D4c: "merged" (work proven on main: a review, gate_failed, blocked or awaiting_approval task), "no_branch"
     (a review, blocked or awaiting_approval task whose repo or branch is gone with no merge proof), or
-    "merged_unproven" (a review task only), else None. Blocking git."""
+    "merged_unproven" (a review task only), else None; a task with no repo set never had a branch, so it gets None.
+    Blocking git."""
     task_id = task["id"]
     if not _build_like(task, task_id):
         return None
@@ -161,7 +162,9 @@ def _hint(task: dict, cache: dict | None, proofs: dict | None = None) -> str | N
     # controller stores it when the job starts, so a row without one never had a branch to lose.
     waiting = task["state"] in ("blocked", "awaiting_approval") and bool(task.get("branch"))
     repo = task.get("repo")
-    if not repo or not os.path.isdir(repo):
+    if not repo:
+        return None
+    if not os.path.isdir(repo):
         return "no_branch" if review else None
     target = _checkable(task, task_id)
     if not target:

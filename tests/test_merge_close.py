@@ -314,6 +314,13 @@ class SweepClosesAndHints(GitBase):
         self.sweep()
         self.assertEqual(lineage.MERGE_HINTS.get("t-ab12cd34"), "no_branch")
 
+    def test_review_task_with_no_repo_gets_no_hint(self):
+        for repo in ("", None):
+            with self.subTest(repo=repo):
+                add_task("t-ab12cd34", repo)
+                self.sweep()
+                self.assertNotIn("t-ab12cd34", lineage.MERGE_HINTS)
+
     def test_unmerged_branch_gets_no_hint(self):
         git(self.repo, "checkout", "-q", "-b", "fleet/t-ab12cd34")
         git(self.repo, "commit", "--allow-empty", "-q", "-m", "work")

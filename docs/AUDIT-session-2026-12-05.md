@@ -1,5 +1,10 @@
 # Session audit: 2026-12-05
 
+Date: 2026-12-06. Plan item `session-audit-2026-12-05`. Audit: Opus t-be4a3fca. Reviews: Fable t-9ec9b171
+(F1-F8) and t-38b8e322 (F9-F16, rules, spend, web). Written by Codex t-1ee439d5 from those results, the web
+notes and the orchestrator notes; checked by the orchestrator (Fable) against the reviews. The scratchpad inputs
+are not kept; the audit and review texts are in their task rows.
+
 ## 1. Summary
 
 **Verdict: CHANGES.** This merges the Opus digest audit, two Fable checks against code and live evidence, and
@@ -51,7 +56,7 @@ the pages were not opened in full, so their wording is unverified. The audit's u
 | F13 | LOW | Confirmed indirectly: zero `check` tasks exist across sessions. | B `ev:263-290`. | No. |
 | F14 | LOW | Unsupported by evidence. T5.5 addresses stuck queues, not MCP idle timeout. | `SPEC-tandem-audit-fixes-2026-12-05.md:149-152`. | Workaround only: wait at most 900 s. |
 | F15 | HIGH | **HIGH, not LOW.** 280 commits are unpushed; origin/main is at 11-25. The volume is 98% full with 10 GiB free, and logged 597 I/O errors. | B `ev:105-107, 119, 122`; `SPEC-tandem-audit-fixes-2026-12-05.md:18`. | No. “Owner-only rule” is unsupported by the CLAUDE.md text reviewed. |
-| F16 | LOW | Confirmed; repeated claude-mem paused notice is already an owner item. | `SPEC-tandem-audit-fixes-2026-12-05.md:191`. | No. |
+| F16 | LOW | Confirmed as an existing owner item (spec); the underlying behaviour is digest-only. | `SPEC-tandem-audit-fixes-2026-12-05.md:191`. | No. |
 
 ### Findings the audit missed
 
@@ -103,8 +108,11 @@ chats. It is not this audit alone.
 
 Fable was 32% of non-lead spend at about $1.91/task. No-result spend was $6.49 on capped Fable reviews and
 $8.98 on capped drafts. This audit request itself spent: Opus audit t-be4a3fca $3.15 (capped, answer complete);
-Fable t-0974b050 $2.97, t-9ec9b171 $1.46, t-38b8e322 $1.53; and cancelled Opus reroute t-336ff957 $1.19. No
-limit hits occurred.
+Fable t-0974b050 $2.97, t-9ec9b171 $1.46, t-38b8e322 $1.53; and cancelled Opus reroute t-336ff957 $1.19.
+Limit hit: the `claude@master/fleet` account became limited until 2026-12-07 19:00 SAST and `claude/spare` was
+already limited until 2026-12-07 09:00 SAST, so the Sonnet task queued to write this document (t-0bbbcbf6) never
+started and was cancelled; Codex (`gpt-5.6-terra`, medium, t-1ee439d5) wrote it instead. Codex reports no dollar
+cost.
 
 ## 7. Improvements from outside practice
 

@@ -91,6 +91,13 @@ class DiskGuardTests(unittest.TestCase):
         self.assertEqual(cm.exception.status_code, 409)
         self.assertIn("disk nearly full (1.5 GB free); free space first", cm.exception.detail)
 
+    def test_review_and_merge_admitted_under_stop_threshold_build_refused(self):
+        with patch("disk_guard.shutil.disk_usage", usage(1)):
+            for kind in ("review", "re_review", "final_review", "security_review", "audit", "merge"):
+                disk_guard.admission_check(kind)
+            with self.assertRaises(HTTPException):
+                disk_guard.admission_check("build")
+
     def test_between_thresholds_admits(self):
         with patch("disk_guard.shutil.disk_usage", usage(3)):
             disk_guard.admission_check()
@@ -124,6 +131,14 @@ class BackupTests(unittest.TestCase):
         copy = sqlite3.connect(self.dir / self.names()[0])
         self.assertEqual(copy.execute("SELECT x FROM t").fetchone()[0], 1)
         copy.close()
+
+    def test_not_repeated_after_restart_when_fresh_backup_exists(self):
+        with patch("disk_guard.shutil.disk_usage", usage(100)):
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=at(5, 3)))
+            disk_guard.reset()  # simulated restart: in-memory timer gone
+            self.assertFalse(disk_guard.backup_if_due(self.db, now=at(5, 12)))
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=at(6, 3)))
+        self.assertEqual(self.names(), ["fleet.db.backup-2026-12-05", "fleet.db.backup-2026-12-06"])
 
     def test_rotation_keeps_three(self):
         with patch("disk_guard.shutil.disk_usage", usage(100)):

@@ -573,9 +573,8 @@ async def lifespan(_: FastAPI):
                   asyncio.create_task(evaluations.worker()), asyncio.create_task(pipeline_loop()), asyncio.create_task(batch_loop()),
                   asyncio.create_task(retention_loop()), asyncio.create_task(handoff.resume_loop()),
                   asyncio.create_task(live.sweep_loop())]
-    if os.environ.get("FLEET_DISK_GUARD", "1") != "0":  # T3; tests turn it off
-        import disk_guard
-        background.append(asyncio.create_task(disk_guard.loop()))
+    import disk_guard  # T3
+    background.append(asyncio.create_task(disk_guard.loop()))
     if tasks.POLL_SECONDS > 0:  # FLEET_TASK_POLL_SECONDS=0 turns the task poll off; tests then drive ticks themselves
         background.append(asyncio.create_task(tasks.poll_loop()))
         background.append(asyncio.create_task(leader.loop()))

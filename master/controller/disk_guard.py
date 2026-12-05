@@ -13,6 +13,9 @@ from pathlib import Path
 CHECK_SECONDS = 60
 BACKUP_EVERY = 20 * 3600
 KEEP_BACKUPS = 3
+# Kinds that write a worktree and grow disk; only these are refused below FLEET_STOP_FREE_GB. Reviews, audits and
+# merges stay admitted so recovery work can run on a nearly full disk (T3 fix round, review HIGH 2026-12-06).
+DISK_KINDS = frozenset({"build", "fix", "test", "benchmark"})
 _lock_file = None  # held for the life of the process
 _low = False
 _last_backup = 0.0
@@ -63,8 +66,10 @@ def check() -> float:
     return free
 
 
-def admission_check() -> None:
-    """Refuse new tasks below FLEET_STOP_FREE_GB. Running tasks are not touched."""
+def admission_check(kind: str = "build") -> None:
+    """Refuse new disk-growing tasks (DISK_KINDS) below FLEET_STOP_FREE_GB. Running tasks are not touched."""
+    if kind not in DISK_KINDS:
+        return
     from fastapi import HTTPException
     free = free_gb()
     if free < _gb("FLEET_STOP_FREE_GB", 2):
@@ -75,9 +80,12 @@ def backup_if_due(db_path, now: float | None = None) -> bool:
     """Write <db_path>.backup-<date> via sqlite backup() if over 20 h since the last; keep the newest 3."""
     global _last_backup
     now = time.time() if now is None else now
-    if now - _last_backup < BACKUP_EVERY:
-        return False
     db_path = Path(db_path)
+    existing = sorted(db_path.parent.glob(f"{db_path.name}.backup-????-??-??"))
+    # Due-ness from the newest backup file's mtime, so a restart does not back up again at once (review MED).
+    newest = max([_last_backup] + [p.stat().st_mtime for p in existing])
+    if now - newest < BACKUP_EVERY:
+        return False
     free = free_gb()
     if free < _gb("FLEET_MIN_FREE_GB", 5):
         import events
@@ -96,6 +104,7 @@ def backup_if_due(db_path, now: float | None = None) -> bool:
         src.close()
     dst.close()
     os.replace(tmp, target)
+    os.utime(target, (now, now))
     _last_backup = now
     for old in sorted(db_path.parent.glob(f"{db_path.name}.backup-????-??-??"))[:-KEEP_BACKUPS]:
         old.unlink()

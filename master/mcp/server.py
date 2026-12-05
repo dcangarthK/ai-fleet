@@ -174,10 +174,13 @@ def _spawn_escalation(role: str):
             "agent": agent, "prompt": _redact(prompt), "title": title, "mode": "read-only", "worktree": False,
             "role": role,
             "escalation": True})  # the controller also checks the chosen node's escalation policy
+        data, err = _reply(response)
+        if err is not None:
+            raise RuntimeError(err)
         if response.is_error:
-            detail = response.json().get("detail", response.text) if response.content else ""
+            detail = data.get("detail", response.text) if isinstance(data, dict) else data
             raise RuntimeError(f"error {response.status_code}: {detail}")
-        task_id = response.json().get("id")
+        task_id = data.get("id") if isinstance(data, dict) else None
         if not isinstance(task_id, str):
             raise RuntimeError("controller returned no task id")
         return task_id
@@ -210,7 +213,7 @@ def ask_model(role: str, prompt: str, context: str = "", grounded: bool = False)
         spawn=_spawn_escalation(role),
         report=_report_body,
     )
-    return json.dumps(grounded_logic.run(role, prompt, context, deps), indent=2)
+    return _dumps(grounded_logic.run(role, prompt, context, deps))
 
 
 @mcp.tool()
@@ -230,7 +233,7 @@ def review_diff(diff: str, spec: str, role: str = "reviewer") -> str:
     result["answered_by"] = answered_by
     if answered_by != role:
         result["fallback_from"] = role
-    return json.dumps(result, indent=2)
+    return _dumps(result)
 
 
 @mcp.tool()
@@ -249,15 +252,34 @@ def _controller(method: str, path: str, body: dict | None = None, scope: str | N
         r = httpx.request(method, f"{CONTROLLER}{path}", json=body, headers=_headers(scope), timeout=30)
     except httpx.HTTPError as e:
         return f"controller unreachable ({e.__class__.__name__}); is it running on the master?"
+    data, err = _reply(r)
+    if err is not None:
+        return err
     if r.is_error:
-        detail = r.json().get("detail", r.text) if r.content else ""
+        detail = data.get("detail", r.text) if isinstance(data, dict) else (data if r.content else "")
         out = f"error {r.status_code}: {detail}"
         if r.status_code in (400, 422) and path.split("?")[0] in ("/api/tasks", "/api/plan"):
             hint = _schema_hint(str(detail))
             if hint:
                 out += f"\nhint: {hint}"
         return out
-    return json.dumps(r.json(), indent=2)
+    return _dumps(data)
+
+
+def _reply(r) -> tuple:
+    """(parsed body, None), or (None, error text) for a body that is not JSON (S2.3). An empty error body
+    parses as ""."""
+    if not r.content:
+        return "", None
+    try:
+        return r.json(), None
+    except ValueError:
+        return None, f"controller error {r.status_code}: {(r.text or '')[:300]}"
+
+
+def _dumps(data) -> str:
+    """Tool results are compact JSON (S2.4)."""
+    return json.dumps(data, separators=(",", ":"))
 
 
 # docs/SPEC-tandem-audit-fixes-2026-12-05.md T5.4: a one-line expected shape per field a 400/422 can name.
@@ -429,7 +451,7 @@ def fleet_status(full: bool = False) -> str:
                    for a in (state.get("assignments") or []) if a.get("routed")]
     return json.dumps({"nodes": nodes, "assignments": assignments, "budget": state.get("budget"),
                        "trimmed": "node inventory, model lists and unrouted roles omitted; full=True for all"},
-                      indent=1)
+                      separators=(",", ":"))
 
 
 @mcp.tool()
@@ -452,17 +474,42 @@ def record_decision(work_item: str, text: str, supersedes: int | None = None) ->
     return _controller("POST", f"/api/plan/{_q(work_item)}/decisions", body, scope="operate")
 
 
-@mcp.tool()
-def put_plan(items: list[dict]) -> str:
-    """Upsert durable plan items. Existing items require their current revision from get_plan."""
-    return _controller("PUT", "/api/plan", {"items": items}, scope="operate")
+def _plan_written(out: str, written: list[str], full: bool) -> str:
+    """S2.1: only the written items (work_item, status, revision), the plan revision and any warnings."""
+    if not _trim_on(full):
+        return out
+    try:
+        data = json.loads(out)
+    except (ValueError, TypeError):
+        return out  # an error string
+    if not isinstance(data, dict):
+        return out
+    names = set(written)
+    view = {"revision": data.get("revision"),
+            "items": [{k: i.get(k) for k in ("work_item", "status", "revision")}
+                      for i in data.get("items") or [] if isinstance(i, dict) and i.get("work_item") in names]}
+    if data.get("warnings"):
+        view["warnings"] = data["warnings"]
+    return _dumps(view)
 
 
 @mcp.tool()
-def update_plan_item(work_item: str, next_steps: list[str], status: str, revision: int) -> str:
-    """Revision-checked update of one durable plan item; use this from a lead session after its one step."""
-    return _controller("PUT", f"/api/plan/{_q(work_item)}",
-                       {"next_steps": next_steps, "status": status, "revision": revision}, scope="operate")
+def put_plan(items: list[dict], full: bool = False) -> str:
+    """Upsert durable plan items. Existing items require their current revision from get_plan.
+    Returns the written items (work_item, status, revision), the plan revision and any warnings;
+    full=True returns the whole plan."""
+    out = _controller("PUT", "/api/plan", {"items": items}, scope="operate")
+    written = [str(i.get("work_item", "")).strip() for i in items if isinstance(i, dict)]
+    return _plan_written(out, written, full)
+
+
+@mcp.tool()
+def update_plan_item(work_item: str, next_steps: list[str], status: str, revision: int, full: bool = False) -> str:
+    """Revision-checked update of one durable plan item; use this from a lead session after its one step.
+    Returns that item (work_item, status, revision), the plan revision and any warnings; full=True: the whole plan."""
+    out = _controller("PUT", f"/api/plan/{_q(work_item)}",
+                      {"next_steps": next_steps, "status": status, "revision": revision}, scope="operate")
+    return _plan_written(out, [work_item.strip()], full)
 
 
 @mcp.tool()
@@ -520,7 +567,7 @@ def _trim_row(out: str, trim: bool, keys: tuple = ROW_KEYS) -> str:
         return out  # an error string
     if not isinstance(row, dict):
         return out
-    return json.dumps({k: row[k] for k in keys if k in row}, indent=2)
+    return _dumps({k: row[k] for k in keys if k in row})
 
 
 def _q(value: str) -> str:
@@ -549,6 +596,7 @@ def spawn_task(agent: str, prompt: str = "", title: str = "", repo: str = "", mo
     gate: test profile name, e.g. 'pytest'.
     Optional: node, effort (low|medium|high), profile (e.g. 'spare'), parent_id with link, stage, independence='waived' with independence_reason.
     budget_override is refused.
+    link: one of retry, resume, review, fix, merge, check (how this task relates to parent_id).
     work_item: the plan item this serves (put_plan it first); its contract and decisions go into the brief, and a
     second spawn with the same work_item, repo, kind and role while the first is active is refused (409) unless
     allow_duplicate=True with duplicate_reason. dry_run=True runs only those checks and creates nothing.
@@ -654,12 +702,14 @@ def wait_tasks(ids: list[str], timeout_seconds: int = 600, any_of: bool = False,
     """Block until the tasks settle (review/failed/blocked/interrupted/done/cancelled), or until any one does
     with any_of=True. One long-poll the controller wakes on task events: nothing prints or loops while you
     wait. Returns each task's state, verdict line, findings and gate summary; full=True returns the result text
-    (first 2000 chars) instead. Max timeout 1800s.
+    (first 2000 chars) instead. Max timeout 1500s.
     A failed task with a resume scheduled (planned.action "wait") is not settled yet: the wait goes on until the
     resume runs or is left (planned.action "left", with its reason), waking on the task's events.
     A task queued for over 5 minutes with a queued reason (or on a node that is offline or not approved) is
     returned as settled with "stuck": "<reason>". A task replaced by another (replaced_by, or a handoff) is
-    followed to the newest id; the result carries "replaces": "<old id>"."""
+    followed to the newest id; the result carries "replaces": "<old id>".
+    timeout_seconds is clamped to 1500 (WAIT_MAX_SECONDS), under the MCP client's own call timeout."""
+    timeout_seconds = max(1, min(int(timeout_seconds), WAIT_MAX_SECONDS))
     deadline = time.monotonic() + timeout_seconds
     watch = list(ids)
     while True:
@@ -671,7 +721,14 @@ def wait_tasks(ids: list[str], timeout_seconds: int = 600, any_of: bool = False,
             r = httpx.get(f"{CONTROLLER}/api/tasks/wait?{params}", headers=_headers(), timeout=poll + 30)
         except httpx.HTTPError as e:
             return f"controller unreachable ({e.__class__.__name__})"
-        data = r.json()
+        data, err = _reply(r)
+        if err is not None:
+            return err
+        if r.is_error:
+            detail = data.get("detail", r.text) if isinstance(data, dict) else data
+            return f"error {r.status_code}: {detail}"
+        if not isinstance(data, dict):
+            return _dumps(data)
         listed = data.get("tasks") if isinstance(data.get("tasks"), list) else None
         records = [_full_record(t) for t in listed] if listed is not None else None
         if records is not None:
@@ -690,9 +747,10 @@ def wait_tasks(ids: list[str], timeout_seconds: int = 600, any_of: bool = False,
             data["timed_out"] = True  # only scheduled resumes were left when the time ran out
         if _trim_on(full) and records is not None:
             data["tasks"] = [trim_task(t) for t in records]
-        return json.dumps(data, indent=2)
+        return _dumps(data)
 
 
+WAIT_MAX_SECONDS = 1500  # S2.2: below the MCP client's call timeout
 STUCK_SECONDS = 300  # a queued task with a reason for this long is stuck (T5.5)
 STUCK_POLL_SECONDS = 60
 
@@ -816,25 +874,42 @@ def batch_report(ids: list[str]) -> str:
 
 
 @mcp.tool()
-def list_tasks(state: str = "", parent_id: str = "", work_item: str = "") -> str:
+def list_tasks(state: str = "", parent_id: str = "", work_item: str = "", full: bool = False) -> str:
     """List tasks, newest first. state: comma-separated filter, e.g. 'working,blocked'. work_item: only the
-    tasks of that plan work item."""
+    tasks of that plan work item. Rows are trimmed to id, state, kind, agent, model, work_item, branch,
+    created_at; full=True (or FLEET_MCP_TRIM=0) returns whole rows."""
     params = "&".join(f"{k}={_q(v)}" for k, v in
                       {"state": state, "parent_id": parent_id, "work_item": work_item}.items() if v)
-    return _controller("GET", f"/api/tasks?{params}")
+    out = _controller("GET", f"/api/tasks?{params}")
+    if not _trim_on(full):
+        return out
+    try:
+        rows = json.loads(out)
+    except (ValueError, TypeError):
+        return out
+    if not isinstance(rows, list):
+        return out
+    return _dumps([{k: r[k] for k in LIST_KEYS if k in r} if isinstance(r, dict) else r for r in rows])
+
+
+LIST_KEYS = ("id", "state", "kind", "agent", "model", "work_item", "branch", "created_at")
+RESULT_KEYS = ("id", "state", "verdict", "cap", "result")
 
 
 @mcp.tool()
-def task_status(task_id: str, full: bool = False) -> str:
+def task_status(task_id: str, full: bool = False, view: str = "") -> str:
     """Task state, verdict line, findings (HIGH/MED/LOW blocks) and gate summary (Ran/OK/FAILED lines, failing
     test names). full=True: the whole record (result, denied tools, gate output tail). FLEET_MCP_TRIM=0 makes
-    full the default."""
+    full the default. view="result": only id, state, verdict, cap and result."""
     out = _controller("GET", f"/api/tasks/{_q(task_id)}")
-    if _trim_on(full):
-        try:
-            return json.dumps(trim_task(json.loads(out)), indent=2)
-        except ValueError:
-            pass  # an error string from _controller: pass it through
+    try:
+        record = json.loads(out)
+    except ValueError:
+        return out  # an error string from _controller: pass it through
+    if view == "result" and isinstance(record, dict):
+        return _dumps({k: record.get(k) for k in RESULT_KEYS})
+    if _trim_on(full) and isinstance(record, dict):
+        return _dumps(trim_task(record))
     return out
 
 
@@ -943,9 +1018,13 @@ def wait_batch(batch_id: str, timeout_seconds: int = 1800) -> str:
         r = httpx.get(url, headers=_headers(), timeout=timeout_seconds + 30)
     except httpx.HTTPError as e:
         return f"controller unreachable ({e.__class__.__name__})"
+    data, err = _reply(r)
+    if err is not None:
+        return err
     if r.is_error:
-        return f"error {r.status_code}: {r.json().get('detail', r.text) if r.content else ''}"
-    return json.dumps(r.json(), indent=2)
+        detail = data.get("detail", r.text) if isinstance(data, dict) else data
+        return f"error {r.status_code}: {detail}"
+    return _dumps(data)
 
 
 if __name__ == "__main__":

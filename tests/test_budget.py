@@ -372,7 +372,8 @@ class BudgetApiTests(unittest.TestCase):
                 job["state"] = "cancelled"
 
     def post(self, **body):
-        return self.c.post("/api/tasks", json={"prompt": "do the thing"} | body, headers=W)
+        return self.c.post("/api/tasks", json={"prompt": "do the thing", "no_gate_reason": "test default"} | body,
+                           headers=W)  # T5.2: a gateless build needs a reason
 
     def ok(self, **body):
         r = self.post(**body)
@@ -1479,7 +1480,8 @@ class OpenCodeBudgetTests(unittest.TestCase):
     def post(self, **body):
         return self.c.post("/api/tasks", json={"prompt": "do the thing", "agent": "opencode",
                                                "model": "deepseek-v4.1-flash", "kind": "build", "mode": "auto-edit",
-                                               "worktree": False} | body, headers=W)
+                                               "worktree": False,
+                                               "no_gate_reason": "test"} | body, headers=W)
 
     def test_defaults(self):
         entry = budget.DEFAULT_RULES["models"]["opencode:*"]
@@ -1588,15 +1590,33 @@ class OpenCodeBudgetTests(unittest.TestCase):
         self.settle_all()
         self.assertEqual(self.post(repo=str(ROOT / "other")).status_code, 400)  # only the flagged repo
 
-    def test_t11_no_node_with_opencode_queues_with_a_reason(self):
+    def test_t11_no_node_with_opencode_is_refused(self):
+        # docs/SPEC-tandem-audit-fixes-2026-12-05.md T5.1 replaces the A10 queueing: refuse 409 and list the nodes
+        def restore():  # the later tests need the node to report opencode again
+            FakeRunner.agents["opencode"] = "/x/opencode"
+            self.c.post("/api/refresh", headers=W)
+            wait_for(lambda: any(n["runner"].get("agents", {}).get("opencode")
+                                 for n in self.c.get("/api/fleet").json()["nodes"] if n.get("runner")))
+        self.addCleanup(restore)
         FakeRunner.agents["opencode"] = None
         self.c.post("/api/refresh", headers=W)
         wait_for(lambda: not any(n["runner"].get("agents", {}).get("opencode")
                                  for n in self.c.get("/api/fleet").json()["nodes"] if n.get("runner")))
         r = self.post()
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertIn("no node has opencode (nodes: ", r.json()["detail"])
+
+    def test_t5_build_and_fix_need_a_gate_or_a_reason(self):
+        for kind in ("build", "fix"):
+            r = self.post(kind=kind, no_gate_reason=None)
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertIn("a build needs a gate profile, or no_gate_reason", r.json()["detail"])
+        self.assertEqual(self.post(no_gate_reason="x" * 201).status_code, 422)
+        r = self.post(no_gate_reason="docs only")
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json()["state"], "queued")
-        self.assertIn("no node has opencode", r.json()["error"])
+        with db() as c:
+            placement = c.execute("SELECT placement FROM tasks WHERE id=?", (r.json()["id"],)).fetchone()[0]
+        self.assertEqual(json.loads(placement)["no_gate_reason"], "docs only")
 
     def test_t12_opencode_never_reviews_its_own_build_and_is_never_a_fallback(self):
         build = self.post().json()

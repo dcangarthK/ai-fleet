@@ -95,7 +95,7 @@ class SupervisedTests(HandoffBase):
         self.assertEqual(tasks.launch_tools("claude", self.POLICY, "supervised"), [])
 
     def test_supervised_denials_are_not_auto_approved(self):
-        t = self.build(mode="supervised", gate=None)
+        t = self.build(mode="supervised", gate=None, no_gate_reason="supervised task takes no gate")
         task = tasks.get_task(t["id"])
         task["policy"] = dict(task["policy"] or {}, **self.POLICY)
         with patch.object(task_view, "denied_tool_names", return_value=["Edit"]):
@@ -163,7 +163,7 @@ class LeaderTests(HandoffBase):
         near["profile"], ok["profile"] = "aaa", "zzz"
         near["allowed_kinds"] = ok["allowed_kinds"] = ["review"]
         waits = lambda probe, now=None: ("limit", "near") if probe["account"] == "claude/aaa" else (None, None)
-        src = self.ok(agent="codex", kind="build")
+        src = self.ok(agent="codex", kind="build", gate="pytest")
         near["node"] = ok["node"] = tasks.get_task(src["id"])["node_id"]
         self.plan_pending(src["id"])
         leader.handoff.resources = lambda **_: [near, ok]

@@ -15,7 +15,8 @@ def slot(agent, model, state="free", until=None):
             "concrete_model": model, "state": state, "until": until, "allowed_kinds": ["lead", "review"]}
 
 
-class LeaderTests(HandoffBase):
+class LeaderBase(HandoffBase):
+    """Shared setup and helpers; holds no tests, so each test runs once."""
     def setUp(self):
         super().setUp()
         with db() as c:
@@ -39,6 +40,12 @@ class LeaderTests(HandoffBase):
     def tick(self):
         return self.c.portal.call(leader.tick)
 
+    def lead_count(self):
+        with db() as c:
+            return c.execute("SELECT COUNT(*) FROM tasks WHERE kind='lead'").fetchone()[0]
+
+
+class LeaderTests(LeaderBase):
     def test_handover_on_limit_to_codex(self):
         self.plan()
         leader.handoff.resources = lambda **_: [slot("claude", OPUS)]
@@ -184,10 +191,6 @@ class LeaderTests(HandoffBase):
         task = self.ok(agent="claude", model=OPUS, kind="lead", mode="supervised", worktree=False)
         self.assertEqual(self.c.post(f"/api/tasks/{task['id']}/approve", headers=operate).status_code, 403)
     # docs/SPEC-lead-loop-limit.md L2: no respawn onto an account that just refused the lead on a limit.
-    def lead_count(self):
-        with db() as c:
-            return c.execute("SELECT COUNT(*) FROM tasks WHERE kind='lead'").fetchone()[0]
-
     def fail_first(self, resets_at, ended_at):
         self.base = self.lead_count()  # other tests leave lead rows behind: count the ones made here
         self.plan()
@@ -228,7 +231,7 @@ class LeaderTests(HandoffBase):
         self.assertEqual(events_of("leader.assigned")[-1]["data"]["reason"], "account_limited")
 
 
-class LeaderItemChoiceTests(LeaderTests):
+class LeaderItemChoiceTests(LeaderBase):
     """docs/SPEC-leader-item-choice.md M1 to M5. Time is passed through tick(now=...)."""
     H = {"X-Fleet": "1", "X-Fleet-Scope": "operate"}
 
@@ -390,6 +393,44 @@ class LeaderItemChoiceTests(LeaderTests):
         self.at(now + 2)
         self.assertEqual(self.lead_count(), self.base + 2)
         self.assertEqual(leader.record()["session_task_id"], successor["id"])
+
+    def adopt_round(self, now, n, reason):
+        """One lead limits, a handoff child exists for it; the tick adopts the child. Returns the child id."""
+        self.assertIsNotNone(self.at(now))  # makes (or keeps) the root lead of this round
+        root = leader.record()["session_task_id"]
+        self.settle_lead(root, "limit")
+        with db() as c:
+            c.execute("UPDATE tasks SET resets_at=? WHERE id=?", (now + 3600, root))
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra"), slot("claude", SONNET)]
+        child = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None, parent_id=root, replaces=root)
+        self.at(now + 1)
+        self.assertEqual(leader.record()["session_task_id"], child["id"])
+        self.at(now + 2)  # adopting again on a later tick must not count it twice
+        self.settle_lead(child["id"], reason)
+        if reason == "limit":
+            with db() as c:
+                c.execute("UPDATE tasks SET resets_at=? WHERE id=?", (now + 3600, child["id"]))
+        self.put_items([("w-1", [f"step {n}"], "open")])
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        return child["id"]
+
+    def test_m3_adopted_successors_count_toward_the_cap(self):
+        self.plan()
+        now = time.time()
+        for n in range(3):
+            self.adopt_round(now + n * 100, n, "error")
+        log = leader.record()["lead_log"]
+        self.assertEqual(json_len(log), 6)  # three roots (limited, uncounted) and three adopted children
+        before = len(events_of("leader.escalated"))
+        self.assertEqual(self.at(now + 500), {"halted": True})
+        self.assertEqual(len(events_of("leader.escalated")), before + 1)
+
+    def test_m3_adopted_successor_that_ended_on_a_limit_is_not_counted(self):
+        self.plan()
+        now = time.time()
+        for n in range(3):
+            self.adopt_round(now + n * 100, n, "limit" if n == 0 else "error")
+        self.assertIsNotNone(self.at(now + 500))
 
 
 def json_len(raw):

@@ -294,20 +294,25 @@ LEAD_CAP_WINDOW = 3600
 LEAD_LOG_MAX = 50
 
 
-def _worked_by_others(work_item: str, now: float) -> bool:
-    """M1: a non-lead task on the item is active, or was created or ended inside the quiet window."""
-    marks = ",".join("?" * len(tasks.ACTIVE))
+def _items_worked_by_others(names: list[str], now: float) -> set[str]:
+    """M1, one query for every candidate: items with a non-lead task that is active, or was created or ended
+    inside the quiet window."""
+    if not names:
+        return set()
+    active = ",".join("?" * len(tasks.ACTIVE))
+    named = ",".join("?" * len(names))
     with db() as c:
-        row = c.execute(f"SELECT 1 FROM tasks WHERE work_item=? AND COALESCE(kind,'')<>'lead' AND "
-                        f"(state IN ({marks}) OR MAX(COALESCE(created_at,0),COALESCE(ended_at,0))>?) LIMIT 1",
-                        (work_item, *tasks.ACTIVE, now - LEAD_QUIET_SECONDS)).fetchone()
-    return row is not None
+        rows = c.execute(f"SELECT DISTINCT work_item FROM tasks WHERE work_item IN ({named}) AND COALESCE(kind,'')<>'lead' "
+                         f"AND (state IN ({active}) OR MAX(COALESCE(created_at,0),COALESCE(ended_at,0))>?)",
+                         (*names, *tasks.ACTIVE, now - LEAD_QUIET_SECONDS)).fetchall()
+    return {row["work_item"] for row in rows}
 
 
 def _next_item(items: list[dict], now: float | None = None) -> dict | None:
     now = time.time() if now is None else now
-    return next((item for item in items if item["status"] in ACTIVE_STATUSES and item["next_steps"]
-                 and not _worked_by_others(item["work_item"], now)), None)
+    candidates = [i for i in items if i["status"] in ACTIVE_STATUSES and i["next_steps"]]
+    busy = _items_worked_by_others([i["work_item"] for i in candidates], now)
+    return next((i for i in candidates if i["work_item"] not in busy), None)
 
 
 def _load_log(raw: str | None) -> list[dict]:
@@ -346,15 +351,19 @@ def _counted_leads(old: dict | None, work_item: str, now: float, replaced: str |
     return [e for e in log if e["id"] not in limited]
 
 
-def _adopt_successor(old_task: dict) -> dict | None:
-    """M5: a lead that a handoff already made for the limited one is the leader; a second would double the spend."""
+def _adopt_successor(old: dict | None, old_task: dict, work_item: str, now: float) -> dict | None:
+    """M5: a lead that a handoff already made for the limited one is the leader; a second would double the spend.
+    It is logged once against the item, so its own outcome counts toward the cap like a lead the tick made."""
     marks = ",".join("?" * len(tasks.ACTIVE))
     with db() as c:
         row = c.execute(f"SELECT id,account,model FROM tasks WHERE kind='lead' AND parent_id=? AND state IN ({marks}) "
                         "ORDER BY created_at LIMIT 1", (old_task["id"], *tasks.ACTIVE)).fetchone()
         if row:
-            c.execute("UPDATE leader SET session_task_id=?,account=?,model=?,not_before=NULL,halted=0 WHERE id=1",
-                      (row["id"], row["account"], row["model"]))
+            log = [e for e in _load_log((old or {}).get("lead_log")) if e["at"] > now - LEAD_CAP_WINDOW]
+            if all(e["id"] != row["id"] for e in log):
+                log = (log + [{"id": row["id"], "item": (old or {}).get("lead_item") or work_item, "at": now}])[-LEAD_LOG_MAX:]
+            c.execute("UPDATE leader SET session_task_id=?,account=?,model=?,not_before=NULL,halted=0,lead_log=? WHERE id=1",
+                      (row["id"], row["account"], row["model"], json.dumps(log)))
     return dict(row) if row else None
 
 
@@ -536,7 +545,7 @@ async def tick(now: float | None = None) -> dict | None:
             return {"halted": True}
         if old_task and old_task["state"] in tasks.ACTIVE and old_limited and not await _cancel_old(old_task):
             return {"waiting": "old leader could not be cancelled"}
-        adopted = _adopt_successor(old_task) if old_task and is_limit else None
+        adopted = _adopt_successor(old, old_task, item["work_item"], now) if old_task and is_limit else None
         if adopted:
             return None
         replace = old_task["id"] if old_task and is_limit else None

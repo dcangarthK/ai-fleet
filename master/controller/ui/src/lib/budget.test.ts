@@ -120,3 +120,22 @@ describe("previewSpawn", () => {
     expect(p.basis).toMatch(/no earlier/);
   });
 });
+
+describe("slot-full rules", () => {
+  it("round-trips rules saved before the fields existed without adding them", () => {
+    expect(formToRules(rulesToForm(DEFAULT)).limits).toEqual(DEFAULT.limits);
+    const form = rulesToForm(DEFAULT);
+    expect([form.on_slot_full, form.slot_max_tier]).toEqual(["wait", "premium"]);
+  });
+
+  it("saves the fields once they are changed, and keeps them when stored", () => {
+    const form = rulesToForm(DEFAULT);
+    const on = formToRules({ ...form, on_slot_full: "fallback", slot_max_tier: "standard" });
+    expect(on.limits.on_slot_full).toBe("fallback");
+    expect(on.limits.slot_max_tier).toBe("standard");
+    const stored = formToRules(rulesToForm(on));
+    expect([stored.limits.on_slot_full, stored.limits.slot_max_tier]).toEqual(["fallback", "standard"]);
+    const back = formToRules({ ...rulesToForm(on), on_slot_full: "wait" });
+    expect(back.limits.on_slot_full).toBe("wait");
+  });
+});

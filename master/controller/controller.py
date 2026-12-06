@@ -568,7 +568,6 @@ async def loop() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global _background_tasks
-    events.reset_shutdown()
     init_db()
     budget.seed_rules()
     fleet_skills.import_repo()
@@ -3033,6 +3032,11 @@ def serve() -> None:
     import uvicorn
     import disk_guard
     from store import DB_PATH
+    events.reset_shutdown()
+    try:
+        shutdown_deadline = max(0, float(os.environ.get("FLEET_SHUTDOWN_DEADLINE_SECONDS", "20")))
+    except ValueError:
+        shutdown_deadline = 20
     disk_guard.single_instance(DB_PATH)  # T3: exits 3 before the DB is opened if another controller holds it
     sockets = []
     for port in (int(os.environ.get("FLEET_PORT", "8700")), auth.PUBLIC_PORT):
@@ -3046,15 +3050,18 @@ def serve() -> None:
                 os._exit(1)
             super().handle_exit(sig, frame)
             self._captured_signals.clear()
-            deadline = float(os.environ.get("FLEET_SHUTDOWN_DEADLINE_SECONDS", "20"))
 
             def force_exit() -> None:
-                time.sleep(max(deadline, 0))
-                running = sorted({task.get_name() for task in _background_tasks if not task.done()} |
-                                 {task.get_name() for task in self.server_state.tasks if not task.done()})
-                print("shutdown deadline passed; forcing exit; "
-                      f"tasks={','.join(running) or 'none'} connections={len(self.server_state.connections)}", flush=True)
-                os._exit(1)
+                try:
+                    time.sleep(shutdown_deadline)
+                    background, request_tasks = list(_background_tasks), list(self.server_state.tasks)
+                    connections = list(self.server_state.connections)
+                    running = sorted({task.get_name() for task in background if not task.done()} |
+                                     {task.get_name() for task in request_tasks if not task.done()})
+                    print("shutdown deadline passed; forcing exit; "
+                          f"tasks={','.join(running) or 'none'} connections={len(connections)}", flush=True)
+                finally:
+                    os._exit(1)
 
             threading.Thread(target=force_exit, name="shutdown-watchdog", daemon=True).start()
 

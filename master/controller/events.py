@@ -21,7 +21,11 @@ def begin_shutdown() -> bool:
     if _shutdown.is_set():
         return False
     _shutdown.set()
-    _wake()
+    if _loop is not None and not _loop.is_closed():
+        try:
+            _loop.call_soon_threadsafe(_swap)
+        except RuntimeError:
+            pass  # the loop closed between the check and the scheduling call
     return True
 
 
@@ -30,7 +34,7 @@ def shutting_down() -> bool:
 
 
 def reset_shutdown() -> None:
-    """Clear process shutdown state before a new application lifespan (tests reuse a process)."""
+    """Clear process shutdown state before a new server starts."""
     _shutdown.clear()
 
 

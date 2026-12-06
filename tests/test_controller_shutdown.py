@@ -2,6 +2,7 @@
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest -v tests/test_controller_shutdown.py
 """
 import os
+import select
 import signal
 import socket
 import sqlite3
@@ -88,6 +89,17 @@ controller.evaluations.worker = ignores_cancellation
         except subprocess.TimeoutExpired:
             self.fail(f"controller did not exit within {seconds} seconds")
 
+    def wait_for_output(self, process, text, seconds=5):
+        deadline = time.monotonic() + seconds
+        output = ""
+        while time.monotonic() < deadline:
+            readable, _, _ = select.select([process.stdout], [], [], 0.1)
+            if readable:
+                output += process.stdout.readline()
+                if text in output:
+                    return output
+        self.fail(f"did not see {text!r} in controller output: {output}")
+
     def assert_database_is_clean(self):
         with open(f"{self.db}.lock", "a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -133,13 +145,23 @@ controller.evaluations.worker = ignores_cancellation
         output = self.proc.stdout.read()
         self.assertIn("shutdown deadline passed; forcing exit", output)
         self.assertIn("evaluations.worker", output)
+        self.assertIn("connections=", output)
+        self.assert_database_is_clean()
+
+    def test_lifespan_logs_stubborn_background_task(self):
+        self.start(stubborn=True, FLEET_SHUTDOWN_DEADLINE_SECONDS="8")
+        self.proc.send_signal(signal.SIGTERM)
+        self.assertEqual(self.wait_for_exit(11), 1)
+        output = self.proc.stdout.read()
+        self.assertIn("background tasks did not stop", output)
+        self.assertIn("evaluations.worker", output)
         self.assert_database_is_clean()
 
     def test_second_signal_exits_at_once(self):
-        self.start(FLEET_SHUTDOWN_SECONDS="10", FLEET_SHUTDOWN_DEADLINE_SECONDS="10")
+        self.start(stubborn=True, FLEET_SHUTDOWN_SECONDS="10", FLEET_SHUTDOWN_DEADLINE_SECONDS="10")
         self.proc.send_signal(signal.SIGINT)
         self.proc.send_signal(signal.SIGTERM)
-        self.assertNotEqual(self.wait_for_exit(3), 0)
+        self.assertEqual(self.wait_for_exit(3), 1)
         self.assert_database_is_clean()
 
     def test_new_controller_waits_for_lock_then_serves(self):
@@ -152,6 +174,7 @@ controller.evaluations.worker = ignores_cancellation
         second = subprocess.Popen([sys.executable, str(CONTROLLER)], cwd=CONTROLLER.parent, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
+            self.wait_for_output(second, "waiting for the previous controller to exit")
             first.send_signal(signal.SIGTERM)
             self.assertEqual(first.wait(timeout=12), 0)
             deadline = time.monotonic() + 5
@@ -177,10 +200,13 @@ controller.evaluations.worker = ignores_cancellation
         holder = self.proc
         env = os.environ | {"FLEET_DB": str(self.db), "FLEET_PORT": str(free_port()),
                             "FLEET_PUBLIC_PORT": str(free_port()), "FLEET_TASK_POLL_SECONDS": "0",
-                            "FLEET_LOCK_WAIT_SECONDS": "0", "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": ""}
+                            "FLEET_LOCK_WAIT_SECONDS": "2", "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": ""}
+        started = time.monotonic()
         second = subprocess.run([sys.executable, str(CONTROLLER)], cwd=CONTROLLER.parent, env=env,
                                 capture_output=True, text=True, timeout=5)
+        elapsed = time.monotonic() - started
         self.assertEqual(second.returncode, 3)
+        self.assertGreaterEqual(elapsed, 2)
         self.assertIn("waiting for the previous controller to exit", second.stdout + second.stderr)
         holder.send_signal(signal.SIGTERM)
         self.assertEqual(holder.wait(timeout=12), 0)

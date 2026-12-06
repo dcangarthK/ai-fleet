@@ -19,15 +19,19 @@ from store import db
 
 
 class TandemAuditT2Tests(HandoffBase):
-    def setUp(self):
-        # These tests put tasks in 'capped' by hand and then continue or resume them. The controller's background
-        # poll_loop (task_run.poll_loop) runs continuation_sweep every tick, which would auto-continue the same
-        # capped task first and mark it handed off, so the test's own call got 409 "work moved to ..." or found
-        # no child. Stop the background sweep for this class; the tests call auto_continue/resume themselves.
-        sweep = patch.object(task_run, "continuation_sweep", AsyncMock(return_value=[]))
-        sweep.start()
-        self.addCleanup(sweep.stop)
-        super().setUp()
+    @classmethod
+    def setUpClass(cls):
+        # These tests put tasks in 'capped' by hand and then continue or resume them. Two background paths would
+        # act on the same task: continuation_sweep (task_run.py:501) and poll_task's capped branch (task_run.py:243),
+        # which auto-continues any task it saw 'working' when the tick started. Patch both before the client starts
+        # its lifespan, so the poll loop never runs the real functions and there is no in-flight tick to race.
+        cls._poll_task = patch.object(task_run, "poll_task", AsyncMock(return_value=None))
+        cls._poll_task.start()
+        cls.addClassCleanup(cls._poll_task.stop)
+        cls._sweep = patch.object(task_run, "continuation_sweep", AsyncMock(return_value=[]))
+        cls._sweep.start()
+        cls.addClassCleanup(cls._sweep.stop)
+        super().setUpClass()
 
     def test_continuation_keeps_original_prompt_and_messages_before_trimming_handoff(self):
         original = "original-" + "p" * 5_000

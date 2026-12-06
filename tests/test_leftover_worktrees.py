@@ -22,6 +22,7 @@ import task_state  # noqa: E402
 class Base(unittest.TestCase):
     def setUp(self):
         store.init_db()
+        leftover.reset_cache()
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(os.path.realpath(self.tmp.name))
         self.root = self.base / "worktrees"
@@ -84,6 +85,15 @@ class LeftoverStatus(Base):
         self.assertEqual(out, {"count": 0, "ids": []})
         self.assertEqual(len(logs.records), 1)
 
+    def test_a_database_that_cannot_be_opened_read_only_reports_nothing(self):
+        self.add_task("t-00000001", "done")
+        (self.root / "t-00000001").mkdir()
+        with mock.patch.object(store, "DB_PATH", self.base / "missing.db"):
+            with self.assertLogs("leftover", level="WARNING") as logs:
+                out = leftover.scan()
+        self.assertEqual(out, {"count": 0, "ids": []})
+        self.assertEqual(len(logs.records), 1)
+
     def test_the_call_changes_nothing_under_the_root(self):
         self.add_task("t-00000001", "done")
         self.add_task("t-00000002", "cancelled")
@@ -96,6 +106,26 @@ class LeftoverStatus(Base):
         after = {str(p): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
                  for p in sorted(self.root.rglob("*"))}
         self.assertEqual(after, before)
+
+
+class LeftoverCache(Base):
+    def setUp(self):
+        super().setUp()
+        self.now = 0.0
+        self.saved_clock = leftover.clock
+        leftover.clock = lambda: self.now
+        self.addCleanup(setattr, leftover, "clock", self.saved_clock)
+
+    def test_two_calls_inside_the_window_scan_once_and_after_it_scan_again(self):
+        self.add_task("t-00000001", "done")
+        (self.root / "t-00000001").mkdir()
+        with mock.patch.object(leftover.os, "scandir", wraps=leftover.os.scandir) as scandir:
+            self.assertEqual(self.status()["leftover_worktrees"]["count"], 1)
+            self.status()
+            self.assertEqual(scandir.call_count, 1)
+            self.now = leftover.CACHE_SECONDS + 1
+            self.assertEqual(self.status()["leftover_worktrees"]["count"], 1)
+            self.assertEqual(scandir.call_count, 2)
 
 
 if __name__ == "__main__":

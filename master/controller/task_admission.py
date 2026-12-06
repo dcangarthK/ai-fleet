@@ -121,28 +121,30 @@ def check_independence(t: "TaskIn", kind: str, agent: str, model: str | None, no
     """Ad-hoc review/test independence (docs/SPEC-live-monitor.md 6), after admission, on the resolved model. Raises
     400 on a match with a recorded builder, or an unresolvable model, unless waived; returns the waiver or None.
     The runner's reported default describes its fleet profile only: with no model named on any other profile the
-    model can't be resolved."""
-    if pipeline or kind not in INDEPENDENT_KINDS or not t.parent_id:
+    model can't be resolved. The builders are the parent's and, for an ad-hoc review_of review (no parent_id), the
+    reviewed task's (2026-12-06, found in Fable LOW-C)."""
+    review_of = getattr(t, "review_of", None)
+    if pipeline or kind not in INDEPENDENT_KINDS or not (t.parent_id or review_of):
         return None
+    import handoff  # local import: handoff builds on this module
+    builders = handoff.builders_for(t.parent_id, review_of)
     if agent == "opencode":  # never waivable: DeepSeek doesn't review or test its own builds
-        import handoff
-        if any(a == "opencode" for a, _ in handoff.build_attempts(t.parent_id)):
+        if any(a == "opencode" for a, _ in builders):
             raise HTTPException(400, "independence: opencode built this work, so opencode can't review or test it, "
                                      "waiver or not; use Claude (or Codex for security-sensitive work)")
     if t.independence == "waived":
         import redaction  # local import: keeps this module's imports as they were
         reason = " ".join(redaction.redact(t.independence_reason or "", strict=True).split())
         return {"waived": True, "reason": reason[:300]}
-    import handoff  # local import: handoff builds on this module
     resolved = model or (budget.node_default_model(agent, node["id"])
                          if agent in budget.PAID_AGENTS and (profile or "fleet") == "fleet" else None)
     if not resolved:
         raise HTTPException(400, f"independence: can't tell which {agent} model this {kind} would run, so it can't be "
                                  "checked against the builders; name a model, or set independence 'waived' with a reason")
-    if agent == "opencode" and any(a == "opencode" for a, _ in handoff.build_attempts(t.parent_id)):
+    if agent == "opencode" and any(a == "opencode" for a, _ in builders):
         raise HTTPException(400, "independence: opencode built this work, so opencode can't review or test it; "
                                  "use Claude (or Codex for security-sensitive work)")
-    if (agent, resolved) in handoff.build_attempts(t.parent_id):
+    if (agent, resolved) in builders:
         raise HTTPException(400, f"independence: {agent}:{resolved} built this work, so it can't {kind} it; use another "
                                  "model, or set independence 'waived' with a reason (shown to the owner)")
     return None

@@ -45,6 +45,7 @@ import grounding  # noqa: E402
 import handoff  # noqa: E402
 import live  # noqa: E402
 import leader  # noqa: E402
+import leftover  # noqa: E402
 import loopheal  # noqa: E402
 import instructions as fleet_instructions  # noqa: E402
 import pipeline as pipeline_machine  # noqa: E402
@@ -2819,7 +2820,8 @@ def fleet_state() -> dict:
         role["params"] = _json(role.get("params"), {})
         role["routed"] = None if role["routed"] is None else bool(role["routed"])
     return {"nodes": nodes, "assignments": roles, "roles": role_info,
-            "max_fails": MAX_FAILS, "modes": tasks.MODES, "budget": budget.status()}
+            "max_fails": MAX_FAILS, "modes": tasks.MODES, "budget": budget.status(),
+            "leftover_worktrees": leftover.scan()}
 
 
 @app.get("/api/fleet")

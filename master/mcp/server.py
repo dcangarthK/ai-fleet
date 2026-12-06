@@ -445,7 +445,8 @@ def _mcp_info() -> dict:
 def fleet_status(full: bool = False) -> str:
     """The fleet at a glance: each node's state, health, engine and effective ceiling, the routed role
     assignments, and `budget.models` — each paid model's budget status (ok / limited (limited_until) / soft at
-    its soft daily budget), running vs max_concurrent and today's fleet tokens.
+    its soft daily budget), running vs max_concurrent and today's fleet tokens. `leftover_worktrees` is the count
+    and first ten ids of worktrees whose task is done or cancelled, or has no task row (read-only).
 
     `mcp` says whether this running bridge is older than master/mcp/server.py on disk (`stale`), so a tool that
     lacks a parameter the rules name is reported, not worked around (docs/SPEC-session-audit-2026-12-05-fixes.md U6).
@@ -474,6 +475,7 @@ def fleet_status(full: bool = False) -> str:
     assignments = [{k: a.get(k) for k in ("role", "model", "engine", "node", "state", "route_reason")}
                    for a in (state.get("assignments") or []) if a.get("routed")]
     return json.dumps({"nodes": nodes, "assignments": assignments, "budget": state.get("budget"), "mcp": info,
+                       "leftover_worktrees": state.get("leftover_worktrees"),
                        "trimmed": "node inventory, model lists and unrouted roles omitted; full=True for all"},
                       separators=(",", ":"))
 

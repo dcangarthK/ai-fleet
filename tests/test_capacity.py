@@ -258,12 +258,16 @@ class SlotRerouteTickTests(CapacityBase):
     """docs/SPEC-slot-reroute-2026-12-06.md Q5 (AC9-AC11): a task already queued for a Sonnet slot moves to another
     model of the same agent when that model has a free slot. Sonnet allows one run per account here."""
 
-    def setUp(self):
-        super().setUp()
-        self.real_tick = capacity.tick
-        idle = unittest.mock.patch.object(capacity, "tick", unittest.mock.AsyncMock(return_value=None))
-        idle.start()  # the app's own poll must not act before the test calls the tick it is about
-        self.addCleanup(idle.stop)
+    @classmethod
+    def setUpClass(cls):
+        # These tests drive capacity.slot_reroute_tick themselves. The app's poll loop calls capacity.tick every
+        # POLL_SECONDS; patch it before the client starts its lifespan so no background tick (not even one already
+        # in flight from the previous class) can move a queued task while the test sets up its own.
+        cls._idle_tick = unittest.mock.patch.object(
+            capacity, "tick", unittest.mock.AsyncMock(return_value=None))
+        cls._idle_tick.start()
+        cls.addClassCleanup(cls._idle_tick.stop)
+        super().setUpClass()
 
     def switch_on(self, targets=("claude:" + OPUS,), **limits):
         self.put_rules(handoff_rules(limits__on_limit="fallback", limits__on_slot_full="fallback",

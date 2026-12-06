@@ -1341,14 +1341,16 @@ def first_fallback(rules: dict, place, *, key: str, kind: str, origin_kind: str 
 
 def admit(*, agent: str, model: str | None, kind: str, effort: str | None, override: bool, failures: int = 0,
           now: float | None = None, node_id: str | None = None, origin_kind: str | None = None,
-          accounts_for=None, reroute: bool = True, forbidden=None, repo: str | None = None) -> dict:
+          accounts_for=None, reroute: bool = True, forbidden=None, repo: str | None = None,
+          read_only: bool = False) -> dict:
     """Decide how a new task may run. Raises Refusal for a 400/409; otherwise returns the (possibly rerouted)
     agent/model, its rules key, the effort, the account it should run on, and whether it must wait (queued) and why.
 
     `accounts_for(agent)` lists the accounts that agent's task may use, in preference order (limits and concurrency
     are per account); without it there is one account and the whole fleet's state counts. `reroute=False` (a resume
     of an existing session) never moves the work to a fallback model. `forbidden` holds (agent, model) pairs a
-    fallback may never be (model None: any model of that agent), e.g. a reviewer must not become a builder."""
+    fallback may never be (model None: any model of that agent), e.g. a reviewer must not become a builder.
+    `read_only=True` (a dry run) makes the same decision but emits nothing, e.g. no soft-budget notice."""
     now = time.time() if now is None else now
     rules = current_rules()
     snapshots: dict = {}
@@ -1446,7 +1448,7 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
             if not rerouted:
                 decision.update(account=wait_account if watched else decision["account"], wait="limit", reason=why,
                                 until=until, not_before=until if watched else None)
-        if decision["key"]:
+        if decision["key"] and not read_only:
             maybe_soft_notice(rules, decision["key"], now)
     if not effort and (_is_opus(decision["agent"], decision["model"]) or _is_opus(decision["agent"], decision["key"])):
         # No effort named: Opus gets a moderate default by kind, never an implicit high (also after a reroute).

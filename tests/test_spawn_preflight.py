@@ -4,6 +4,7 @@ Run this file in its own process (scripts/gate.sh convention):
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_spawn_preflight.py
 """
 import asyncio
+import copy
 import json
 import os
 import sqlite3
@@ -18,6 +19,7 @@ from fastapi.testclient import TestClient
 from tests.test_controller import FakeRunner, W, reset_limits, unmetered_claude_rules, wait_for
 from tests.test_tasks_lineage import fresh_loop_state
 
+import budget
 import controller
 import tasks
 from store import db
@@ -306,8 +308,9 @@ class DryRun(Base):
         body = r.json()
         self.assertEqual({k: body[k] for k in ("dry_run", "ok", "checked", "not_checked", "contract_block")},
                          {"dry_run": True, "ok": True,
-                          "checked": ["work_item", "repo", "duplicate", "allowed_roots", "supersedes"],
-                          "not_checked": ["budget", "placement"], "contract_block": True})
+                          "checked": ["work_item", "repo", "duplicate", "allowed_roots", "supersedes",
+                                      "kind", "mode", "budget", "placement"],
+                          "not_checked": ["start"], "contract_block": True})
         self.assertGreater(body["prompt_bytes"], len("Build the greeting module"))
         self.assert_untouched(before)
 
@@ -329,6 +332,103 @@ class DryRun(Base):
             real = self.spawn(**case)
             self.assertEqual((dry.status_code, dry.json()), (real.status_code, real.json()), case)
             self.assertIn(dry.status_code, (400, 409))
+
+
+class V5RefusalsAgree(Base):
+    """V5 (docs/SPEC-audit-7e4448ff-fixes.md 3.1, 3.4): a refusal names valid values, and a dry run reaches the same
+    admission and placement refusals as the real spawn without writing anything."""
+
+    def test_stage_refusal_names_an_example(self):
+        r = self.spawn(stage="Wave 1")
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn('e.g. "wave-1-build"', r.json()["detail"])
+
+    def test_each_spawn_refusal_is_the_same_on_a_dry_run(self):
+        cases = {
+            "agent": {"agent": "bogus"},
+            "agent-auto-model": {"agent": "auto", "model": "claude-sonnet-5-5"},
+            "mode": {"mode": "bogus"},
+            "kind": {"kind": "bogus"},
+            "stage": {"stage": "Bad Stage"},
+            "gate-mode": {"mode": "read-only"},
+            "ollama-model": {"agent": "ollama"},
+            "trusted-bypass": {"agent": "ollama", "model": "llama3", "trusted_bypass": True},
+            "trusted-bypass-denied": {"trusted_bypass": True},
+            "link": {"link": "bogus"},
+            "link-reason": {"link_reason": "retry"},
+            "continue-job": {"continue_job": "t-00000000"},
+            "role": {"role": "Bad Role"},
+            "profile": {"agent": "ollama", "model": "llama3", "profile": "fleet"},
+            "independence": {"independence": "yes"},
+            "independence-waived": {"independence": "waived"},
+            "auto-approve": {"policy": {"auto_approve": {"agents": ["claude"], "full_mode": True}}},
+            "effort": {"effort": "extreme"},
+            "origin-kind": {"origin_kind": "review"},
+            "lead": {"kind": "lead", "model": "claude-haiku-4-5"},
+            "model-auto-no-kind": {"model": "auto", "kind": None, "gate": None},
+            "audit-mode": {"kind": "audit", "mode": "auto-edit"},
+            "map-mode": {"agent": "opencode", "kind": "map", "mode": "auto-edit", "gate": None, "paths": ["x"]},
+            "map-paths": {"agent": "opencode", "kind": "map", "mode": "read-only", "gate": None},
+            "opencode-free": {"agent": "opencode", "model": "deepseek-free", "no_gate_reason": "x"},
+            "opencode-mode": {"agent": "opencode", "model": "deepseek-v4.1-flash", "mode": "read-only"},
+            "map-budget": {"kind": "map", "gate": None, "mode": "read-only", "worktree": False, "paths": ["x"]},
+            "check-budget": {"kind": "check"},
+            "review-of-unknown": {"kind": "review", "mode": "read-only", "worktree": False, "gate": None,
+                                  "review_of": "t-00000000"},
+            "placement": {"node": "no-such-node"},
+            "unknown-parent": {"parent_id": "t-00000000", "link": "review", "kind": "review", "mode": "read-only",
+                               "worktree": False, "gate": None},
+            "unknown-replaces": {"replaces": "t-00000000", "kind": "fix", "gate": "pytest"},
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                before = counts()
+                dry = self.spawn(dry_run=True, **body)
+                self.assertEqual(counts(), before, name)  # a refused dry run writes nothing
+                real = self.spawn(**body)
+                self.assertGreaterEqual(dry.status_code, 400, name)
+                self.assertEqual((dry.status_code, dry.json()), (real.status_code, real.json()), name)
+
+    def test_dry_run_runs_the_placement_choice(self):
+        before = counts()
+        r = self.spawn(node="no-such-node", dry_run=True)
+        self.assertEqual(r.status_code, 404, r.text)
+        self.assertIn("unknown node", r.json()["detail"])
+        self.assertEqual(counts(), before)
+
+    def put_rules(self, body):
+        r = self.c.put("/api/budget/rules", json={"body": body}, headers=W)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def soft_events(self) -> int:
+        with db() as c:
+            return c.execute("SELECT COUNT(*) FROM events WHERE type='budget.soft'").fetchone()[0]
+
+    def drop_soft_fixture(self):
+        with db() as c:
+            c.execute("DELETE FROM agent_usage WHERE task_id='t-v5-soft'")
+            c.execute("DELETE FROM events WHERE type='budget.soft'")
+
+    def test_dry_run_at_the_soft_budget_writes_nothing_and_the_real_spawn_still_warns(self):
+        saved = copy.deepcopy(budget.current_rules())
+        body = copy.deepcopy(saved)
+        body["models"]["claude:claude-sonnet-*"]["daily_tokens_soft"] = 1
+        self.put_rules(body)
+        self.addCleanup(self.put_rules, saved)
+        with db() as c:
+            c.execute("INSERT INTO agent_usage (ts,task_id,run,agent,model,kind,input,output,cached,outcome) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (time.time(), "t-v5-soft", 1, "claude", "claude-sonnet-5-5", "build", 10, 0, 0, "ok"))
+            c.execute("DELETE FROM events WHERE type='budget.soft'")
+        self.addCleanup(self.drop_soft_fixture)
+        before = counts()
+        dry = self.spawn(dry_run=True)
+        self.assertEqual(dry.status_code, 200, dry.text)
+        self.assertEqual(counts(), before)  # no task row, no event, no counter change
+        self.assertEqual(self.soft_events(), 0)
+        real = self.spawn()
+        self.assertEqual(real.status_code, 200, real.text)
+        self.assertEqual(self.soft_events(), 1)  # the real spawn still warns as before
 
 
 class AllowedRoots(Base):

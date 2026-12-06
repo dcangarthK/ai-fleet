@@ -549,7 +549,7 @@ ALERT_TYPES = ("task.awaiting_approval", "task.blocked", "task.failed", "budget.
                "budget.limit_unrecognised", "node.swap_high", "node.disk_low", "node.runner_offline",
                "task.escalated", "task.overrun", "task.stall_alert",
                "service.alert", "service.restart_failed",
-               "fleet.disk_low", "fleet.db_integrity")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time
+               "fleet.disk_low", "fleet.db_integrity", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt
 
 
 TASK_ALERT_STATE = {"task.failed": "failed", "task.blocked": "blocked", "task.awaiting_approval": "awaiting_approval",
@@ -644,6 +644,13 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                     pass  # the stored rules are invalid now, and this event is for that version
                 else:
                     by = "rules_valid"
+            elif r["type"] == "leader.breaker":  # U1.3: open while the halt is ahead, resolved once it expires
+                if ("leader.breaker",) in seen:
+                    continue
+                seen.add(("leader.breaker",))
+                until = data.get("until")
+                if not isinstance(until, (int, float)) or now > until:
+                    by = "breaker_expired"
             elif r["type"] in ("fleet.disk_low", "fleet.db_integrity"):  # T3/S5: open until the guard reports it cleared
                 if (r["type"],) in seen:
                     continue

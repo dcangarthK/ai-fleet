@@ -99,7 +99,10 @@ CREATE TABLE IF NOT EXISTS decisions (
 CREATE INDEX IF NOT EXISTS decisions_task ON decisions (task_id);
 CREATE TABLE IF NOT EXISTS leader (
     id INTEGER PRIMARY KEY CHECK (id=1), account TEXT, model TEXT, since REAL, session_task_id TEXT,
-    not_before REAL, plan_revision INTEGER DEFAULT 0, halted INTEGER NOT NULL DEFAULT 0);
+    not_before REAL, plan_revision INTEGER DEFAULT 0, halted INTEGER NOT NULL DEFAULT 0,
+    -- docs/SPEC-session-audit-2026-12-05-fixes.md U1: per-account breaker JSON, the creation log the whole-leader
+    -- breaker counts, the halt time, and (U10) the owner's hold switch.
+    breakers TEXT, lead_creations TEXT, breaker_until REAL, hold_until REAL, hold_reason TEXT);
 """
 
 # Columns added after the first release; ALTERed in on startup for existing databases.
@@ -161,7 +164,11 @@ MIGRATIONS = {
     "leader": {"plan_revision": "INTEGER DEFAULT 0", "halted": "INTEGER NOT NULL DEFAULT 0",
                # docs/SPEC-leader-item-choice.md M2, M3: the item the last lead was started for and its revision,
                # a JSON log of recent leads ({id, item, at}), and the item an escalation was already sent for
-               "lead_item": "TEXT", "lead_item_revision": "INTEGER", "lead_log": "TEXT", "cap_item": "TEXT"},
+               "lead_item": "TEXT", "lead_item_revision": "INTEGER", "lead_log": "TEXT", "cap_item": "TEXT",
+               # docs/SPEC-session-audit-2026-12-05-fixes.md U1, U10: per-account breaker state, the creation log
+               # the whole-leader breaker counts, the halt time, and the owner's hold switch
+               "breakers": "TEXT", "lead_creations": "TEXT", "breaker_until": "REAL",
+               "hold_until": "REAL", "hold_reason": "TEXT"},
 }
 
 

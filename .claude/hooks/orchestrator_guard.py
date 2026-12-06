@@ -30,8 +30,6 @@ BRANCH_RE = re.compile(r"^(?:refs/heads/)?(fleet/(t-[A-Za-z0-9-]+))$")
 FALLBACK_RE = re.compile(r"\bmerge\b.*?(fleet/(t-[A-Za-z0-9-]+))")
 CHAIN_RE = re.compile(r"&&|\|\||[;|\n]")
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
-WAIVER_RE = re.compile(r"(?:^|\s)FLEET_GATE_WAIVER=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
-REVIEW_WAIVER_RE = re.compile(r"(?:^|\s)FLEET_REVIEW_WAIVER=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
 RELEASE_RE = re.compile(r"(?:^|\s)FLEET_CLAIM_RELEASE=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
 
 
@@ -305,14 +303,24 @@ def handle_spawn(payload: dict, sid: str) -> int:
     return 0
 
 
-def waiver(command: str) -> str | None:
-    found = WAIVER_RE.search(command)
-    return next((part for part in found.groups() if part is not None), None) if found else None
-
-
-def review_waiver(command: str) -> str | None:
-    found = REVIEW_WAIVER_RE.search(command)
-    return next((part for part in found.groups() if part is not None), None) if found else None
+def waivers(command: str) -> tuple[str | None, str | None]:
+    """Read non-blank waiver assignments only before the command word of a merge segment."""
+    try:
+        for segment in CHAIN_RE.split(command):
+            tokens = shlex.split(segment)
+            if not _merge_in_tokens(tokens):
+                continue
+            found = {}
+            for token in tokens:
+                if "=" not in token:
+                    break
+                name, value = token.split("=", 1)
+                if name in {"FLEET_GATE_WAIVER", "FLEET_REVIEW_WAIVER"} and value.strip():
+                    found[name] = value.strip()
+            return found.get("FLEET_GATE_WAIVER"), found.get("FLEET_REVIEW_WAIVER")
+    except ValueError:
+        pass
+    return None, None
 
 
 def release_item(command: str) -> str | None:
@@ -478,7 +486,7 @@ def handle_merge(payload: dict, sid: str) -> int:
         if record.get("repo") == repo and record.get("work_item") == item:
             return fencing_message(item, current_claim[0], current_claim[2].get("since"))
         return claimant_message(item, repo, current_claim[0], current_claim[1], now)
-    reason, review_reason = waiver(command), review_waiver(command)
+    reason, review_reason = waivers(command)
     if not reason and task is not None:
         if gate_state(task) != "passed":
             return message(f"gate did not pass for {task_id}", 2)
@@ -521,9 +529,13 @@ def handle_merge(payload: dict, sid: str) -> int:
         save_state(state)
     if reason:
         record_waiver(task_id, reason)
-        return message("gate waiver recorded")
     if review_reason:
         record_waiver(task_id, review_reason)
+    if reason and review_reason:
+        return message("gate and review waivers recorded")
+    if reason:
+        return message("gate waiver recorded")
+    if review_reason:
         return message("review waiver recorded")
     if task is None:
         return message("controller unavailable; allowing merge", context_event="PreToolUse")

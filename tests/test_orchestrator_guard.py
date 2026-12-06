@@ -283,7 +283,7 @@ class OrchestratorGuardTests(unittest.TestCase):
                                  task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1",
                                        "review": {"verdict": "APPROVE", "by": "t-review", "commit": "x"}})
         self.assertEqual(code, 0)
-        self.assertIn("gate waiver recorded", output)
+        self.assertIn("gate and review waivers recorded", output)
         self.assertIn("approved recovery", (self.home / ".ai-fleet" / "merge-waivers.log").read_text())
 
     def test_allows_branch_behind_main_with_warning(self):
@@ -387,6 +387,49 @@ class OrchestratorGuardTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("review waiver recorded", output)
         self.assertIn("review ran in session", (self.home / ".ai-fleet" / "merge-waivers.log").read_text())
+
+    def test_empty_or_blank_review_waiver_is_refused(self):
+        repo, head = self.task_repo()
+        task = {"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1",
+                "review": {"verdict": "none", "by": "t-review", "commit": head}}
+
+        for waiver in ('FLEET_REVIEW_WAIVER= git merge fleet/t-1', 'FLEET_REVIEW_WAIVER=" " git merge fleet/t-1'):
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": waiver},
+                                      "cwd": str(repo)}, task=task)
+
+            self.assertEqual(code, 2)
+            self.assertIn("review verdict is none", output)
+
+    def test_review_waiver_inside_a_commit_message_is_refused(self):
+        repo, head = self.task_repo()
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash", "tool_input": {
+            "command": 'git merge -m "FLEET_REVIEW_WAIVER=not-a-waiver" fleet/t-1'}, "cwd": str(repo)},
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1",
+                                       "review": {"verdict": "none", "by": "t-review", "commit": head}})
+
+        self.assertEqual(code, 2)
+        self.assertIn("review verdict is none", output)
+
+    def test_review_waiver_does_not_waive_a_failed_gate(self):
+        repo, _head = self.task_repo()
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_REVIEW_WAIVER="review ran" git merge fleet/t-1'}, "cwd": str(repo)},
+                                 task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1"})
+
+        self.assertEqual(code, 2)
+        self.assertIn("gate did not pass", output)
+
+    def test_both_waivers_are_recorded(self):
+        repo, _head = self.task_repo()
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="gate reason" FLEET_REVIEW_WAIVER="review reason" git merge fleet/t-1'},
+                                 "cwd": str(repo)}, task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1"})
+
+        self.assertEqual(code, 0)
+        self.assertIn("gate and review waivers recorded", output)
+        records = (self.home / ".ai-fleet" / "merge-waivers.log").read_text()
+        self.assertIn("gate reason", records)
+        self.assertIn("review reason", records)
 
     def test_refuses_unknown_gate_commit(self):
         repo, _head = self.task_repo()

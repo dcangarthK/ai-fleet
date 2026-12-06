@@ -3,6 +3,7 @@
 Moved out of tasks.py unchanged; see "Code layout" in docs/SPEC-agent-tasks.md.
 """
 import json
+import logging
 import os
 import re
 import secrets
@@ -29,18 +30,27 @@ import task_run
 # Mirrors the runner limit at nodes/runner.py:3403 (instructions <= 32 KB); keep the two numbers equal.
 RUNNER_INSTRUCTIONS_LIMIT = 32 * 1024
 REPLACE_REASONS = ("retry", "handoff", "reroute", "requeue")
+log = logging.getLogger(__name__)
 
 
 def reviewed_branch_head(cwd: str | None, branch: str | None) -> str | None:
     """Return the reviewed branch's tip at review spawn, or None when it cannot be proven."""
     if not isinstance(cwd, str) or not cwd or not isinstance(branch, str) or not branch:
+        log.warning("reviewed commit capture failed")
         return None
     try:
         result = subprocess.run(["git", "-C", cwd, "rev-parse", "--verify", "--quiet", branch],
                                 capture_output=True, text=True, timeout=0.4)
-        return result.stdout.strip() if result.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.TimeoutExpired:
+        log.warning("reviewed commit capture timed out")
         return None
+    except OSError:
+        log.warning("reviewed commit capture failed")
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        log.warning("reviewed commit capture failed")
+        return None
+    return result.stdout.strip()
 
 
 class TaskIn(BaseModel):

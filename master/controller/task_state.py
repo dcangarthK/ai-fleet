@@ -37,7 +37,9 @@ CONTINUATION_PROMPT_MAX = 16384  # T2, 2026-12-05 Tandem audit: bytes
 SETTLED = {"review", "failed", "blocked", "interrupted", "done", "cancelled", "capped"}  # capped: Part H, not a failure
 RESUMABLE = {"review", "failed", "blocked", "interrupted", "capped"}
 REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}
-REVIEW_VERDICT_RE = re.compile(r"^\s*(?:[-*#>]\s*)?\**verdict\**\s*:\s*(APPROVE|CHANGES)\b", re.I)
+REVIEW_VERDICT_RE = re.compile(r"^\s*(?:[-*#>]\s*)?\**verdict\**\s*:\s*"
+                               r"(APPROVE[D]?|CHANGES|REQUEST_CHANGES|LGTM|REJECT)\s*$", re.I)
+BARE_REVIEW_VERDICT_RE = re.compile(r"^\s*\**(APPROVE[D]?|CHANGES|REQUEST_CHANGES|LGTM|REJECT)\**\s*$", re.I)
 
 _locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
@@ -105,7 +107,7 @@ def transition(task: dict, expected: set[str], state: str, *, where_node: str | 
         if fields.get("failure_reason"):
             data["failure_reason"] = fields["failure_reason"]
         emit(task["id"], f"task.{state}", data)
-    if moved and state in SETTLED:
+    if moved and task["state"] in ACTIVE and state in SETTLED:
         record_review({**task, **fields})
     if moved and state in ("review", "done"):
         auto_resolve(task["id"])
@@ -119,17 +121,20 @@ def record_review(task: dict) -> None:
     reviewed_id = task.get("review_of") or task.get("parent_id")
     if not isinstance(reviewed_id, str) or not reviewed_id:
         return
-    result = task.get("result")
-    verdict = "none"
-    if isinstance(result, str):
-        for line in result.splitlines():
-            found = REVIEW_VERDICT_RE.match(line)
-            if found:
-                verdict = found.group(1).upper()
-                break
+    verdict = review_verdict(task.get("result"))
     record = {"verdict": verdict, "by": task["id"], "commit": task.get("reviewed_commit")}
     with db() as c:
         c.execute("UPDATE tasks SET review=?, updated_at=? WHERE id=?", (json.dumps(record), time.time(), reviewed_id))
+
+
+def review_verdict(result: object) -> str:
+    """Map only the first non-empty review line to the merge guard's verdict vocabulary."""
+    first = next((line for line in result.splitlines() if line.strip()), "") if isinstance(result, str) else ""
+    found = REVIEW_VERDICT_RE.match(first) or BARE_REVIEW_VERDICT_RE.match(first)
+    if not found:
+        return "none"
+    token = found.group(1).upper()
+    return "APPROVE" if token in {"APPROVE", "APPROVED", "LGTM"} else "CHANGES"
 
 
 def lineage_rows(c, root_id: str) -> dict[str, dict]:

@@ -38,6 +38,45 @@ class ReviewRecordTests(HandoffBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["review"], {"verdict": "none", "by": review["id"], "commit": "c" * 40})
 
+    def test_completing_an_old_review_does_not_replace_a_newer_verdict(self):
+        source = self.build()
+        old = self.review(source["id"], "VERDICT: APPROVE", "a" * 40)
+        latest = self.review(source["id"], "VERDICT: CHANGES", "a" * 40)
+
+        completed = self.c.post(f"/api/tasks/{old['id']}/complete")
+        response = self.c.get(f"/api/tasks/{source['id']}")
+
+        self.assertEqual(completed.status_code, 200)
+        self.assertEqual(response.json()["review"], {"verdict": "CHANGES", "by": latest["id"], "commit": "a" * 40})
+
+    def test_first_non_empty_bare_approve_verdict_is_recorded(self):
+        source = self.build()
+        review = self.review(source["id"], "\nAPPROVE\nDetails follow.", "d" * 40)
+
+        self.assertEqual(self.get(source["id"])["review"],
+                         {"verdict": "APPROVE", "by": review["id"], "commit": "d" * 40})
+
+    def test_bold_verdict_line_is_recorded(self):
+        source = self.build()
+        review = self.review(source["id"], "**Verdict:** APPROVE", "e" * 40)
+
+        self.assertEqual(self.get(source["id"])["review"],
+                         {"verdict": "APPROVE", "by": review["id"], "commit": "e" * 40})
+
+    def test_verdict_with_trailing_words_is_not_recorded(self):
+        source = self.build()
+        review = self.review(source["id"], "Verdict: approve after fixes", "f" * 40)
+
+        self.assertEqual(self.get(source["id"])["review"],
+                         {"verdict": "none", "by": review["id"], "commit": "f" * 40})
+
+    def test_verdict_below_the_first_non_empty_line_is_not_recorded(self):
+        source = self.build()
+        review = self.review(source["id"], "Summary first\n> Verdict: APPROVE", "g" * 40)
+
+        self.assertEqual(self.get(source["id"])["review"],
+                         {"verdict": "none", "by": review["id"], "commit": "g" * 40})
+
 
 if __name__ == "__main__":
     unittest.main()

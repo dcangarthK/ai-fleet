@@ -318,6 +318,7 @@ _APPROVE_RE = re.compile(r"approve|lgtm|\bpass|\bok\b|no (issues|findings)", re.
 _GATE_RE = re.compile(r"^(Ran \d+ tests?\b|OK\b|FAILED\b)")
 _FAILING_RE = re.compile(r"^(FAIL|ERROR): ")
 ACTIVE_STATES = {"queued", "awaiting_approval", "starting", "working"}  # tasks.ACTIVE
+REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}  # V3.2: a settled one always has a verdict
 RESULT_TAIL = 1500  # chars of result kept when nothing review-shaped was found
 GATE_TAIL_LINES = 10  # lines of gate output kept when a failed gate has no recognised summary
 
@@ -393,7 +394,9 @@ def trim_task(t: dict) -> dict:
     if t.get("denials"):
         out["denials"] = sorted({d.get("tool_name") or d.get("tool") or "?" if isinstance(d, dict) else str(d)
                                  for d in t["denials"]})
-    if t.get("state") == "capped" and not verdict:
+    if not verdict and t.get("kind") in REVIEW_KINDS and t.get("state") not in ACTIVE_STATES:
+        verdict = "none"  # V3.2: a settled review with no verdict line is "none", never an empty string
+    elif t.get("state") == "capped" and not verdict:
         verdict = "capped: no verdict"  # a cap is not an approval: say so instead of an empty line
     out |= {"verdict": verdict, "findings": ["\n".join(b) for b in findings], "gate": gate}
     # A failed task that the controller already handed off is not yours to respawn: show where its work went,
@@ -753,11 +756,15 @@ def wait_tasks(ids: list[str], timeout_seconds: int = 600, any_of: bool = False,
         listed = data.get("tasks") if isinstance(data.get("tasks"), list) else None
         records = [_full_record(t) for t in listed] if listed is not None else None
         if records is not None:
-            records = [_follow_replaced(t) for t in records]
+            records = [_follow_replaced(t, set(ids)) for t in records]
             watch = [t["id"] for t in records if t.get("id")] + [i for i in watch if i not in {t.get("id") for t in records}]
             records = [_mark_stuck(_queued_row(t)) for t in records]
+            records = _answer_every_id(ids, records)  # V3.1: a dropped id is answered, never missing
             if data.get("timed_out"):  # the short poll ended: settled by stuck/follow, or look again
                 data["timed_out"] = not _wait_done(records, any_of) and time.monotonic() >= deadline
+        elif ids:  # no task list at all: still answer for every id asked for
+            records = _answer_every_id(ids, [])
+            data["tasks"] = records
         pending = records is not None and not data.get("timed_out") and not _wait_done(records, any_of)
         if pending and cursor is not None and time.monotonic() < deadline \
                 and _await_task_event(watch, cursor, min(deadline - time.monotonic(), STUCK_POLL_SECONDS)):
@@ -767,7 +774,7 @@ def wait_tasks(ids: list[str], timeout_seconds: int = 600, any_of: bool = False,
         if pending:
             data["timed_out"] = True  # only scheduled resumes were left when the time ran out
         if _trim_on(full) and records is not None:
-            data["tasks"] = [trim_task(t) for t in records]
+            data["tasks"] = [t if t.get("state") == "unknown" else trim_task(t) for t in records]
         return _dumps(data)
 
 
@@ -791,13 +798,16 @@ def _successor_id(t: dict) -> str | None:
     return None
 
 
-def _follow_replaced(t: dict) -> dict:
-    """Follow replaced_by / handoff links to the newest task (at most 5 hops); the result shows both ids."""
+def _follow_replaced(t: dict, watched: set[str] | None = None) -> dict:
+    """Follow replaced_by / handoff links to the newest task (at most 5 hops); the result shows both ids.
+    A successor that is also asked for keeps its own entry, so `watched` stops the follow there."""
     current, origin = t, t.get("id")
     for _ in range(5):
         nxt = _successor_id(current)
         if not nxt or nxt == current.get("id"):
             break
+        if watched and nxt != origin and nxt in watched:
+            break  # the caller asked for the successor too: it answers for itself (V3.1)
         try:
             newer = json.loads(_controller("GET", f"/api/tasks/{_q(nxt)}"))
         except ValueError:
@@ -808,6 +818,18 @@ def _follow_replaced(t: dict) -> dict:
     if current is t:
         return t
     return {**current, "replaces": origin}
+
+
+UNKNOWN_ROW_REASON = "not returned by the controller"
+
+
+def _answer_every_id(ids: list[str], records: list[dict]) -> list[dict]:
+    """V3.1: one entry for every id asked for. An id the controller did not return (and no followed record
+    names in `replaces`) gets an unknown row, so the answer's states are never empty when ids were given."""
+    covered = {str(t.get("id")) for t in records if t.get("id")}
+    covered |= {str(t.get("replaces")) for t in records if t.get("replaces")}
+    missing = [i for i in dict.fromkeys(ids) if i not in covered]
+    return records + [{"id": i, "state": "unknown", "reason": UNKNOWN_ROW_REASON} for i in missing]
 
 
 def _queued_row(t: dict) -> dict:

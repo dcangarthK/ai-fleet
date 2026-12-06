@@ -2260,22 +2260,26 @@ async def poll_pipeline(pipeline_id: str) -> None:
                                                        "task_id": review_task["id"], "reason": reason})
 
 
+async def _pipeline_pass() -> None:
+    try:
+        with db() as c:
+            ids = [row[0] for row in c.execute(
+                "SELECT id FROM pipelines WHERE state IN ('building','reviewing','resolving','review_waiting') "
+                "ORDER BY created_at, rowid")]
+    except Exception as exc:
+        print(f"pipeline poll failed: {exc!r}")
+        ids = []
+    for pipeline_id in ids:
+        try:
+            await poll_pipeline(pipeline_id)
+        except Exception as exc:
+            print(f"pipeline {pipeline_id} poll failed: {exc!r}")
+
+
 async def pipeline_loop() -> None:
     while True:
         with loopstats.measure("pipeline", POLL_SECONDS):
-            try:
-                with db() as c:
-                    ids = [row[0] for row in c.execute(
-                        "SELECT id FROM pipelines WHERE state IN ('building','reviewing','resolving','review_waiting') "
-                        "ORDER BY created_at, rowid")]
-            except Exception as exc:
-                print(f"pipeline poll failed: {exc!r}")
-                ids = []
-            for pipeline_id in ids:
-                try:
-                    await poll_pipeline(pipeline_id)
-                except Exception as exc:
-                    print(f"pipeline {pipeline_id} poll failed: {exc!r}")
+            await _pipeline_pass()
         await asyncio.sleep(POLL_SECONDS)
 
 
@@ -2594,21 +2598,25 @@ async def batch_tick(batch_id: str) -> None:
             events.emit(None, "batch.updated", {"id": batch_id, "state": b["state"]})
 
 
+async def _batch_pass() -> None:
+    try:
+        _ensure_batches()
+        with db() as c:
+            ids = [row[0] for row in c.execute("SELECT id FROM batches WHERE state!='done' ORDER BY created_at")]
+    except Exception as exc:
+        print(f"batch poll failed: {exc!r}")
+        ids = []
+    for batch_id in ids:
+        try:
+            await batch_tick(batch_id)
+        except Exception as exc:
+            print(f"batch {batch_id} poll failed: {exc!r}")
+
+
 async def batch_loop() -> None:
     while True:
         with loopstats.measure("batch", POLL_SECONDS):
-            try:
-                _ensure_batches()
-                with db() as c:
-                    ids = [row[0] for row in c.execute("SELECT id FROM batches WHERE state!='done' ORDER BY created_at")]
-            except Exception as exc:
-                print(f"batch poll failed: {exc!r}")
-                ids = []
-            for batch_id in ids:
-                try:
-                    await batch_tick(batch_id)
-                except Exception as exc:
-                    print(f"batch {batch_id} poll failed: {exc!r}")
+            await _batch_pass()
         await asyncio.sleep(POLL_SECONDS)
 
 

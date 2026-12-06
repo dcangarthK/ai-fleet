@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
+
 
 TMP = Path(tempfile.mkdtemp(prefix="fleet-idle-cpu-"))
 os.environ.update({"FLEET_DB": str(TMP / "fleet.db"), "FLEET_TASK_POLL_SECONDS": "0"})
@@ -45,21 +47,38 @@ def idle_fixture(path: Path) -> None:
         store.DB_PATH = previous_path
 
 
+def loop_snapshot(port: int, output_tail: str) -> dict:
+    try:
+        response = httpx.get(f"http://127.0.0.1:{port}/api/loops", timeout=5)
+    except httpx.HTTPError as exc:
+        raise AssertionError(f"GET /api/loops failed: {exc}: {output_tail}") from exc
+    if response.status_code != 200:
+        raise AssertionError(f"GET /api/loops returned {response.status_code}: {response.text[-500:]}")
+    snapshot = response.json()
+    for name in ("poll", "leader"):
+        if snapshot.get(name, {}).get("passes", 0) <= 0:
+            raise AssertionError(f"GET /api/loops has no {name} passes: {snapshot}")
+    return snapshot
+
+
 class LoopMeasurementTests(unittest.TestCase):
     def setUp(self):
         loopstats.reset()
 
     def test_snapshot_records_passes_and_total_seconds(self):
         clock = iter((0.0, 1.25))
-        with patch.object(loopstats, "CLOCK", lambda: next(clock)):
+        cpu_clock = iter((0.0, 0.5))
+        with patch.object(loopstats, "CLOCK", lambda: next(clock)), \
+                patch.object(loopstats, "CPU_CLOCK", lambda: next(cpu_clock)):
             with loopstats.measure("leader", 3):
                 pass
 
-        self.assertEqual(loopstats.snapshot()["leader"], {"passes": 1, "seconds": 1.25})
+        self.assertEqual(loopstats.snapshot()["leader"], {"passes": 1, "seconds": 1.25, "cpu_seconds": 0.5})
 
     def test_slow_loop_is_logged_once_per_minute(self):
         clock = iter((0.0, 4.0, 5.0, 9.0, 65.0, 69.0))
-        with patch.object(loopstats, "CLOCK", lambda: next(clock)), patch("builtins.print") as printed:
+        with patch.object(loopstats, "CLOCK", lambda: next(clock)), \
+                patch.object(loopstats, "CPU_CLOCK", return_value=0), patch("builtins.print") as printed:
             for _ in range(3):
                 with loopstats.measure("leader", 3):
                     pass
@@ -81,7 +100,8 @@ class LoopsRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(set(response.json()), set(loopstats.LOOPS))
-        self.assertTrue(all(value["passes"] >= 1 and value["seconds"] >= 0 for value in response.json().values()))
+        self.assertTrue(all(value["passes"] >= 1 and value["seconds"] >= 0 and value["cpu_seconds"] >= 0
+                            for value in response.json().values()))
 
 
 class IdleCpuTests(unittest.TestCase):
@@ -96,19 +116,36 @@ class IdleCpuTests(unittest.TestCase):
                                     "FLEET_PUBLIC_PORT": str(public_port), "FLEET_TASK_POLL_SECONDS": "3",
                                     "FLEET_POLL_SECONDS": "30", "PYTHONDONTWRITEBYTECODE": "1"}
         baseline = resource.getrusage(resource.RUSAGE_CHILDREN)
+        output_path = TMP / "controller-output.log"
+        output = output_path.open("w+")
         process = subprocess.Popen([sys.executable, str(CONTROLLER / "controller.py")], cwd=CONTROLLER,
-                                   env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                   env=environment, stdout=output, stderr=subprocess.STDOUT, text=True)
         try:
             time.sleep(30)
+            output.flush()
+            warmup_tail = output_path.read_text()[-500:]
+            self.assertIsNone(process.poll(), f"controller exited during warm-up: {warmup_tail}")
+            loop_snapshot(local_port, warmup_tail)
             started = time.monotonic()
             time.sleep(60)
             elapsed = time.monotonic() - started
+            output.flush()
+            measurement_tail = output_path.read_text()[-500:]
+            self.assertIsNone(process.poll(), f"controller exited during measurement: {measurement_tail}")
+            snapshot = loop_snapshot(local_port, measurement_tail)
         finally:
-            process.terminate()
-            _, stderr = process.communicate(timeout=15)
-            process.stdout.close()
-            process.stderr.close()
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            output.close()
+        tail = output_path.read_text()[-500:]
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         cpu_seconds = (usage.ru_utime + usage.ru_stime) - (baseline.ru_utime + baseline.ru_stime)
         percent = cpu_seconds / elapsed * 100
-        self.assertLess(percent, 10, f"idle CPU was {percent:.2f}%: {stderr[-500:]}")
+        print(f"controller idle CPU: {percent:.2f}%")
+        print(f"controller loops: {snapshot}")
+        self.assertLess(percent, 10, f"idle CPU was {percent:.2f}%: {tail}")

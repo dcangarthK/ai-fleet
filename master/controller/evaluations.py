@@ -292,9 +292,9 @@ async def worker() -> None:
         while True:
             with loopstats.measure("evaluations", 0.2):
                 run = _claim(connection)
-                if run:
-                    events.emit(None, "eval.running", {"id": run["id"], "model": run["model"], "node": run["node"]})
-                    await _run(run)
+            if run:
+                events.emit(None, "eval.running", {"id": run["id"], "model": run["model"], "node": run["node"]})
+                await _run(run)
             if not run:
                 await asyncio.sleep(0.2)
 

@@ -273,6 +273,13 @@ class ActivityTests(LiveBase):
                    "status": "running"} | body
         return self.c.post("/api/activity", json=payload, headers=W | {"X-Fleet-Scope": scope})
 
+    def test_unknown_account_label_lists_the_valid_labels(self):
+        r = self.post(account_label="nobody")
+        self.assertEqual(r.status_code, 400, r.text)
+        detail = r.json()["detail"]
+        self.assertIn("nobody", detail)
+        self.assertIn("spare", detail)  # a label the fixture's runner reports
+
     def test_scope_label_validation_redaction_cap(self):
         self.assertEqual(self.post(scope="view").status_code, 403)
         self.assertEqual(self.post(account_label="nobody").status_code, 400)

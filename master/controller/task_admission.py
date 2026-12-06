@@ -202,9 +202,10 @@ def _intel_view(rules: dict) -> tuple[dict, dict]:
     return headroom, load
 
 
-def auto_pick(t: "TaskIn") -> int | None:
+def auto_pick(t: "TaskIn", *, record: bool = True) -> int | None:
     """model="auto" (docs/SPEC-intelligent-controller.md R6): fill agent and model from intel.rank, record it.
-    Returns the intel_decisions row id (create_task attaches the task id once the task exists)."""
+    Returns the intel_decisions row id (create_task attaches the task id once the task exists). A dry run passes
+    record=False: it still chooses the model, but writes no intel decision."""
     kind = t.kind
     if not kind or kind not in budget.KINDS:
         raise HTTPException(400, f"model 'auto' needs a kind, one of {list(budget.KINDS)}")
@@ -231,6 +232,8 @@ def auto_pick(t: "TaskIn") -> int | None:
     if not pick:
         raise HTTPException(409, f"no eligible model can take a {kind} task now")
     t.agent, t.model = pick["agent"], pick["model"] or ("gpt-5.6-terra" if pick["agent"] == "codex" else None)
+    if not record:  # a dry run chooses the model but writes no intel decision
+        return None
     try:  # a decision-log failure never blocks task creation
         with db() as c:
             intel.ensure_schema(c)
@@ -322,8 +325,11 @@ def map_submit_checks(t: "TaskIn") -> None:
 
 WORK_ITEM_MAX = 128
 DUPLICATE_REASON_MAX = 300
-PREFLIGHT_CHECKED = ["work_item", "repo", "duplicate", "allowed_roots", "supersedes"]
-PREFLIGHT_NOT_CHECKED = ["budget", "placement"]
+# V5 (docs/SPEC-audit-7e4448ff-fixes.md 3): a dry run also runs the kind, mode, budget and placement checks, and
+# stops just before the task row and its launch. `not_checked` names only what it truly does not run.
+PREFLIGHT_CHECKED = ["work_item", "repo", "duplicate", "allowed_roots", "supersedes", "kind", "mode", "budget",
+                     "placement"]
+PREFLIGHT_NOT_CHECKED = ["start"]
 
 
 def _norm_repo(repo: str | None) -> str | None:
@@ -442,16 +448,17 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             and not (t.replaces or t.continue_job or pipeline)):
         raise HTTPException(400, "a build needs a gate profile, or no_gate_reason")
     checks = preflight(t)  # C6: before auto_pick and admission, so a refusal writes and logs nothing
-    if not t.dry_run:
-        import disk_guard
-        disk_guard.admission_check(requested_kind)  # T3: a nearly full disk refuses new build/fix/test/benchmark; running ones continue
-    if t.dry_run:
-        return {"dry_run": True, "ok": True, "checked": list(PREFLIGHT_CHECKED),
-                "not_checked": list(PREFLIGHT_NOT_CHECKED), "contract_block": bool(checks["block"]),
-                "prompt_bytes": len(with_block(t.prompt, checks["block"]).encode())}
+    import disk_guard
+    # T3: a nearly full disk refuses new build/fix/test/benchmark; running ones continue. Read-only, so the dry run
+    # checks it too and refuses with the same answer as the real spawn.
+    disk_guard.admission_check(requested_kind)
+    # V5: the dry answer is built now, but returned only after every admission and placement check has run.
+    dry_answer = {"dry_run": True, "ok": True, "checked": list(PREFLIGHT_CHECKED),
+                  "not_checked": list(PREFLIGHT_NOT_CHECKED), "contract_block": bool(checks["block"]),
+                  "prompt_bytes": len(with_block(t.prompt, checks["block"]).encode())}
     decision_id = None
     if t.model == "auto":
-        decision_id = auto_pick(t)  # Part I R6: before admission, which still runs unchanged
+        decision_id = auto_pick(t, record=not t.dry_run)  # dry: chooses the model, writes no intel decision
     allocated = t.agent == "auto"
     if allocated:
         allocate(t)  # docs/SPEC-stall-reroute.md 12.12: the controller picks agent, model and account
@@ -467,7 +474,8 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         map_submit_checks(t)
     elif t.agent == "opencode" and requested_kind != "audit":
         if t.mode not in ("auto-edit", "full"):
-            raise HTTPException(400, "opencode is build/fix/map, plus read-only audit: use auto-edit or full mode")
+            raise HTTPException(400, "opencode runs build and fix in auto-edit or full mode, and map and audit in "
+                                     "read-only mode")
     if t.agent == "opencode" and (t.model or "").lower().endswith("-free"):
         raise HTTPException(400, "free opencode models are refused")
     if t.trusted_bypass:
@@ -547,7 +555,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     if t.role is not None and not task_state.ROLE_RE.fullmatch(t.role):
         raise HTTPException(400, "role must be lowercase letters, digits, dashes")
     if t.stage is not None and not STAGE_RE.fullmatch(t.stage):
-        raise HTTPException(400, "stage must be 1-24 lowercase letters, digits or dashes")
+        raise HTTPException(400, 'stage must be 1-24 lowercase letters, digits or dashes, e.g. "wave-1-build"')
     if t.profile is not None:
         if t.agent not in budget.PAID_AGENTS:
             raise HTTPException(400, "profile is for Claude and Codex tasks")
@@ -648,8 +656,9 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
                                 accounts_for=lambda of_agent: task_nodes.accounts_of(slots_for(of_agent), of_agent),
                                 forbidden=forbidden, reroute=not (t.profile or t.pin))  # a pinned profile or pin: never moves
     except budget.Refusal as refusal:
-        budget.log_decision("refused", refusal.detail, agent=t.agent, model=t.model, kind=kind,
-                            title=(t.title or title_source.strip().splitlines()[0])[:80])
+        if not t.dry_run:  # a dry run reports the refusal but writes no budget decision
+            budget.log_decision("refused", refusal.detail, agent=t.agent, model=t.model, kind=kind,
+                                title=(t.title or title_source.strip().splitlines()[0])[:80])
         raise HTTPException(refusal.status, _refusal_detail(refusal, t, kind, rules))
     agent, model = decision["agent"], decision["model"]
     row_model = None if (kind_default and not t.model and agent == t.agent and model == kind_default) else model
@@ -677,7 +686,8 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             node, effective, queued_reason = task_nodes.pick_node(agent, model, t.mode, t.node, t.gate, t.role, task_policy,
                                                        t.skills, t.escalation,
                                                        allowed={s["node"] for s in on_account} if on_account else None,
-                                                       engine=engine or "ollama", task_id=first_id)
+                                                       engine=engine or "ollama", task_id=first_id,
+                                                       record=not t.dry_run)  # dry: same choice, no decision row
         except HTTPException as exc:
             # docs/SPEC-tandem-audit-fixes-2026-12-05.md T5.1 (replaces SPEC-opencode-builder.md A10, which queued):
             # no node has opencode -> refuse 409 and list the nodes; a queued task would wait for ever.
@@ -721,6 +731,10 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     if t.trusted_bypass and not pre_approved:
         raise HTTPException(403, f"policy doesn't let {agent} skip permission prompts here; turn on auto-approval "
                                  "for it on the Policies page (and the node must allow full mode)")
+    if t.dry_run:
+        # V5: every admission and placement check has run on the same values the real spawn would use. Nothing has
+        # been written and no slot is taken; the task row and its launch are the only steps skipped.
+        return dry_answer
     state = "awaiting_approval" if t.mode in task_state.NEEDS_APPROVAL and not pre_approved else "queued"
     waiting = decision["reason"] if decision["wait"] else queued_reason
     tools_at_launch = task_nodes.launch_tools(agent, effective["policy"], t.mode)

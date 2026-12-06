@@ -107,6 +107,15 @@ class OpenCodeAuditAdmission(unittest.TestCase):
             self.assertEqual(response.status_code, 400, response.text)
             self.assertIn("audit is read-only", str(response.json()))
 
+    def test_v5_mode_refusal_names_each_kind_and_its_mode(self):
+        real = self.post(kind="build", mode="read-only")
+        self.assertEqual(real.status_code, 400, real.text)
+        message = str(real.json())
+        for word in ("build", "fix", "map", "audit", "auto-edit", "full", "read-only"):
+            self.assertIn(word, message)
+        dry = self.post(kind="build", mode="read-only", dry_run=True)
+        self.assertEqual((dry.status_code, dry.json()), (real.status_code, real.json()))
+
     def test_t3_refused_kinds_stay_refused_with_or_without_override(self):
         for kind in ("review", "re_review", "final_review", "security_review", "test", "merge"):
             for extra in ({}, {"budget_override": "owner approval"}):

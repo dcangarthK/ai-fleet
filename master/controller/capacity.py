@@ -77,6 +77,11 @@ def _view(task: dict) -> dict:
             "key": task.get("budget_key"), "model": task.get("model")}
 
 
+def _lineage(task: dict) -> dict:
+    """What rank_slots needs for reviewer independence: the task and what it reviews (Fable LOW-C, 2026-12-06)."""
+    return {"id": task["id"], "parent_id": task.get("parent_id"), "review_of": task.get("review_of")}
+
+
 def choose_move(task: dict, now: float, claimed: dict | None = None, nodes: list[dict] | None = None) -> dict | None:
     """The slot a queued task should move to, or None. Same node and agent; rank_slots supplies tier order, rule 0,
     reviewer independence and concurrency; the slot must be free, no dearer than the current one, allowed by the
@@ -90,7 +95,7 @@ def choose_move(task: dict, now: float, claimed: dict | None = None, nodes: list
     frozen = budget.held_accounts()  # the owner's hold (req 9): nothing moves onto or off a held account
     if budget.task_account(task) in frozen:
         return None
-    for slot in handoff.rank_slots(kind, [current], {"id": task["id"]}, now=now, nodes=nodes):
+    for slot in handoff.rank_slots(kind, [current], _lineage(task), now=now, nodes=nodes):
         if slot["agent"] != task["agent"] or slot["node"] != task["node_id"] or slot["state"] != "free":
             continue
         if slot["max"] is not None and slot["running"] + claimed.get((slot["account"], slot["key"]), 0) >= slot["max"]:
@@ -142,7 +147,7 @@ def timed_wait(task: dict, now: float, nodes: list[dict]) -> tuple[float, dict] 
     current = {"node": task["node_id"], "agent": _agent, "profile": task.get("profile") or "fleet",
                "label": task.get("account_label"), "account": current_account, "model": current_model,
                "key": task.get("budget_key"), "tier": current_tier}
-    candidates = [current, *handoff.rank_slots(kind, (), {"id": task["id"]}, now=now, nodes=nodes)]
+    candidates = [current, *handoff.rank_slots(kind, (), _lineage(task), now=now, nodes=nodes)]
     resets: list[tuple[float, dict]] = []
     seen = set()
     for slot in candidates:
@@ -308,7 +313,7 @@ def choose_slot_reroute(task: dict, now: float, claimed: dict, nodes: list[dict]
     if usage.is_live() and choose_move(task, now, claimed, nodes) is not None:
         return None  # live: a same-model or cheaper slot is free and migrate_tick moves it (one actor per task).
         # Shadow mode only records that move, so skipping here would strand the task (Fable MED-2, 2026-12-06).
-    slots = [s for s in handoff.rank_slots(kind, [], {"id": task["id"], "node_id": task["node_id"]}, now=now, nodes=nodes)
+    slots = [s for s in handoff.rank_slots(kind, [], {**_lineage(task), "node_id": task["node_id"]}, now=now, nodes=nodes)
              if s["agent"] == task["agent"] and s["node"] == task["node_id"] and s["state"] == "free"
              and s["account"] not in frozen]
     if not slots:

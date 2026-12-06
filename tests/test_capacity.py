@@ -13,6 +13,7 @@ from tests.test_limit_handoff import HandoffBase, OPUS, SONNET, FABLE, FakeRunne
 
 import budget
 import capacity
+import handoff
 import lineage
 import tasks
 import usage
@@ -420,6 +421,24 @@ class SlotRerouteTickTests(CapacityBase):
         self.switch_on()
         self.assertEqual(self.reroute(), [])
         self.assertEqual(tasks.get_task(r["id"])["budget_key"], "claude:claude-sonnet-*")
+
+    def test_live_choose_move_never_moves_an_ad_hoc_review_onto_its_builder(self):
+        """Fable LOW-C (2026-12-06): rank_slots checked independence by the review's own lineage only, so a
+        review_of review (no parent_id) queued on Opus could be moved by migrate_tick onto its builder's Sonnet."""
+        self.mode("live")
+        builder = self.build()  # Sonnet, one account; the other account's Sonnet slot stays free
+        self.build(model=OPUS), self.build(model=OPUS)  # Opus full on both accounts
+        r = self.review(model=OPUS, review_of=builder["id"])
+        with db() as c:  # unpinned, as a default-model review is: else the pin, not independence, blocks the move
+            c.execute("UPDATE tasks SET placement=json_set(placement, '$.model_pinned', json('false')) WHERE id=?",
+                      (r["id"],))
+        task = tasks.get_task(r["id"])
+        self.assertEqual((task["state"], task["budget_key"]), ("queued", "claude:claude-opus-*"))
+        self.assertEqual(capacity.pins(task), set())
+        slot = capacity.choose_move(task, usage.now())
+        self.assertTrue(slot is None or slot["key"] != "claude:claude-sonnet-*", slot)
+        slots = handoff.rank_slots("review", (), {"id": r["id"], "review_of": builder["id"]})
+        self.assertNotIn("claude:claude-sonnet-*", {s["key"] for s in slots})
 
 
 if __name__ == "__main__":

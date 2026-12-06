@@ -59,6 +59,13 @@ keeps them here.
 - When a fix has alternatives, present options with cost and reversibility. Never hand-copy fleet output into an owner checkout.
 - Read `fleet_status` before each wave: note each paid account's `used_percent` and `resets_at`. Don't start a wave that
   cannot finish inside the window when another allowed model is free.
+- **An unavailable agent never stops work.** On a limit or a "no eligible model" refusal, reroute in the same turn to
+  whatever is free: another fleet model, DeepSeek for bounded work, Codex, or Claude models on the owner's desktop
+  account as in-session subagents (Sonnet or Opus, in a worktree, posted with `report_activity`) while the fleet Claude
+  accounts are limited. Don't ask which one and don't park the work until a reset. Fable still never builds, the
+  reviewer is still never the builder's model, and a budget or guard refusal is still not relabelled. Waiting for a
+  reset (next rule) is only for work with no other route. Reason: a build was parked overnight on "no eligible model"
+  while other agents were free (owner, 2026-12-06).
 - When a task fails on a limit, read `planned`. `wait`: set your own wake-up for `planned.at` plus two minutes and carry on
   with work that needs no such account. `left`: re-send with `message_task` once the account is free.
 - After a reset, check every waiting task; "resume scheduled" is a plan, not a result.

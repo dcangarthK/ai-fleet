@@ -149,6 +149,16 @@ def build_attempts(task_id: str) -> list[tuple[str, str | None]]:
     return out
 
 
+def builders_for(*task_ids: str | None) -> set[tuple[str, str | None]]:
+    """Union of build_attempts over the given task ids (unset ones skipped): a review's own id, its parent_id and
+    its review_of, so an ad-hoc review_of review (no lineage to the build) still knows its builders (Fable HIGH-1,
+    2026-12-06)."""
+    out: set = set()
+    for task_id in dict.fromkeys(i for i in task_ids if i):
+        out.update(build_attempts(task_id))
+    return out
+
+
 # ---------- slots ----------
 
 def _split(ident: str) -> tuple[str, str | None]:

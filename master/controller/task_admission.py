@@ -629,6 +629,11 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         if any(s["profile"] != "fleet" for s in task_nodes.placement(t.agent, t.node)):
             raise HTTPException(400, f"no usable fleet profile for {t.agent}: name a model to run on another profile")
 
+    if not pipeline and forbidden is None and kind in INDEPENDENT_KINDS and (t.parent_id or t.review_of):
+        import handoff  # local: handoff imports tasks, which imports this module
+        # A fallback (limit or slot full) must never place a review on a model that built the work, for an
+        # ad-hoc review_of review too (Fable HIGH-1/MED-1, 2026-12-06).
+        forbidden = handoff.builders_for(t.parent_id, t.review_of)
     try:
         decision = budget.admit(agent=t.agent, model=t.model or kind_default, kind=kind, effort=t.effort, override=bool(override),
                                 failures=failures, node_id=t.node, origin_kind=t.origin_kind, repo=t.repo,

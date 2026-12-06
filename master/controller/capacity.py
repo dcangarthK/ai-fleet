@@ -305,8 +305,9 @@ def choose_slot_reroute(task: dict, now: float, claimed: dict, nodes: list[dict]
     frozen = budget.held_accounts()
     if budget.task_account(task) in frozen:
         return None
-    if choose_move(task, now, claimed, nodes) is not None:
-        return None  # a same-model or cheaper slot is free: migrate_tick owns this task (one actor per task)
+    if usage.is_live() and choose_move(task, now, claimed, nodes) is not None:
+        return None  # live: a same-model or cheaper slot is free and migrate_tick moves it (one actor per task).
+        # Shadow mode only records that move, so skipping here would strand the task (Fable MED-2, 2026-12-06).
     slots = [s for s in handoff.rank_slots(kind, [], {"id": task["id"], "node_id": task["node_id"]}, now=now, nodes=nodes)
              if s["agent"] == task["agent"] and s["node"] == task["node_id"] and s["state"] == "free"
              and s["account"] not in frozen]
@@ -329,7 +330,8 @@ def choose_slot_reroute(task: dict, now: float, claimed: dict, nodes: list[dict]
         return (budget.slot_queue_count(key, account, before=task, exclude=task["id"])
                 + claimed.get((account, key), 0))
 
-    forbidden = set(handoff.build_attempts(task["id"])) if kind in tasks.INDEPENDENT_KINDS else None
+    forbidden = (handoff.builders_for(task["id"], task.get("parent_id"), task.get("review_of"))
+                 if kind in tasks.INDEPENDENT_KINDS else None)
     found = budget.first_fallback(rules, place, key=source, kind=kind, origin_kind=task.get("origin_kind"),
                                   node_id=task["node_id"], forbidden=forbidden, need_free_slot=True,
                                   max_tier=max_tier, queued_ahead=ahead, same_agent=task["agent"])

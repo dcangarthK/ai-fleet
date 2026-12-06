@@ -362,19 +362,64 @@ class SlotRerouteTickTests(CapacityBase):
         self.switch_on(limits__slot_max_tier="standard")
         self.assertEqual(self.reroute(), [])
 
-    def test_a_free_same_model_slot_is_left_to_migrate_tick_and_never_both_act(self):
-        """Sonnet frees on the other account: migrate_tick owns that move (shadow: records it, live: does it).
-        slot_reroute_tick must not also send the task to Opus, so one task never gets two decisions in a tick."""
+    def test_live_a_free_same_model_slot_is_left_to_migrate_tick(self):
+        """Live mode: Sonnet frees on the other account and migrate_tick moves the task there. slot_reroute_tick
+        must not also send it to Opus, so one task never gets two decisions in a tick."""
+        self.mode("live")
+        a, b, c = self.queued_sonnet()
+        self.switch_on()
+        self.free(b if c["account"] != "claude/spare" else a)
+        task = tasks.get_task(c["id"])
+        self.assertIsNotNone(capacity.choose_move(task, usage.now()))
+        self.assertIsNone(capacity.choose_slot_reroute(task, usage.now(), {}, tasks.node_rows()))
+
+    def test_shadow_a_free_same_model_slot_does_not_strand_the_task(self):
+        """Fable MED-2 (2026-12-06): in shadow mode migrate_tick only records a move, so the choose_move guard must
+        not stop slot_reroute_tick; the task still moves to the free Opus slot."""
         self.mode("shadow")
         a, b, c = self.queued_sonnet()
         self.switch_on()
         self.free(b if c["account"] != "claude/spare" else a)
-        self.c.portal.call(self.real_tick, usage.now())  # the app's tick, patched idle in setUp, run for real
-        shadow = [e for e in events_of("placement.shadow_move") if e["task_id"] == c["id"]]
-        self.assertEqual(len(shadow), 1)
-        self.assertEqual(self.moved_events(c), [])
-        self.assertEqual(tasks.get_task(c["id"])["state"], "queued")
-        self.assertEqual(tasks.get_task(c["id"])["budget_key"], "claude:claude-sonnet-*")
+        self.assertIsNotNone(capacity.choose_move(tasks.get_task(c["id"]), usage.now()))
+        self.assertEqual(self.reroute(), [c["id"]])
+        self.assertEqual(tasks.get_task(c["id"])["budget_key"], "claude:claude-opus-*")
+
+    def opus_builder_and_full_sonnet(self):
+        """The builder runs on Opus (one of two Opus accounts), and Sonnet is full on both accounts."""
+        builder = self.build(model=OPUS)
+        a, b = self.build(), self.build()
+        self.assertEqual({builder["state"], a["state"], b["state"]}, {"working"})
+        return builder
+
+    def review(self, **kw):
+        return self.ok(**({"agent": "claude", "model": SONNET, "kind": "review", "repo": "/repo", "worktree": False,
+                           "mode": "read-only"} | kw))
+
+    def test_an_ad_hoc_review_is_never_slot_rerouted_onto_its_builder_at_admission(self):
+        """Fable HIGH-1 (2026-12-06): a review_of review has no parent_id, so its forbidden set was empty and the
+        slot path placed it on the builder's model."""
+        self.mode("shadow")
+        builder = self.opus_builder_and_full_sonnet()
+        self.switch_on()
+        r = self.review(review_of=builder["id"])
+        self.assertEqual((r["model"], r["state"]), (SONNET, "queued"))
+
+    def test_a_parent_id_review_queues_instead_of_a_400(self):
+        """Fable MED-1: the slot path rerouted onto the builder and check_independence then refused with a 400."""
+        self.mode("shadow")
+        builder = self.opus_builder_and_full_sonnet()
+        self.switch_on()
+        r = self.review(parent_id=builder["id"])
+        self.assertEqual((r["model"], r["state"]), (SONNET, "queued"))
+
+    def test_the_tick_never_moves_an_ad_hoc_review_onto_its_builder(self):
+        self.mode("shadow")
+        builder = self.opus_builder_and_full_sonnet()
+        r = self.review(review_of=builder["id"])  # the switch is off: it queues for a Sonnet slot
+        self.assertEqual(tasks.get_task(r["id"])["budget_wait"], "slot")
+        self.switch_on()
+        self.assertEqual(self.reroute(), [])
+        self.assertEqual(tasks.get_task(r["id"])["budget_key"], "claude:claude-sonnet-*")
 
 
 if __name__ == "__main__":

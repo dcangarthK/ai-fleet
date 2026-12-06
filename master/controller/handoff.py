@@ -482,7 +482,7 @@ def rank_slots(kind: str, exclude=(), task: dict | None = None, *, now: float | 
 
     Filters: the rules' kinds plus rule 0 (hard-coded), free concurrency, not limited, at budget, offline or signed
     out, a concrete model on record, not an `exclude`d (agent, model, account), and for review and test kinds no
-    model that built the work item (`task["id"]`). With `task["node_id"]` only that node (the checkpoint branch
+    model that built the work item (`task["id"]`, `task["parent_id"]`, `task["review_of"]`). With `task["node_id"]` only that node (the checkpoint branch
     lives there). Order: tier (cheapest at or above the kind's floor first), then idle before busy, then a named
     model rule before a catch-all. Cross-vendor is allowed; limits.fallbacks is not used."""
     now = time.time() if now is None else now
@@ -496,9 +496,10 @@ def rank_slots(kind: str, exclude=(), task: dict | None = None, *, now: float | 
         return _ollama_slots(task, nodes, excluded)
     if kind == "check":
         return []  # checks never run on paid models
-    builders: list = []
-    if task.get("id") and kind in tasks.INDEPENDENT_KINDS:
-        builders = build_attempts(task["id"])
+    builders: set = set()
+    if kind in tasks.INDEPENDENT_KINDS:
+        # The task's own lineage plus what it reviews: a review_of review has no lineage to its build (Fable LOW-C).
+        builders = builders_for(task.get("id"), task.get("parent_id"), task.get("review_of"))
     builder_keys = {budget.match_key(rules, agent, model) for agent, model in builders if model}
     # A builder whose model is unknown (None) could have been any model of its agent: exclude the whole agent.
     # `exclude_models` ((agent, model or None) pairs, e.g. a pipeline's reviewers for its build) works the same way.

@@ -355,8 +355,8 @@ LEADER_BREAKER_CREATIONS = 10
 
 
 def _jitter() -> float:
-    """The 10% spread on a computed breaker wait; tests pin this to 0 for exact times."""
-    return random.uniform(-0.1, 0.1)
+    """The additive 0-10% spread on a computed breaker wait; tests pin this to 0 for exact times."""
+    return random.uniform(0, 0.1)
 
 
 def _load_breakers(old: dict | None) -> dict:
@@ -392,16 +392,13 @@ def _recent_creations(old: dict | None, creations: list[dict], now: float, windo
     return list(found.values())
 
 
-def _account_churn(breakers: dict, old: dict | None, creations: list[dict], account: str, item: dict,
+def _account_churn(breakers: dict, old: dict | None, creations: list[dict], account: str,
                    now: float) -> list[dict]:
-    """Creations on one account for this item and plan revision, since the account's count was last reset. A lead that
-    made plan progress is a working lead, not churn, so a new revision starts the count over."""
+    """Every creation on one account inside the window, since its count was last reset (U1.2: whatever the item)."""
     entry = breakers.get(account) or {}
     since = entry["since"] if isinstance(entry.get("since"), (int, float)) else 0.0
     recent = _recent_creations(old, creations, now, BREAKER_WINDOW)
-    return [e for e in recent
-            if e.get("account") == account and e.get("item") == item["work_item"]
-            and e.get("revision") == item["revision"] and e["at"] >= since and not e.get("adopted")]
+    return [e for e in recent if e.get("account") == account and e["at"] >= since]
 
 
 def _last_known_reset(old: dict | None, creations: list[dict], account: str, now: float) -> float | None:
@@ -488,14 +485,13 @@ def _write_record(fields: dict) -> None:
 
 
 def _prune_log(old: dict | None, items: list[dict]) -> None:
-    """Forget leads of an item that is no longer open: a status change resets its count (M3). Entries for an item the
-    plan does not know stay: they cannot be reopened, and reading them as unknown is harmless."""
+    """Forget leads of an item that is no longer open: a status change or removal resets its count (M3). The
+    whole-leader breaker keeps its own creation log, so nothing it counts is lost here."""
     if not old or not old.get("lead_log"):
         return
     log = _load_log(old["lead_log"])
     open_items = {i["work_item"] for i in items if i["status"] in ACTIVE_STATUSES}
-    known_items = {i["work_item"] for i in items}
-    kept = [e for e in log if e["item"] in open_items or e["item"] not in known_items]
+    kept = [e for e in log if e["item"] in open_items]
     if len(kept) != len(log):
         with db() as c:
             c.execute("UPDATE leader SET lead_log=? WHERE id=1", (json.dumps(kept),))
@@ -795,7 +791,7 @@ async def tick(now: float | None = None) -> dict | None:
         creations = (creations + [{"id": task["id"], "account": account, "at": now,
                                    "item": item["work_item"], "revision": item["revision"]}])[-BREAKER_LOG_MAX:]
         if not entry.get("until"):
-            churn = _account_churn(breakers, old, creations, account, item, now)
+            churn = _account_churn(breakers, old, creations, account, now)
             if len(churn) >= BREAKER_CHURN:
                 wait = entry.get("wait") or BREAKER_BASE
                 entry.update({"wait": wait, "probe": entry.get("probe"),
@@ -818,11 +814,15 @@ async def tick(now: float | None = None) -> dict | None:
                            "lead_log": json.dumps(log), "cap_item": None, "breakers": json.dumps(breakers),
                            "lead_creations": json.dumps(creations), "breaker_until": halt_until})
         except Exception:  # U2.2: the task exists but the record does not; cancel it and let the next tick retry
-            emit(task["id"], "leader.record_failed", {"task_id": task["id"]})
+            cancelled = False
+            try:  # cancel first: emit writes to the database that just failed, so it may fail too
+                cancelled = await _cancel_old(task)
+            except Exception as exc:
+                print(f"leader record_failed: could not cancel {task['id']}: {exc!r}")
             try:
-                await tasks.cancel(task["id"])
-            except Exception:
-                pass
+                emit(task["id"], "leader.record_failed", {"task_id": task["id"], "cancelled": cancelled})
+            except Exception as exc:  # never leave tick because the failure could not be reported
+                print(f"leader record_failed: could not emit for {task['id']}: {exc!r}")
             return {"record_failed": task["id"]}
         if halt_until:
             emit(task["id"], "leader.breaker", {"counts": counts, "until": halt_until})

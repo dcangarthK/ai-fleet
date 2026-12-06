@@ -645,12 +645,13 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                     pass  # the stored rules are invalid now, and this event is for that version
                 else:
                     by = "rules_valid"
-            elif r["type"] == "leader.breaker":  # U1.3: open while the halt is ahead, resolved once it expires
+            elif r["type"] == "leader.breaker":  # U1.3: open while the halt is ahead, resolved once it expires or is lifted
                 if ("leader.breaker",) in seen:
                     continue
                 seen.add(("leader.breaker",))
                 until = data.get("until")
-                if not isinstance(until, (int, float)) or now > until:
+                halt = (leader.record() or {}).get("breaker_until")
+                if not isinstance(until, (int, float)) or now > until or not halt or halt <= now:
                     by = "breaker_expired"
             elif r["type"] in ("fleet.disk_low", "fleet.db_integrity"):  # T3/S5: open until the guard reports it cleared
                 if (r["type"],) in seen:

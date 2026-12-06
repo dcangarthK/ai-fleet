@@ -710,8 +710,9 @@ class LeaderBreakerTests(BreakerBase):
         entries = [{"id": f"t-seed{n}", "item": "w-old", "at": now - 60 * (n + 1),
                     "account": "codex/owner-plus" if n % 2 else "claude/owner-max", "reason": "plan_progressed"}
                    for n in range(count)]
-        with db() as c:
-            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_log) VALUES (1,0,0,?)", (json.dumps(entries),))
+        with db() as c:  # the whole-leader log, not lead_log: lead_log is pruned for an item outside the plan
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_creations) VALUES (1,0,0,?)",
+                      (json.dumps(entries),))
 
     def test_u1_ten_creations_halt_the_whole_leader_once(self):
         self.plan()
@@ -742,7 +743,7 @@ class LeaderBreakerTests(BreakerBase):
         now = time.time()
         with db() as c:
             c.execute("INSERT INTO leader (id,plan_revision,halted,lead_log) VALUES (1,0,0,?)",
-                      (json.dumps([{"id": "t-old", "item": "w-old", "at": now - 60}]),))
+                      (json.dumps([{"id": "t-old", "item": "w-1", "at": now - 60}]),))
         self.assertIn("session_task_id", self.at(now))
         old = [e for e in json.loads(leader.record()["lead_log"]) if e["id"] == "t-old"][0]
         self.assertEqual((old["account"], old["reason"]), ("unknown", "unknown"))
@@ -761,6 +762,40 @@ class LeaderBreakerTests(BreakerBase):
         entry = [e for e in json.loads(leader.record()["lead_log"]) if e["id"] == child["id"]][0]
         self.assertEqual(entry["account"], "claude/owner-max")
         self.assertEqual(entry["reason"], "account_limited")
+
+    def test_u1_jitter_never_negative(self):
+        for _ in range(2000):
+            self.assertGreaterEqual(self.real_jitter(), 0.0)
+            self.assertLessEqual(self.real_jitter(), 0.1)
+
+    def test_u1_jitter_at_maximum_gives_fifteen_minutes_plus_ten_percent(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        leader._jitter = lambda: 0.1
+        now = time.time()
+        for n in range(3):
+            current = self.at(now + n * 10)
+            self.assertIn("session_task_id", current, current)
+            if n < 2:
+                self.fail(current["session_task_id"], now + n * 10 + 1, reason="error")
+                with db() as c:
+                    c.execute("UPDATE plan_items SET revision=revision+1 WHERE work_item='w-1'")
+        breakers = json.loads(leader.record()["breakers"])
+        self.assertEqual(breakers["codex/owner-plus"]["until"], now + 20 + 15 * 60 * (1 + 0.1))
+
+    def test_u1_churn_counts_every_creation_on_the_account(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        for n in range(3):  # a new plan revision each time: the account still churns
+            current = self.at(now + n * 10)
+            self.assertIn("session_task_id", current, current)
+            if n < 2:
+                self.fail(current["session_task_id"], now + n * 10 + 1, reason="error")
+                with db() as c:
+                    c.execute("UPDATE plan_items SET revision=revision+1 WHERE work_item='w-1'")
+        breakers = json.loads(leader.record()["breakers"])
+        self.assertEqual(breakers["codex/owner-plus"]["until"], now + 20 + 15 * 60)
 
     def test_m3_open_blocked_open_does_not_count_old_leads(self):
         self.plan()
@@ -832,6 +867,28 @@ class LeaderRecordTests(BreakerBase):
         failed = events_of("leader.record_failed")
         self.assertEqual(len(failed), before + 1)
         self.assertEqual(failed[-1]["data"]["task_id"], lead)
+        self.assertIs(failed[-1]["data"]["cancelled"], False)
+
+    def test_u2_an_emit_failure_still_cancels_the_task(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        real_write, real_emit = leader._write_record, leader.emit
+
+        def broken(*args, **kwargs):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        def bad_emit(*args, **kwargs):
+            raise sqlite3.OperationalError("database unavailable")
+        leader._write_record = broken
+        leader.emit = bad_emit
+        try:
+            reply = self.at(time.time())
+        finally:
+            leader._write_record = real_write
+            leader.emit = real_emit
+        lead = self.newest_lead()
+        self.assertEqual(reply, {"record_failed": lead})
+        self.assertEqual(self.get(lead)["state"], "cancelled")
 
     def test_u2_a_second_concurrent_lead_on_the_item_is_still_refused(self):
         self.plan()
@@ -893,9 +950,10 @@ class LeaderHoldTests(BreakerBase):
         leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
         now = time.time()
         entries = [{"id": f"t-seed{n}", "item": "w-old", "at": now - 60 * (n + 1),
-                    "account": "codex/owner-plus", "reason": "plan_progressed"} for n in range(9)]
+                    "account": "claude/owner-max", "reason": "plan_progressed"} for n in range(9)]
         with db() as c:
-            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_log) VALUES (1,0,0,?)", (json.dumps(entries),))
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_creations) VALUES (1,0,0,?)",
+                      (json.dumps(entries),))
         tenth = self.at(now)
         self.assertIn("session_task_id", tenth)
         self.assertIsNotNone(leader.record()["breaker_until"])
@@ -905,6 +963,23 @@ class LeaderHoldTests(BreakerBase):
         self.assertEqual(self.hold(None, headers=self.ADMIN).status_code, 200)
         self.assertIsNone(leader.record()["breaker_until"])
         self.assertIn("session_task_id", self.at(now + 2))
+
+    def test_u10_admin_lift_resolves_the_breaker_alert(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        entries = [{"id": f"t-seed{n}", "item": "w-old", "at": now - 60 * (n + 1),
+                    "account": "claude/owner-max", "reason": "plan_progressed"} for n in range(9)]
+        with db() as c:
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_creations) VALUES (1,0,0,?)",
+                      (json.dumps(entries),))
+        self.assertIn("session_task_id", self.at(now))
+
+        def open_types():
+            return [a["type"] for a in self.c.get("/api/live").json()["alerts"] if a["state"] == "open"]
+        self.assertIn("leader.breaker", open_types())
+        self.assertEqual(self.hold(None, headers=self.ADMIN).status_code, 200)
+        self.assertNotIn("leader.breaker", open_types())
 
     def test_u10_operate_can_extend_but_not_shorten(self):
         now = time.time()

@@ -74,6 +74,18 @@ class ControllerCase(unittest.TestCase):
 
 
 class BriefRouteTests(ControllerCase):
+    def setUp(self):
+        super().setUp()
+        # The controller's poll_loop snapshots the working task ids, then poll_task -> get_task -> task_view (no
+        # preloaded context) can run inside test_preloaded_context_avoids_per_task_cost_query's spy window even after
+        # the test marks its task done, adding the per-task cost query it counts. Nothing here needs the poll.
+        import task_run
+
+        async def idle(*_a, **_kw):
+            return None
+        self.addCleanup(setattr, task_run, "poll_task", task_run.poll_task)
+        task_run.poll_task = idle
+
     def test_typed_brief_is_rendered_and_stored(self):
         body = {"agent": "claude", "kind": "build", "mode": "auto-edit", "prompt": "",
                 "brief": {"goal": "Add endpoint", "files_allowed": ["master/controller/tasks.py"],

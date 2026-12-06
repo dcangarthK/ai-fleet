@@ -1,7 +1,9 @@
 # Spec: orchestrator guard claims per work item, not per repo
 
-Status: draft, awaiting owner approval. Owner asked for it on 2026-12-06 ("Option 1, then spec the per-work-item
-claim"). Written against main `d148971`.
+Status: approved by the owner on 2026-12-06 ("Approve, build"): build, merge on a green gate and an approving
+review, then the live check. The owner did not answer the open questions in section 6, so the proposed defaults
+apply: 5-minute merge lease, G3.1 kept, no dashboard release in this spec. Owner asked for the spec on 2026-12-06
+("Option 1, then spec the per-work-item claim"). Written against main `d148971`.
 
 ## 1. Problem
 

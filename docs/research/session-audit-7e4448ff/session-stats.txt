@@ -1,0 +1,51 @@
+tokens (sum of per-request usage)
+  input_tokens: 3,190
+  output_tokens: 1,776,665
+  cache_read_input_tokens: 191,249,267
+  cache_creation_input_tokens: 14,370,726
+assistant_records: 1481
+tool:Bash: 322
+tool:mcp__ccd_turn__update_plan: 88
+tool:spawn_task: 78
+tool:wait_tasks: 62
+tool:ToolSearch: 46
+tool:cleanup_task: 41
+owner_messages: 37
+tool:message_task: 31
+compactions: 28
+tool:mcp__ccd_turn__wrap_up: 27
+tool:task_status: 26
+tool:complete_task: 25
+err:Bash: 19
+tool:cancel_task: 17
+err:spawn_task: 15
+tool:fleet_status: 14
+tool:mcp__Claude_Browser__browser_batch: 14
+tool:Edit: 13
+err:message_task: 10
+tool:Write: 9
+tool:record_decision: 9
+tool:WebSearch: 8
+notifications: 6
+tool:Read: 6
+tool:put_plan: 6
+tool:update_plan_item: 6
+err:report_activity: 4
+err:wait_tasks: 4
+tool:get_plan: 4
+tool:report_activity: 4
+tool:Agent: 3
+tool:mcp__Claude_Browser__javascript_tool: 3
+err:Write: 2
+tool:mcp__ccd_session_mgmt__list_sessions: 2
+err:complete_task: 1
+err:gateway_health: 1
+err:mcp__ccd_turn__wrap_up: 1
+err:update_plan_item: 1
+tool:CronCreate: 1
+tool:CronDelete: 1
+tool:CronList: 1
+tool:Skill: 1
+tool:gateway_health: 1
+tool:mcp__Claude_Browser__resize_window: 1
+tool:mcp__ccd_session__start_session: 1

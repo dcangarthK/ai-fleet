@@ -26,6 +26,7 @@ import sys
 import time
 import inspect
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -565,23 +566,29 @@ async def loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    events.reset_shutdown()
     init_db()
     budget.seed_rules()
     fleet_skills.import_repo()
     fleet_instructions.import_repo()
     events.bind_loop(asyncio.get_running_loop())
-    background = [asyncio.create_task(loop()),
-                  asyncio.create_task(evaluations.worker()), asyncio.create_task(pipeline_loop()), asyncio.create_task(batch_loop()),
-                  asyncio.create_task(retention_loop()), asyncio.create_task(handoff.resume_loop()),
-                  asyncio.create_task(live.sweep_loop())]
+    background = [asyncio.create_task(loop(), name="controller.loop"),
+                  asyncio.create_task(evaluations.worker(), name="evaluations.worker"),
+                  asyncio.create_task(pipeline_loop(), name="pipeline.loop"), asyncio.create_task(batch_loop(), name="batch.loop"),
+                  asyncio.create_task(retention_loop(), name="retention.loop"), asyncio.create_task(handoff.resume_loop(), name="handoff.resume_loop"),
+                  asyncio.create_task(live.sweep_loop(), name="live.sweep_loop")]
     import disk_guard  # T3
-    background.append(asyncio.create_task(disk_guard.loop()))
+    background.append(asyncio.create_task(disk_guard.loop(), name="disk_guard.loop"))
     if tasks.POLL_SECONDS > 0:  # FLEET_TASK_POLL_SECONDS=0 turns the task poll off; tests then drive ticks themselves
-        background.append(asyncio.create_task(tasks.poll_loop()))
-        background.append(asyncio.create_task(leader.loop()))
+        background.append(asyncio.create_task(tasks.poll_loop(), name="tasks.poll_loop"))
+        background.append(asyncio.create_task(leader.loop(), name="leader.loop"))
     yield
     for t in background:
         t.cancel()
+    _, unfinished_tasks = await asyncio.wait(background, timeout=5)
+    if unfinished_tasks:
+        unfinished = sorted(t.get_name() for t in unfinished_tasks)
+        print(f"background tasks did not stop: {', '.join(unfinished)}", flush=True)
 
 
 app = FastAPI(title="fleet", lifespan=lifespan)
@@ -2405,7 +2412,7 @@ async def wait_batch(batch_id: str, timeout: float = 1800) -> dict:
     while True:
         since = events.snapshot()
         b = get_batch(batch_id)
-        if b["state"] == "done" or time.monotonic() >= deadline:
+        if b["state"] == "done" or events.shutting_down() or time.monotonic() >= deadline:
             return {"timed_out": b["state"] != "done"} | batch_machine.summary(b)
         await events.changed(since, min(30, deadline - time.monotonic()))
 
@@ -3030,7 +3037,25 @@ def serve() -> None:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", port))
         sockets.append(s)
-    uvicorn.Server(uvicorn.Config(app)).run(sockets=sockets)
+    class ShutdownServer(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            if not events.begin_shutdown():
+                os._exit(1)
+            super().handle_exit(sig, frame)
+            self._captured_signals.clear()
+            deadline = float(os.environ.get("FLEET_SHUTDOWN_DEADLINE_SECONDS", "20"))
+
+            def force_exit() -> None:
+                time.sleep(max(deadline, 0))
+                running = sorted(task.get_name() for task in self.server_state.tasks if not task.done())
+                print("shutdown deadline passed; forcing exit; "
+                      f"tasks={','.join(running) or 'none'} connections={len(self.server_state.connections)}", flush=True)
+                os._exit(1)
+
+            threading.Thread(target=force_exit, name="shutdown-watchdog", daemon=True).start()
+
+    graceful_timeout = float(os.environ.get("FLEET_SHUTDOWN_SECONDS", "10"))
+    ShutdownServer(uvicorn.Config(app, timeout_graceful_shutdown=graceful_timeout)).run(sockets=sockets)
 
 
 if __name__ == "__main__":

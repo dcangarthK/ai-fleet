@@ -13,6 +13,25 @@ from store import db, task_root
 # FLEET_PLUGINS_DIR lets tests (and anyone) point plugins elsewhere; FLEET_PLUGINS=off disables them.
 PLUGIN_DIR = Path(os.environ.get("FLEET_PLUGINS_DIR") or Path(__file__).resolve().parent.parent / "plugins")
 _changed = asyncio.Event()
+_shutdown = threading.Event()
+
+
+def begin_shutdown() -> bool:
+    """Mark shutdown in progress and wake every async waiter once."""
+    if _shutdown.is_set():
+        return False
+    _shutdown.set()
+    _wake()
+    return True
+
+
+def shutting_down() -> bool:
+    return _shutdown.is_set()
+
+
+def reset_shutdown() -> None:
+    """Clear process shutdown state before a new application lifespan (tests reuse a process)."""
+    _shutdown.clear()
 
 
 def emit(task_id: str | None, type_: str, data: dict | None = None) -> int:
@@ -64,6 +83,8 @@ def snapshot() -> asyncio.Event:
 
 
 async def changed(since: asyncio.Event, timeout: float) -> None:
+    if shutting_down():
+        return
     try:
         await asyncio.wait_for(since.wait(), timeout)
     except asyncio.TimeoutError:

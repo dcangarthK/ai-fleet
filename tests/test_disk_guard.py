@@ -46,7 +46,7 @@ class SingleInstanceTests(unittest.TestCase):
 
     def run_second(self, db_path: Path) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "-c", self.SECOND % str(CTL_DIR), str(db_path)],
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, env=os.environ | {"FLEET_LOCK_WAIT_SECONDS": "0"})
 
     def test_second_process_on_same_path_exits_3_other_path_starts(self):
         db_path = Path(tempfile.mkdtemp(dir=TMP)) / "a.db"

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 import budget
 import handoff
+import leader
 import presence
 import redaction
 import stall
@@ -549,7 +550,7 @@ ALERT_TYPES = ("task.awaiting_approval", "task.blocked", "task.failed", "budget.
                "budget.limit_unrecognised", "node.swap_high", "node.disk_low", "node.runner_offline",
                "task.escalated", "task.overrun", "task.stall_alert",
                "service.alert", "service.restart_failed",
-               "fleet.disk_low", "fleet.db_integrity")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time
+               "fleet.disk_low", "fleet.db_integrity", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt
 
 
 TASK_ALERT_STATE = {"task.failed": "failed", "task.blocked": "blocked", "task.awaiting_approval": "awaiting_approval",
@@ -644,6 +645,14 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                     pass  # the stored rules are invalid now, and this event is for that version
                 else:
                     by = "rules_valid"
+            elif r["type"] == "leader.breaker":  # U1.3: open while the halt is ahead, resolved once it expires or is lifted
+                if ("leader.breaker",) in seen:
+                    continue
+                seen.add(("leader.breaker",))
+                until = data.get("until")
+                halt = (leader.record() or {}).get("breaker_until")
+                if not isinstance(until, (int, float)) or now > until or not halt or halt <= now:
+                    by = "breaker_expired"
             elif r["type"] in ("fleet.disk_low", "fleet.db_integrity"):  # T3/S5: open until the guard reports it cleared
                 if (r["type"],) in seen:
                     continue
@@ -681,6 +690,13 @@ def self_reported(now: float) -> list[dict]:
     return [{k: v for k, v in activity_view(r).items() if k != "actor"} for r in rows]
 
 
+def _leader_hold(now: float) -> dict | None:
+    """U10: only the active observation hold is exposed, never any other part of the leader row."""
+    row = leader.record() or {}
+    until = row.get("hold_until")
+    return {"until": until, "reason": row.get("hold_reason")} if until and until > now else None
+
+
 @router.get("/api/live")
 def live_view(include_resolved: int = 0) -> dict:
     """View scope: who is doing what, where, on which account, right now (docs/SPEC-live-monitor.md 4.2)."""
@@ -690,6 +706,7 @@ def live_view(include_resolved: int = 0) -> dict:
     return {"generated_at": now, "orchestrator": presence.sessions(now), "workers": workers(now, nodes),
             "queue": queue(now), "chains": chains(now, ctx), "accounts": accounts(now),
             "self_reported": self_reported(now),
+            "leader": {"hold": _leader_hold(now)},
             "machines": [machine_row(n, now) for n in nodes if n["status"] == "approved" and n.get("runner")],
             "alerts": alerts(bool(include_resolved), ctx)}
 

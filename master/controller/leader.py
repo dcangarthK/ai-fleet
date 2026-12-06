@@ -1,6 +1,8 @@
 """Durable, short-session controller leadership (Part G requirement 11)."""
 import asyncio
 import json
+import math
+import random
 import re
 import sqlite3
 import time
@@ -47,6 +49,11 @@ class DecisionIn(BaseModel):
     text: str
     supersedes: int | None = None
     by: str | None = None
+
+
+class HoldIn(BaseModel):
+    until: float | None
+    reason: str = ""
 
 
 CONTRACT_STRING_KEYS = {"sources_of_truth": 20, "excluded": 20, "open_questions": 20}
@@ -191,7 +198,8 @@ def contract_view(work_item: str) -> dict | None:
 def record() -> dict | None:
     with db() as c:
         row = c.execute("SELECT account,model,since,session_task_id,not_before,plan_revision,halted,"
-                        "lead_item,lead_item_revision,lead_log,cap_item FROM leader WHERE id=1").fetchone()
+                        "lead_item,lead_item_revision,lead_log,cap_item,breakers,lead_creations,breaker_until,"
+                        "hold_until,hold_reason FROM leader WHERE id=1").fetchone()
     return dict(row) if row else None
 
 
@@ -304,10 +312,109 @@ def get_leader() -> dict:
                         "not_before": None, "plan_revision": 0, "halted": False}
 
 
+@router.post("/api/leader/hold")
+def set_hold(body: HoldIn, request: Request) -> dict:
+    """U10: set (operate) or lift (admin) the owner's observation hold. Expiry is checked by tick, not here."""
+    now = time.time()
+    scope = getattr(request.state, "scope", "")  # auth.py sets this; a local request with no lower scope is admin
+    current = record() or {}
+    if body.until is None:
+        if scope != "admin":
+            raise HTTPException(403, "lifting the leader hold needs admin access")
+        _write_record({"hold_until": None, "hold_reason": None, "breaker_until": None})
+        return {"hold": None}
+    if scope not in ("operate", "admin"):
+        raise HTTPException(403, "setting the leader hold needs operate access")
+    if not math.isfinite(body.until):
+        raise HTTPException(400, "until must be a finite time")
+    if body.until <= now:
+        raise HTTPException(400, "until must be in the future")
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(400, "reason must not be blank")
+    active = current.get("hold_until") or 0
+    if active > now and body.until < active and scope != "admin":
+        raise HTTPException(403, "operate access cannot shorten an active leader hold")
+    _write_record({"hold_until": body.until, "hold_reason": reason})
+    return {"hold": {"until": body.until, "reason": reason}}
+
+
 LEAD_QUIET_SECONDS = 30 * 60  # an item another session touched this recently stays with that session (M1)
 LEAD_CAP = 3  # leads per item inside LEAD_CAP_WINDOW that did not end on a limit (M3)
 LEAD_CAP_WINDOW = 3600
 LEAD_LOG_MAX = 50
+
+# docs/SPEC-session-audit-2026-12-05-fixes.md U1: one account's breaker and the whole leader's halt.
+BREAKER_WINDOW = 10 * 60  # creations inside this window count toward one account's breaker
+BREAKER_CHURN = 3  # creations on one account, with no plan progress in between, open its breaker
+BREAKER_BASE = 15 * 60  # first wait; each reopening doubles it
+BREAKER_MAX = 4 * 3600
+BREAKER_LOG_MAX = 200
+LEADER_BREAKER_WINDOW = 3600  # the whole leader halts when this many creations happen inside this window
+LEADER_BREAKER_CREATIONS = 10
+
+
+def _jitter() -> float:
+    """The additive 0-10% spread on a computed breaker wait; tests pin this to 0 for exact times."""
+    return random.uniform(0, 0.1)
+
+
+def _load_breakers(old: dict | None) -> dict:
+    raw = (old or {}).get("breakers")
+    try:
+        value = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _load_creations(old: dict | None) -> list[dict]:
+    """The creation log the whole-leader breaker counts. Separate from lead_log, which M3 prunes when an item closes."""
+    raw = (old or {}).get("lead_creations")
+    try:
+        value = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    if not isinstance(value, list):
+        return []
+    return [e for e in value if isinstance(e, dict) and e.get("id") and e.get("at")]
+
+
+def _recent_creations(old: dict | None, creations: list[dict], now: float, window: float) -> list[dict]:
+    """Lead creations inside `window`, from both logs, one per task id. lead_log wins: it carries account and reason."""
+    found: dict[str, dict] = {}
+    for entry in _load_log((old or {}).get("lead_log")):
+        if entry["at"] > now - window:
+            found[entry["id"]] = entry
+    for entry in creations:
+        if entry["at"] > now - window and entry["id"] not in found:
+            found[entry["id"]] = entry
+    return list(found.values())
+
+
+def _account_churn(breakers: dict, old: dict | None, creations: list[dict], account: str,
+                   now: float) -> list[dict]:
+    """Every creation on one account inside the window, since its count was last reset (U1.2: whatever the item)."""
+    entry = breakers.get(account) or {}
+    since = entry["since"] if isinstance(entry.get("since"), (int, float)) else 0.0
+    recent = _recent_creations(old, creations, now, BREAKER_WINDOW)
+    return [e for e in recent if e.get("account") == account and e["at"] >= since]
+
+
+def _last_known_reset(old: dict | None, creations: list[dict], account: str, now: float) -> float | None:
+    """The latest still-future `resets_at` among this account's recent creations (U1.2: a known reset wins)."""
+    for entry in sorted(_recent_creations(old, creations, now, BREAKER_WINDOW),
+                        key=lambda e: e["at"], reverse=True):
+        if entry.get("account") != account:
+            continue
+        try:
+            row = tasks.get_task(entry["id"])
+        except HTTPException:
+            continue
+        reset = row.get("resets_at")
+        if reset and reset > now:
+            return reset
+    return None
 
 
 def _items_worked_by_others(names: list[str], now: float) -> set[str]:
@@ -356,11 +463,30 @@ def _load_log(raw: str | None) -> list[dict]:
         return []
     if not isinstance(value, list):
         return []
-    return [e for e in value if isinstance(e, dict) and "id" in e and "item" in e and "at" in e]
+    out = []
+    for entry in value:
+        if isinstance(entry, dict) and "id" in entry and "item" in entry and "at" in entry:
+            # U1.1: rows written before the breaker carried no account or reason; they read as unknown.
+            out.append(entry | {"account": entry.get("account") or "unknown",
+                                "reason": entry.get("reason") or "unknown"})
+    return out
+
+
+def _write_record(fields: dict) -> None:
+    """The one place the leader row is written (U2.2). Tests patch this to simulate a failed write."""
+    allowed = {"account", "model", "since", "session_task_id", "not_before", "plan_revision", "halted",
+               "lead_item", "lead_item_revision", "lead_log", "cap_item", "breakers", "lead_creations",
+               "breaker_until", "hold_until", "hold_reason"}
+    data = {key: value for key, value in fields.items() if key in allowed}
+    with db() as c:
+        c.execute("INSERT OR IGNORE INTO leader (id) VALUES (1)")
+        if data:
+            c.execute(f"UPDATE leader SET {', '.join(f'{key}=?' for key in data)} WHERE id=1", list(data.values()))
 
 
 def _prune_log(old: dict | None, items: list[dict]) -> None:
-    """Forget leads of an item that is no longer open: a status change resets its count (M3)."""
+    """Forget leads of an item that is no longer open: a status change or removal resets its count (M3). The
+    whole-leader breaker keeps its own creation log, so nothing it counts is lost here."""
     if not old or not old.get("lead_log"):
         return
     log = _load_log(old["lead_log"])
@@ -385,7 +511,8 @@ def _counted_leads(old: dict | None, work_item: str, now: float, replaced: str |
     return [e for e in log if e["id"] not in limited]
 
 
-def _adopt_successor(old: dict | None, old_task: dict, work_item: str, now: float) -> dict | None:
+def _adopt_successor(old: dict | None, old_task: dict, work_item: str, now: float,
+                     breakers: dict | None = None) -> dict | None:
     """M5: a lead that a handoff already made for the limited one is the leader; a second would double the spend.
     It is logged once against the item, so its own outcome counts toward the cap like a lead the tick made."""
     marks = ",".join("?" * len(tasks.ACTIVE))
@@ -395,9 +522,14 @@ def _adopt_successor(old: dict | None, old_task: dict, work_item: str, now: floa
         if row:
             log = [e for e in _load_log((old or {}).get("lead_log")) if e["at"] > now - LEAD_CAP_WINDOW]
             if all(e["id"] != row["id"] for e in log):
-                log = (log + [{"id": row["id"], "item": (old or {}).get("lead_item") or work_item, "at": now}])[-LEAD_LOG_MAX:]
-            c.execute("UPDATE leader SET session_task_id=?,account=?,model=?,not_before=NULL,halted=0,lead_log=? WHERE id=1",
-                      (row["id"], row["account"], row["model"], json.dumps(log)))
+                log = (log + [{"id": row["id"], "item": (old or {}).get("lead_item") or work_item, "at": now,
+                               "account": row["account"] or "unknown", "reason": "account_limited",
+                               "adopted": True}])[-LEAD_LOG_MAX:]
+            fields = {"session_task_id": row["id"], "account": row["account"], "model": row["model"],
+                      "not_before": None, "halted": 0, "lead_log": json.dumps(log)}
+            if breakers is not None:
+                fields["breakers"] = json.dumps(breakers)
+            _write_record(fields)
     return dict(row) if row else None
 
 
@@ -537,10 +669,16 @@ async def _cancel_old(old_task: dict) -> bool:
 async def tick(now: float | None = None) -> dict | None:
     now = time.time() if now is None else now
     async with _lock:
+        old = record()
+        if old and old.get("hold_until") and old["hold_until"] > now:  # U10: the owner's observation hold
+            return {"held": {"until": old["hold_until"], "reason": old.get("hold_reason")}}
         await _queue_pending_reviews(now)
         plan = plan_view()
-        old = record()
         _prune_log(old, plan["items"])
+        breakers = _load_breakers(old)
+        creations = _load_creations(old)
+        if old and old.get("breaker_until") and old["breaker_until"] > now:  # U1.3: the whole leader is halted
+            return {"halted": "breaker"}
         item = _next_item(plan["items"], now)
         if not item:  # blocked, pending-review and other sessions' items must not keep paid leaders alive
             return None
@@ -550,6 +688,20 @@ async def tick(now: float | None = None) -> dict | None:
                 old_task = tasks.get_task(old["session_task_id"])
             except HTTPException:
                 pass
+        if old_task and old_task["state"] not in tasks.ACTIVE:
+            # U1.2: one account's breaker. A probe is the single lead allowed after a wait; its outcome decides whether
+            # the breaker closes (and the count resets) or reopens with a doubled wait.
+            account = old_task.get("account") or (old or {}).get("account")
+            entry = breakers.get(account) if account else None
+            if entry and entry.get("probe") == old_task["id"]:
+                if old_task.get("failure_reason") == "limit":
+                    wait = min(max(int(entry.get("wait") or BREAKER_BASE), BREAKER_BASE) * 2, BREAKER_MAX)
+                    breakers[account] = {"wait": wait,
+                                         "until": old_task.get("resets_at") or now + wait * (1 + _jitter()),
+                                         "probe": None, "since": entry.get("since", 0)}
+                else:
+                    breakers[account] = {"wait": 0, "until": 0, "probe": None, "since": now}
+                _write_record({"breakers": json.dumps(breakers)})
         moved = False
         old_limited = bool(old and any(row.get("account") == old.get("account") and row.get("concrete_model") == old.get("model")
                                        and row.get("state") in ("limited", "at_budget") for row in handoff.resources(now=now)))
@@ -579,7 +731,7 @@ async def tick(now: float | None = None) -> dict | None:
             return {"halted": True}
         if old_task and old_task["state"] in tasks.ACTIVE and old_limited and not await _cancel_old(old_task):
             return {"waiting": "old leader could not be cancelled"}
-        adopted = _adopt_successor(old, old_task, item["work_item"], now) if old_task and is_limit else None
+        adopted = _adopt_successor(old, old_task, item["work_item"], now, breakers) if old_task and is_limit else None
         if adopted:
             return None
         replace = old_task["id"] if old_task and is_limit else None
@@ -595,10 +747,16 @@ async def tick(now: float | None = None) -> dict | None:
         if refused_until:
             refused = (old_task.get("account") or old.get("account"))
             slots = [row for row in slots if row.get("account") != refused]
+        blocked = {acct for acct, state in breakers.items()
+                   if isinstance(state, dict) and state.get("until") and state["until"] > now}
+        slots = [row for row in slots if row.get("account") not in blocked]
         if not slots:
             reset = _earliest_reset(now)
-            if refused_until:
-                reset = refused_until if reset is None else min(reset, refused_until)
+            waits = [refused_until] + [state["until"] for acct, state in breakers.items()
+                                       if isinstance(state, dict) and state.get("until", 0) > now]
+            for until in waits:
+                if until:
+                    reset = until if reset is None else min(reset, until)
             with db() as c:
                 c.execute("INSERT INTO leader (id,not_before,plan_revision,halted) VALUES (1,?,?,0) "
                           "ON CONFLICT(id) DO UPDATE SET not_before=excluded.not_before", (reset, plan["revision"]))
@@ -611,23 +769,63 @@ async def tick(now: float | None = None) -> dict | None:
                 return None
         task = await tasks.create_task(tasks.TaskIn(agent=slot["agent"], model=slot["concrete_model"], profile=slot["profile"],
                                                      node=slot["node"], kind="lead", effort="medium", mode="auto-edit",
-                                                     repo=repo, worktree=worktree, title="Controller lead", prompt=prompt(item, plan["revision"]),
-                                                     replaces=replace), scope="operate")
-        log = [e for e in _load_log((old or {}).get("lead_log")) if e["at"] > now - LEAD_CAP_WINDOW]
-        log = (log + [{"id": task["id"], "item": item["work_item"], "at": now}])[-LEAD_LOG_MAX:]
-        current = {"account": task.get("account"), "model": task.get("model"), "since": now,
-                   "session_task_id": task["id"], "not_before": None, "plan_revision": plan["revision"], "halted": False}
-        with db() as c:
-            c.execute("INSERT INTO leader (id,account,model,since,session_task_id,not_before,plan_revision,halted,"
-                      "lead_item,lead_item_revision,lead_log,cap_item) VALUES (1,?,?,?,?,?,?,0,?,?,?,NULL) "
-                      "ON CONFLICT(id) DO UPDATE SET account=excluded.account,model=excluded.model,"
-                      "since=excluded.since,session_task_id=excluded.session_task_id,not_before=NULL,"
-                      "plan_revision=excluded.plan_revision,halted=0,lead_item=excluded.lead_item,"
-                      "lead_item_revision=excluded.lead_item_revision,lead_log=excluded.lead_log,cap_item=NULL",
-                      (current["account"], current["model"], now, current["session_task_id"], None, plan["revision"],
-                       item["work_item"], item["revision"], json.dumps(log)))
+                                                     repo=repo, worktree=worktree, title="Controller lead",
+                                                     prompt=prompt(item, plan["revision"]), replaces=replace,
+                                                     work_item=item["work_item"]), scope="operate")
+        account = task.get("account") or slot.get("account")
         reason = "plan_started" if not old else "account_limited" if is_limit else ("capacity_available"
                  if not old.get("session_task_id") else "plan_progressed")
+        entry = dict(breakers.get(account) or {})
+        was_limit = bool(old_task and old_task.get("failure_reason") == "limit"
+                         and (old_task.get("account") or (old or {}).get("account")) == account)
+        if was_limit or (entry.get("until") and entry["until"] <= now):
+            # U1.2: this is the probe after a wait. The next tick settles whether the breaker closes or doubles.
+            entry.setdefault("wait", BREAKER_BASE)
+            entry.update({"probe": task["id"], "until": 0, "since": entry.get("since", 0)})
+            breakers[account] = entry
+        log_entry = {"id": task["id"], "item": item["work_item"], "at": now, "account": account,
+                     "reason": reason, "revision": item["revision"]}
+        log = [e for e in _load_log((old or {}).get("lead_log")) if e["at"] > now - LEAD_CAP_WINDOW]
+        log = (log + [log_entry])[-LEAD_LOG_MAX:]
+        creations = [e for e in creations if e["at"] > now - LEADER_BREAKER_WINDOW]
+        creations = (creations + [{"id": task["id"], "account": account, "at": now,
+                                   "item": item["work_item"], "revision": item["revision"]}])[-BREAKER_LOG_MAX:]
+        if not entry.get("until"):
+            churn = _account_churn(breakers, old, creations, account, now)
+            if len(churn) >= BREAKER_CHURN:
+                wait = entry.get("wait") or BREAKER_BASE
+                entry.update({"wait": wait, "probe": entry.get("probe"),
+                              "until": _last_known_reset(old, creations, account, now) or now + wait * (1 + _jitter()),
+                              "since": entry.get("since", 0)})
+                breakers[account] = entry
+        recent = _recent_creations(old, creations, now, LEADER_BREAKER_WINDOW)
+        counts: dict[str, int] = {}
+        for created in recent:
+            name = created.get("account") or "unknown"
+            counts[name] = counts.get(name, 0) + 1
+        halt_until = now + LEADER_BREAKER_WINDOW if len(recent) >= LEADER_BREAKER_CREATIONS else None
+        current = {"account": account, "model": task.get("model"), "since": now,
+                   "session_task_id": task["id"], "not_before": None, "plan_revision": plan["revision"], "halted": False}
+        try:
+            _write_record({"account": account, "model": task.get("model"), "since": now,
+                           "session_task_id": task["id"], "not_before": None,
+                           "plan_revision": plan["revision"], "halted": 0,
+                           "lead_item": item["work_item"], "lead_item_revision": item["revision"],
+                           "lead_log": json.dumps(log), "cap_item": None, "breakers": json.dumps(breakers),
+                           "lead_creations": json.dumps(creations), "breaker_until": halt_until})
+        except Exception:  # U2.2: the task exists but the record does not; cancel it and let the next tick retry
+            cancelled = False
+            try:  # cancel first: emit writes to the database that just failed, so it may fail too
+                cancelled = await _cancel_old(task)
+            except Exception as exc:
+                print(f"leader record_failed: could not cancel {task['id']}: {exc!r}")
+            try:
+                emit(task["id"], "leader.record_failed", {"task_id": task["id"], "cancelled": cancelled})
+            except Exception as exc:  # never leave tick because the failure could not be reported
+                print(f"leader record_failed: could not emit for {task['id']}: {exc!r}")
+            return {"record_failed": task["id"]}
+        if halt_until:
+            emit(task["id"], "leader.breaker", {"counts": counts, "until": halt_until})
         emit(task["id"], "leader.assigned", {"from": old if old and old.get("session_task_id") else None,
                                                 "to": current, "reason": reason})
         return current

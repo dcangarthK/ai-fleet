@@ -1,4 +1,7 @@
 """Part G req 11 leader continuity. Run this file in its own process (scripts/gate.sh convention)."""
+import importlib
+import json
+import sqlite3
 import time
 import unittest
 
@@ -567,8 +570,451 @@ class PlanWarningTests(LeaderBase):
         self.assertEqual(response.json()["warnings"], [self.WARNING])
 
 
+class BreakerBase(LeaderBase):
+    """docs/SPEC-session-audit-2026-12-05-fixes.md U1, U2, U10.1. Time is passed through tick(now=...); the breaker's
+    jitter is pinned to 0 so every wait is exact."""
+    H = {"X-Fleet": "1", "X-Fleet-Scope": "operate"}
+    ADMIN = {"X-Fleet": "1"}  # a local client without a scope header is admin
+
+    def setUp(self):
+        super().setUp()
+        self.real_tick = leader.tick
+
+        async def idle(now=None):
+            return None
+        leader.tick = idle  # only this test's ticks run (see LeaderItemChoiceTests.setUp)
+        self.real_jitter = leader._jitter
+        leader._jitter = lambda: 0.0
+        self.base = self.lead_count()
+
+    def tearDown(self):
+        leader.tick = self.real_tick
+        leader._jitter = self.real_jitter
+        with db() as c:
+            c.execute("DELETE FROM tasks WHERE work_item IN ('w-1','w-2') OR kind='lead'")
+        super().tearDown()
+
+    def fresh_module(self):
+        """Re-run leader.py in place: nothing but the stored record can carry state across."""
+        importlib.reload(leader)
+        self.real_tick = leader.tick
+
+        async def idle(now=None):
+            return None
+        leader.tick = idle
+        self.real_jitter = leader._jitter
+        leader._jitter = lambda: 0.0
+
+    def at(self, now):
+        return self.c.portal.call(self.real_tick, now)
+
+    def put_items(self, items):
+        current = {i["work_item"]: i["revision"] for i in self.c.get("/api/plan", headers=self.H).json()["items"]}
+        body = {"items": [{"work_item": n, "next_steps": steps, "status": status, "revision": current.get(n)}
+                          for n, steps, status in items]}
+        response = self.c.put("/api/plan", json=body, headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.age_plan_writes()
+
+    def newest_lead(self):
+        with db() as c:
+            row = c.execute("SELECT id FROM tasks WHERE kind='lead' ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
+        return row["id"] if row else None
+
+    def fail(self, task_id, at, reason="limit", resets_at=None):
+        with db() as c:
+            c.execute("UPDATE tasks SET state='failed',failure_reason=?,resets_at=?,ended_at=? WHERE id=?",
+                      (reason, resets_at, at, task_id))
+
+
+class LeaderBreakerTests(BreakerBase):
+    def run_refusing(self, start, until, resets_at=None):
+        """One slot that refuses every lead on a limit: each created lead fails at once. Returns creation times."""
+        times = []
+        steps = [start + n * 1.2 for n in range(500)]  # 500 ticks over the first 10 minutes
+        t = start + 600
+        while t < until:
+            steps.append(t)
+            t += 30
+        for now in steps:
+            before = self.lead_count()
+            self.at(now)
+            if self.lead_count() > before:
+                times.append(now)
+                self.fail(self.newest_lead(), now, resets_at=resets_at)
+        return times
+
+    def test_u1_three_creations_open_the_breaker_and_probe_waits_double(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("claude", OPUS)]
+        start = time.time()
+        times = self.run_refusing(start, start + 5 * 3600)
+        self.assertLessEqual(len([t for t in times if t < start + 600]), 3)
+        self.assertGreaterEqual(len(times), 5, times)
+        self.assertGreaterEqual(times[3] - times[2], 15 * 60)
+        self.assertGreaterEqual(times[4] - times[3], 30 * 60)
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        for earlier, later in zip(gaps, gaps[1:]):  # each reopening doubles, up to four hours
+            self.assertGreaterEqual(later, min(2 * earlier, 4 * 3600) - 30)
+        log = json.loads(leader.record()["lead_log"])
+        self.assertTrue(all(e["account"] == "claude/owner-max" and e["reason"] for e in log), log)
+
+    def test_u1_a_known_reset_blocks_creation_until_it_passes(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("claude", OPUS)]
+        start = time.time()
+        reset = start + 2 * 86400
+        first = self.at(start)
+        self.fail(first["session_task_id"], start, resets_at=reset)
+        for n in range(1, 300):
+            self.at(start + n * 570)  # every 9.5 minutes for two days
+        self.assertEqual(self.lead_count(), self.base + 1)
+        self.assertIn("session_task_id", self.at(reset + 1))
+
+    def forget_session(self):
+        with db() as c:  # the record no longer names the refusing lead, so only the breaker remembers it
+            c.execute("UPDATE leader SET session_task_id=NULL WHERE id=1")
+
+    def test_u1_breaker_holds_even_when_the_record_forgets_the_lead(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        start = time.time()
+        reset = start + 2 * 86400
+        for n in range(3):
+            current = self.at(start + n * 60)
+            self.assertIn("session_task_id", current, current)
+            self.fail(current["session_task_id"], start + n * 60 + 1, resets_at=reset)
+            self.forget_session()
+        for n in range(50):
+            self.at(start + 200 + n * 3000)  # until about two days later
+        self.assertEqual(self.lead_count(), self.base + 3)
+        breakers = json.loads(leader.record()["breakers"])
+        self.assertEqual(breakers["codex/owner-plus"]["until"], reset)
+
+    def test_u1_probe_that_ends_on_a_limit_reopens_the_breaker_doubled(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("claude", OPUS)]
+        start = time.time()
+        first = self.at(start)
+        self.fail(first["session_task_id"], start)
+        self.assertIn("session_task_id", self.at(start + 900 + 1))  # the probe after the first wait
+        self.fail(self.newest_lead(), start + 901)
+        self.at(start + 902)  # settles the probe: the breaker reopens for 30 minutes
+        self.fresh_module()
+        for n in range(1, 59):
+            self.at(start + 902 + n * 30)
+        self.assertEqual(self.lead_count(), self.base + 2)
+        self.assertIn("session_task_id", self.at(start + 902 + 1800 + 1))
+
+    def seed_log(self, count, now):
+        entries = [{"id": f"t-seed{n}", "item": "w-old", "at": now - 60 * (n + 1),
+                    "account": "codex/owner-plus" if n % 2 else "claude/owner-max", "reason": "plan_progressed"}
+                   for n in range(count)]
+        with db() as c:  # the whole-leader log, not lead_log: lead_log is pruned for an item outside the plan
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_creations) VALUES (1,0,0,?)",
+                      (json.dumps(entries),))
+
+    def test_u1_ten_creations_halt_the_whole_leader_once(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        self.seed_log(9, now)
+        before = len(events_of("leader.breaker"))
+        tenth = self.at(now)
+        self.assertIn("session_task_id", tenth)
+        breaker = events_of("leader.breaker")
+        self.assertEqual(len(breaker), before + 1)
+        self.assertEqual(breaker[-1]["data"]["counts"], {"codex/owner-plus": 5, "claude/owner-max": 5})
+        alerts = self.c.get("/api/live").json()["alerts"]
+        self.assertIn("leader.breaker", [a["type"] for a in alerts if a["state"] == "open"])
+        self.fail(tenth["session_task_id"], now + 1, reason="error")
+        self.fresh_module()
+        for n in range(1, 40):
+            with db() as c:  # progress on the item, so nothing but the breaker stands in the way
+                c.execute("UPDATE plan_items SET revision=revision+1 WHERE work_item='w-1'")
+            self.assertEqual(self.at(now + n * 90).get("halted"), "breaker")
+        self.assertEqual(self.lead_count(), self.base + 1)
+        self.assertEqual(len(events_of("leader.breaker")), before + 1)
+        self.assertIn("session_task_id", self.at(now + 3601))
+
+    def test_u1_old_log_entries_read_as_unknown(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        with db() as c:
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_log) VALUES (1,0,0,?)",
+                      (json.dumps([{"id": "t-old", "item": "w-1", "at": now - 60}]),))
+        self.assertIn("session_task_id", self.at(now))
+        old = [e for e in json.loads(leader.record()["lead_log"]) if e["id"] == "t-old"][0]
+        self.assertEqual((old["account"], old["reason"]), ("unknown", "unknown"))
+
+    def test_u1_limit_replacement_adopted_by_handoff_is_logged(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        first = self.at(now)
+        self.fail(first["session_task_id"], now, resets_at=now + 3600)
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra"), slot("claude", SONNET)]
+        child = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None,
+                        parent_id=first["session_task_id"], replaces=first["session_task_id"])
+        self.at(now + 1)
+        self.assertEqual(leader.record()["session_task_id"], child["id"])
+        entry = [e for e in json.loads(leader.record()["lead_log"]) if e["id"] == child["id"]][0]
+        self.assertEqual(entry["account"], "claude/owner-max")
+        self.assertEqual(entry["reason"], "account_limited")
+
+    def test_u1_jitter_never_negative(self):
+        for _ in range(2000):
+            self.assertGreaterEqual(self.real_jitter(), 0.0)
+            self.assertLessEqual(self.real_jitter(), 0.1)
+
+    def test_u1_jitter_at_maximum_gives_fifteen_minutes_plus_ten_percent(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        leader._jitter = lambda: 0.1
+        now = time.time()
+        for n in range(3):
+            current = self.at(now + n * 10)
+            self.assertIn("session_task_id", current, current)
+            if n < 2:
+                self.fail(current["session_task_id"], now + n * 10 + 1, reason="error")
+                with db() as c:
+                    c.execute("UPDATE plan_items SET revision=revision+1 WHERE work_item='w-1'")
+        breakers = json.loads(leader.record()["breakers"])
+        self.assertEqual(breakers["codex/owner-plus"]["until"], now + 20 + 15 * 60 * (1 + 0.1))
+
+    def test_u1_churn_counts_every_creation_on_the_account(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        for n in range(3):  # a new plan revision each time: the account still churns
+            current = self.at(now + n * 10)
+            self.assertIn("session_task_id", current, current)
+            if n < 2:
+                self.fail(current["session_task_id"], now + n * 10 + 1, reason="error")
+                with db() as c:
+                    c.execute("UPDATE plan_items SET revision=revision+1 WHERE work_item='w-1'")
+        breakers = json.loads(leader.record()["breakers"])
+        self.assertEqual(breakers["codex/owner-plus"]["until"], now + 20 + 15 * 60)
+
+    def test_m3_open_blocked_open_does_not_count_old_leads(self):
+        self.plan()
+        now = time.time()
+        first = self.at(now)
+        self.fail(first["session_task_id"], now, reason="error")
+        for n in range(1, 4):
+            self.put_items([("w-1", [f"blocked {n}"], "blocked")])
+            self.assertIsNone(self.at(now + n * 10))
+            self.put_items([("w-1", [f"again {n}"], "open")])
+            current = self.at(now + n * 10 + 1)
+            self.assertIn("session_task_id", current, current)
+            self.fail(current["session_task_id"], now + n * 10 + 2, reason="error")
+        self.assertEqual(self.lead_count(), self.base + 4)
+
+
+class LeaderRecordTests(BreakerBase):
+    def test_u2_lead_row_carries_the_work_item(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        current = self.at(time.time())
+        self.assertEqual(self.get(current["session_task_id"])["work_item"], "w-1")
+
+    def test_u2_record_failure_cancels_the_task(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        real = leader._write_record
+
+        def broken(*args, **kwargs):
+            raise sqlite3.OperationalError("disk I/O error")
+        leader._write_record = broken
+        before = len(events_of("leader.record_failed"))
+        try:
+            reply = self.at(time.time())
+        finally:
+            leader._write_record = real
+        lead = self.newest_lead()
+        self.assertEqual(self.get(lead)["state"], "cancelled")
+        failed = events_of("leader.record_failed")
+        self.assertEqual(len(failed), before + 1)
+        self.assertEqual(failed[-1]["task_id"], lead)
+        self.assertEqual(failed[-1]["data"]["task_id"], lead)
+        self.assertEqual(reply, {"record_failed": lead})
+        self.assertIsNone(leader.record())
+        count = self.lead_count()
+        self.assertIn("session_task_id", self.at(time.time() + 1))
+        self.assertEqual(self.lead_count(), count + 1)
+
+    def test_u2_a_raising_cancel_still_emits_record_failed(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        real_write, real_cancel = leader._write_record, leader.tasks.cancel
+
+        def broken(*args, **kwargs):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        async def bad_cancel(task_id):
+            raise RuntimeError("cancel failed")
+        leader._write_record = broken
+        leader.tasks.cancel = bad_cancel
+        before = len(events_of("leader.record_failed"))
+        try:
+            reply = self.at(time.time())
+        finally:
+            leader._write_record = real_write
+            leader.tasks.cancel = real_cancel
+        lead = self.newest_lead()
+        self.assertEqual(reply, {"record_failed": lead})
+        failed = events_of("leader.record_failed")
+        self.assertEqual(len(failed), before + 1)
+        self.assertEqual(failed[-1]["data"]["task_id"], lead)
+        self.assertIs(failed[-1]["data"]["cancelled"], False)
+
+    def test_u2_an_emit_failure_still_cancels_the_task(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        real_write, real_emit = leader._write_record, leader.emit
+
+        def broken(*args, **kwargs):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        def bad_emit(*args, **kwargs):
+            raise sqlite3.OperationalError("database unavailable")
+        leader._write_record = broken
+        leader.emit = bad_emit
+        try:
+            reply = self.at(time.time())
+        finally:
+            leader._write_record = real_write
+            leader.emit = real_emit
+        lead = self.newest_lead()
+        self.assertEqual(reply, {"record_failed": lead})
+        self.assertEqual(self.get(lead)["state"], "cancelled")
+
+    def test_u2_a_second_concurrent_lead_on_the_item_is_still_refused(self):
+        self.plan()
+        first = self.ok(agent="claude", model=OPUS, kind="lead", worktree=False, repo=None, work_item="w-1")
+        response = self.c.post("/api/tasks", json={"agent": "claude", "model": OPUS, "kind": "lead",
+                                                   "prompt": "lead", "worktree": False, "repo": None,
+                                                   "work_item": "w-1"}, headers={"X-Fleet": "1"})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(first["work_item"], "w-1")
+
+
+class LeaderHoldTests(BreakerBase):
+    def hold(self, until, reason="observe M1/M2", headers=None):
+        return self.c.post("/api/leader/hold", json={"until": until, "reason": reason}, headers=headers or self.H)
+
+    def test_u10_hold_stops_every_tick(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        response = self.hold(now + 3600)
+        self.assertEqual(response.status_code, 200, response.text)
+        for n in range(20):
+            reply = self.at(now + n * 3)
+            self.assertEqual(reply["held"]["reason"], "observe M1/M2")
+            self.assertEqual(reply["held"]["until"], now + 3600)
+        self.assertEqual(self.lead_count(), self.base)
+        live = self.c.get("/api/live").json()["leader"]
+        self.assertEqual((live["hold"]["until"], live["hold"]["reason"]), (now + 3600, "observe M1/M2"))
+
+    def test_u10_setting_needs_operate_scope(self):
+        self.assertEqual(self.hold(time.time() + 60, headers={"X-Fleet": "1", "X-Fleet-Scope": "view"}).status_code, 403)
+        self.assertIsNone(leader.record())
+
+    def test_u10_operate_cannot_lift_a_hold_but_admin_can(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        self.assertEqual(self.hold(now + 3600).status_code, 200)
+        self.assertEqual(self.hold(None, headers=self.H).status_code, 403)
+        self.assertIn("held", self.at(now + 1))
+        lifted = self.hold(None, headers=self.ADMIN)
+        self.assertEqual(lifted.status_code, 200, lifted.text)
+        self.assertIsNone(self.c.get("/api/live").json()["leader"]["hold"])
+        self.assertIn("session_task_id", self.at(now + 2))
+
+    def test_u10_expired_hold_is_ignored(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        self.assertEqual(self.hold(now + 60).status_code, 200)
+        self.assertIn("session_task_id", self.at(now + 120))
+
+    def test_u10_hold_needs_a_future_time_and_a_reason(self):
+        self.assertEqual(self.hold(time.time() - 1).status_code, 400)
+        self.assertEqual(self.hold(time.time() + 60, reason=" ").status_code, 400)
+
+    def test_u10_admin_lift_clears_the_breaker_halt(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        entries = [{"id": f"t-seed{n}", "item": "w-old", "at": now - 60 * (n + 1),
+                    "account": "claude/owner-max", "reason": "plan_progressed"} for n in range(9)]
+        with db() as c:
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_creations) VALUES (1,0,0,?)",
+                      (json.dumps(entries),))
+        tenth = self.at(now)
+        self.assertIn("session_task_id", tenth)
+        self.assertIsNotNone(leader.record()["breaker_until"])
+        self.fail(tenth["session_task_id"], now + 1, reason="error")
+        with db() as c:
+            c.execute("UPDATE plan_items SET revision=revision+1 WHERE work_item='w-1'")
+        self.assertEqual(self.hold(None, headers=self.ADMIN).status_code, 200)
+        self.assertIsNone(leader.record()["breaker_until"])
+        self.assertIn("session_task_id", self.at(now + 2))
+
+    def test_u10_admin_lift_resolves_the_breaker_alert(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        entries = [{"id": f"t-seed{n}", "item": "w-old", "at": now - 60 * (n + 1),
+                    "account": "claude/owner-max", "reason": "plan_progressed"} for n in range(9)]
+        with db() as c:
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_creations) VALUES (1,0,0,?)",
+                      (json.dumps(entries),))
+        self.assertIn("session_task_id", self.at(now))
+
+        def open_types():
+            return [a["type"] for a in self.c.get("/api/live").json()["alerts"] if a["state"] == "open"]
+        self.assertIn("leader.breaker", open_types())
+        self.assertEqual(self.hold(None, headers=self.ADMIN).status_code, 200)
+        self.assertNotIn("leader.breaker", open_types())
+
+    def test_u10_operate_can_extend_but_not_shorten(self):
+        now = time.time()
+        self.assertEqual(self.hold(now + 3600).status_code, 200)
+        self.assertEqual(self.hold(now + 1800).status_code, 403)
+        self.assertEqual(self.hold(now + 7200).status_code, 200)
+        self.assertEqual(leader.record()["hold_until"], now + 7200)
+
+    def test_u10_infinity_and_nan_are_refused(self):
+        # httpx's json= encoder refuses inf/nan, so send the tokens a JSON client really can send: Python's parser
+        # accepts Infinity/NaN and pydantic turns them into float inf/nan; the handler rejects both as non-finite.
+        headers = self.H | {"Content-Type": "application/json"}
+        for token in ("Infinity", "NaN"):
+            response = self.c.post("/api/leader/hold", content=f'{{"until": {token}, "reason": "x"}}', headers=headers)
+            self.assertEqual(response.status_code, 400, (token, response.text))
+        self.assertIsNone(leader.record())
+
+    def test_u10_hold_survives_fresh_module_state(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        self.assertEqual(self.hold(now + 3600).status_code, 200)
+        self.fresh_module()
+        reply = self.at(now + 1)
+        self.assertEqual((reply["held"]["until"], reply["held"]["reason"]), (now + 3600, "observe M1/M2"))
+
+    def test_u10_expired_hold_is_not_shown_live(self):
+        now = time.time()
+        self.assertEqual(self.hold(now + 3600).status_code, 200)
+        with db() as c:
+            c.execute("UPDATE leader SET hold_until=? WHERE id=1", (time.time() - 1,))
+        self.assertIsNone(self.c.get("/api/live").json()["leader"]["hold"])
+
+
 def json_len(raw):
-    import json
     return len(json.loads(raw or "[]"))
 
 

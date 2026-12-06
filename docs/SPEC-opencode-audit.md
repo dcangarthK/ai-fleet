@@ -1,6 +1,7 @@
 # Spec: read-only `audit` kind for the DeepSeek builder (opencode)
 
-Status: draft, awaiting owner approval (2026-12-06). Work item: `session-audit-7e4448ff (2026-12-06)`.
+Status: approved for build by the owner on 2026-12-06 ("Approve, build", decision 49 on the work item), with both
+questions of section 7 answered. Work item: `session-audit-7e4448ff (2026-12-06)`.
 Owner instruction (2026-12-06): "Change settings in the controller for opencode to kind=audit. In additions to what
 permissions it has".
 
@@ -42,8 +43,10 @@ continuations.
 | `CLAUDE.md`, `docs/OPENCODE.md` | "build/fix/map only" becomes "build/fix/map, plus read-only audit" |
 | tests | see section 5 |
 
-The live rule in `fleet.db` (`opencode:*`, rules v16) also needs `audit` in `kinds`. That edit is the owner's on the
-Budget page unless the owner says the build may seed it (question 2).
+The live rule in `fleet.db` (`opencode:*`, rules v16) also needs `audit` in `kinds`, and
+`max_cost_usd_by_kind.audit` of 0.50. The owner has said the build seeds this as a new rules version (section 7,
+answer 2): the build adds a migration or seed step that writes the new version when the controller starts, and
+leaves every other rule as it is.
 
 ## 4. Rules that must hold
 
@@ -53,7 +56,7 @@ Budget page unless the owner says the build may seed it (question 2).
 - R3. Diff reviews stay refused on opencode. `audit` is not a way to relabel a review: an audit spawn that carries
   `review_of` a build task is refused on opencode with a message that names the routed reviewers.
 - R4. The private-repo gate (`opencode.zero_retention_confirmed`) and the free-model refusal apply unchanged.
-- R5. Cost cap per audit task: $0.50, the same as map (question 1). Prompt size follows the existing audit limit;
+- R5. Cost cap per audit task: $0.50, the same as map (owner, section 7). Prompt size follows the existing audit limit;
   nothing new.
 - R6. Old runners that do not know the kind refuse it cleanly ("kind must be build, fix or map"); the controller does
   not place an opencode audit on a runner whose reported version predates this change. If the runner reports no
@@ -85,13 +88,18 @@ Tests first, one file per process:
 | Gate | runner | once |
 | Review | Codex (`gpt-5.6-terra`, high), `kind="security_review"` | It widens an admission hard rule, so it is security-sensitive |
 | Merge, restart | orchestrator | `--no-ff`; restart controller, runner and MCP server |
-| Rule change | owner (or build seed, question 2) | Budget page, `opencode:*` kinds |
+| Rule change | the build's seed (owner, section 7) | `opencode:*` gains `audit`, cap $0.50, as a new rules version; the orchestrator confirms it live after the restart |
 | DeepSeek audit pass | the fresh `deepseek-audit` session | brief already stored on the work item |
 
 Rollback: revert the merge, restart, remove `audit` from the rule.
 
-## 7. Questions for the owner
+## 7. Questions for the owner (answered 2026-12-06)
 
 1. Cost cap for an opencode audit: $0.50 per task like map, or another figure?
+   **Answer: $0.50 per audit task.**
 2. The live Budget rule (`opencode:*` gains `audit`): will you change it on the Budget page, or may the build seed it
    as a new rules version?
+   **Answer: the build seeds it as a new rules version.**
+
+One approval covers the build, the security review, the merge on a green gate, the restarts, the rule seed and the
+DeepSeek audit pass.

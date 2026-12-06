@@ -483,6 +483,88 @@ class IndependenceHandoffTests(HandoffBase):
         self.assertEqual(tasks.get_task(new_id)["review_of"], build["id"])
 
 
+class ReviewedWorkHandoffTests(HandoffBase):
+    """U8 (docs/SPEC-session-audit-2026-12-05-fixes.md 3): a rerouted review never lands on the model that wrote the
+    work under review, whatever that task's kind. t-0974b050 (a Fable review of an Opus audit) was replaced by
+    t-336ff957 on Opus because build_attempts skips every review kind, an audit included."""
+
+    def setUp(self):
+        super().setUp()
+        body = rules()
+        body["models"]["claude:claude-fable-*"]["accounts"] = ["claude/owner-max"]  # the fleet account only
+        body["limits"]["on_task_limit"] = {"build": "handoff", "fix": "handoff", "review": "handoff",
+                                           "re_review": "handoff", "test": "handoff", "*": "wait"}
+        # Opus is offered before Sonnet, so only the independence exclusion can keep the review off the audit's model.
+        body["limits"]["fallbacks"]["claude:claude-fable-*"] = ["claude:claude-opus-5-5", "claude:claude-sonnet-5-5"]
+        self.put_rules(body)
+
+    def finished(self, task):
+        FakeRunner.jobs[task["id"]].update(state="exited", exit_code=0, result="done",
+                                           gate={"state": "passed", "exit_code": 0})
+        self.c.portal.call(tasks.poll_task, task["id"])
+        return tasks.get_task(task["id"])
+
+    def audit(self):
+        return self.finished(self.ok(agent="claude", model=OPUS, kind="audit", mode="read-only", worktree=False))
+
+    def fable_review(self, **ids):
+        return self.ok(**({"agent": "claude", "model": FABLE, "kind": "review", "mode": "read-only",
+                           "worktree": False} | ids))
+
+    def handoffable(self, review):
+        """A review_of task is read-only by validation and so has no worktree, while the limit handoff path needs one
+        to checkpoint. Give the row one, as the review that was really rerouted held (a parent_id-only review can)."""
+        with db() as c:
+            c.execute("UPDATE tasks SET worktree=1 WHERE id=?", (review["id"],))
+        return tasks.get_task(review["id"])
+
+    def test_a_review_of_an_audit_hands_off_to_sonnet_not_the_audits_opus(self):
+        audit = self.audit()
+        review = self.handoffable(self.fable_review(review_of=audit["id"]))
+        self.limit(review["id"])
+        [new] = self.children(review["id"])
+        self.assertEqual((self.get(new)["agent"], self.get(new)["model"]), ("claude", SONNET))
+
+    def test_a_review_of_an_audit_waits_when_only_the_audits_model_is_ready(self):
+        audit = self.audit()
+        body = budget.current_rules()
+        body["models"]["claude:claude-sonnet-*"]["kinds"] = ["build"]  # no Sonnet slot may take a review
+        self.put_rules(body)
+        review = self.handoffable(self.fable_review(review_of=audit["id"]))
+        self.limit(review["id"])
+        self.assertEqual(self.children(review["id"]), [])  # the only ready model wrote the audit: wait
+        self.assertIsNone(self.get(review["id"])["resolution"])
+        self.assertEqual(self.schedule(review["id"])["state"], "scheduled")
+
+    def test_a_review_that_names_parent_id_also_excludes_the_audits_model(self):
+        audit = self.audit()
+        review = self.fable_review(parent_id=audit["id"], worktree=True)  # parent_id-only reviews may hold a worktree
+        self.limit(review["id"])
+        [new] = self.children(review["id"])
+        self.assertEqual(self.get(new)["model"], SONNET)
+
+    def test_a_retry_of_a_review_follows_past_the_replaced_review_to_its_source(self):
+        """The reported chain: t-336ff957 (retry) -> t-0974b050 (replaced review) -> t-be4a3fca (Opus audit)."""
+        audit = self.audit()
+        first = self.fable_review(parent_id=audit["id"], worktree=True)
+        self.limit(first["id"])
+        [retry] = self.children(first["id"])
+        self.assertEqual((self.get(retry)["link"], self.get(retry)["parent_id"]), ("retry", first["id"]))
+        self.assertEqual(handoff._builders_of(tasks.get_task(retry)), [("claude", OPUS)])
+
+    def test_a_review_with_no_reviewed_work_is_not_moved(self):
+        review = self.handoffable(self.fable_review())  # neither review_of nor parent_id
+        task = tasks.get_task(review["id"])
+        rules_now = budget.current_rules()
+        slot = {"agent": "claude", "model": SONNET, "profile": "spare", "label": "spare", "account": "claude/spare"}
+        result = self.c.portal.call(handoff._claim_to_insert, task, slot, rules_now, time.time())
+        self.assertEqual(result, {"action": "none", "reason": "independence: reviewed work unknown"})
+        self.limit(review["id"])
+        self.assertEqual(self.children(review["id"]), [])  # it waits for its own account instead of moving
+        self.assertIsNone(self.get(review["id"])["resolution"])
+        self.assertEqual(self.schedule(review["id"])["reason"], "independence: reviewed work unknown")
+
+
 class WaitTests(HandoffBase):
     def review(self, **kw):
         return self.ok(**({"agent": "claude", "model": REVIEW_M, "kind": "review", "mode": "read-only",

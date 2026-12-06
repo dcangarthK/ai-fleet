@@ -362,12 +362,52 @@ def _is_builder_slot(rules: dict, builders: list, agent: str, model: str | None,
     return bool(key) and any(a == agent and m and budget.match_key(rules, a, m) == key for a, m in builders)
 
 
+def _reviewed_source(task: dict) -> str | None:
+    """The task whose work a review/test handoff checks: `review_of` when named, else `parent_id`, climbing past
+    retries and past a review that was itself handed off to the work it was written against (U8,
+    docs/SPEC-session-audit-2026-12-05-fixes.md). None when the task names neither field."""
+    source = task.get("review_of") or task.get("parent_id")
+    seen = {task.get("id")}
+    while source and source not in seen:
+        seen.add(source)
+        try:
+            attempt = tasks.get_task(source)
+        except HTTPException:
+            return source
+        replaced_review = (_resolution(attempt).get("kind") == "handed_off"
+                           and attempt.get("kind") in tasks.INDEPENDENT_KINDS)
+        if attempt.get("link") != "retry" and not replaced_review:
+            return source
+        # A retry of the same review (or the review it replaced): the work under review is that review's source.
+        source = attempt.get("review_of") or attempt.get("parent_id")
+    return None
+
+
 def _builders_of(task: dict) -> list[tuple[str, str | None]]:
-    """Resolved (agent, model) of the builders of the work a review/test handoff checks; [] for any other kind."""
+    """Resolved (agent, model) of the builders of the work a review/test handoff checks; [] for any other kind.
+    The builders plus, whatever its kind, the model of the reviewed task itself (U8): build_attempts skips every
+    review kind, so without this a review of an audit could hand off to the audit's model."""
     if task.get("kind") not in tasks.INDEPENDENT_KINDS:
         return []
     source = task.get("review_of") or task.get("parent_id")
-    return build_attempts(source) if source else []
+    out = build_attempts(source) if source else []
+    reviewed = _reviewed_source(task)
+    if reviewed:
+        try:
+            found = resolved_model(tasks.get_task(reviewed))
+        except HTTPException:
+            found = None
+        if found and found[0] and found not in out:
+            out.append(found)
+    return out
+
+
+def _same_slot_identity(task: dict, slot: dict) -> bool:
+    """True when the slot is the task's own (agent, account and the same or an unnamed model): a retry there is
+    not a move onto another model, so work with no known reviewed source can still resume on its own account."""
+    return (slot.get("agent") == task.get("agent")
+            and slot.get("account") == budget.task_account(task)
+            and slot.get("model") in (None, task.get("model")))
 
 
 def candidate_slots(task: dict, rules: dict, now: float | None = None, *, same_node: bool = True) -> list[dict]:
@@ -1031,6 +1071,9 @@ async def _claim_to_insert(task: dict, slot: dict, rules: dict, now: float, stal
     if _is_builder_slot(rules, _builders_of(task), slot["agent"], slot.get("model"), task["node_id"],
                         slot.get("profile")):
         return {"action": "none", "reason": "independence: the slot's model built the work under review"}
+    if task.get("kind") in tasks.INDEPENDENT_KINDS and _reviewed_source(task) is None \
+            and not _same_slot_identity(task, slot):
+        return {"action": "none", "reason": "independence: reviewed work unknown"}
     blob = claim(task["id"])
     if blob is None:
         return {"action": "none", "reason": "already claimed"}

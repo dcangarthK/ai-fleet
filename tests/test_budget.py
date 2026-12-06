@@ -1486,6 +1486,14 @@ class OpenCodeBudgetTests(unittest.TestCase):
 
     def setUp(self):
         FakeRunner.agents["opencode"] = "/x/opencode"
+        # test_t11 takes opencode off the runner and refreshes the controller. Putting the agent back only changes
+        # FakeRunner: the stored node keeps saying "no node has opencode" until the next node poll, so a task posted
+        # in between queues with that error and never reaches /jobs. Refresh and wait, so every test starts from the
+        # node state its POST expects.
+        self.c.post("/api/refresh", headers=W)
+        wait_for(lambda: any(n["id"] == "master" and n.get("runner_ok")
+                             and (n["runner"].get("agents") or {}).get("opencode")
+                             for n in self.c.get("/api/fleet").json()["nodes"]))
         self.put_rules(rules(opencode__zero_retention_confirmed=True))
         self.settle_all()
 
@@ -1605,7 +1613,12 @@ class OpenCodeBudgetTests(unittest.TestCase):
         self.assertEqual(self.post(model="big-pickle-free").status_code, 400)
 
     def test_t9_cost_cap_reaches_the_runner(self):
-        t = self.post().json()
+        r = self.post()
+        self.assertEqual(r.status_code, 200, r.text)
+        t = r.json()
+        self.assertIn(t["state"], ("starting", "working"),
+                      f"the opencode build was not started: {t.get('state')} {t.get('error')}")
+        wait_for(lambda: [b for p, b in FakeRunner.calls if p == "/jobs" and b["id"] == t["id"]])
         sent = [b for p, b in FakeRunner.calls if p == "/jobs" and b["id"] == t["id"]]
         self.assertEqual(sent[0].get("max_cost_usd"), 1)
 

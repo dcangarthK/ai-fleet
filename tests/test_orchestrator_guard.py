@@ -89,30 +89,38 @@ class OrchestratorGuardTests(unittest.TestCase):
     def test_acceptance_3_merge_must_belong_to_item_holder(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
         self.assertEqual(self.spawn("s-b", "Y")[0], 0)
-        task_x = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"}}
+        task_x = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"},
+                  "review": {"verdict": "APPROVE", "by": "t-review", "commit": "x"}}
         code, output = self.hook({"session_id": "s-b", "tool_name": "Bash",
                                   "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"}, task=task_x)
         self.assertEqual(code, 2)
         self.assertIn("work item X in /repo is driven by session s-a", output)
-        task_y = {"work_item": "Y", "gate_result": {"state": "passed", "commit": "y"}}
+        task_y = {"work_item": "Y", "gate_result": {"state": "passed", "commit": "y"},
+                  "review": {"verdict": "APPROVE", "by": "t-review", "commit": "y"}}
         self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
-                                    "tool_input": {"command": "git merge fleet/t-y"}, "cwd": "/repo"}, task=task_y)[0], 0)
+                                    "tool_input": {"command": "FLEET_REVIEW_WAIVER=fixture git merge fleet/t-y"},
+                                    "cwd": "/repo"}, task=task_y)[0], 0)
 
     def test_acceptance_4_repo_merge_lease_expires_after_five_minutes(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
         self.assertEqual(self.spawn("s-b", "Y")[0], 0)
-        task_x = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"}}
-        task_y = {"work_item": "Y", "gate_result": {"state": "passed", "commit": "y"}}
+        task_x = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"},
+                  "review": {"verdict": "APPROVE", "by": "t-review", "commit": "x"}}
+        task_y = {"work_item": "Y", "gate_result": {"state": "passed", "commit": "y"},
+                  "review": {"verdict": "APPROVE", "by": "t-review", "commit": "y"}}
         self.assertEqual(self.hook({"session_id": "s-a", "tool_name": "Bash",
-                                    "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"}, task=task_x)[0], 0)
+                                    "tool_input": {"command": "FLEET_REVIEW_WAIVER=fixture git merge fleet/t-x"},
+                                    "cwd": "/repo"}, task=task_x)[0], 0)
         self.now += 120
         code, output = self.hook({"session_id": "s-b", "tool_name": "Bash",
-                                  "tool_input": {"command": "git merge fleet/t-y"}, "cwd": "/repo"}, task=task_y)
+                                  "tool_input": {"command": "FLEET_REVIEW_WAIVER=fixture git merge fleet/t-y"},
+                                  "cwd": "/repo"}, task=task_y)
         self.assertEqual(code, 2)
         self.assertIn("repo /repo is being merged by session s-a; retry after", output)
         self.now += 240
         self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
-                                    "tool_input": {"command": "git merge fleet/t-y"}, "cwd": "/repo"}, task=task_y)[0], 0)
+                                    "tool_input": {"command": "FLEET_REVIEW_WAIVER=fixture git merge fleet/t-y"},
+                                    "cwd": "/repo"}, task=task_y)[0], 0)
 
     def test_acceptance_5_blocked_item_claim_survives_idle_expiry(self):
         blocked = lambda _item: {"active": False, "blocked": True}
@@ -126,13 +134,15 @@ class OrchestratorGuardTests(unittest.TestCase):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
         self.now += 40 * 60
         self.assertEqual(self.spawn("s-b", "X")[0], 0)
-        task = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"}}
+        task = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"},
+                "review": {"verdict": "APPROVE", "by": "t-review", "commit": "x"}}
         code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
             "command": 'FLEET_GATE_WAIVER="reason" git merge fleet/t-x'}, "cwd": "/repo"}, task=task)
         self.assertEqual(code, 2)
         self.assertIn("work item X was taken over by session s-b", output)
         self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
-                                    "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"}, task=task)[0], 0)
+                                    "tool_input": {"command": "FLEET_REVIEW_WAIVER=fixture git merge fleet/t-x"},
+                                    "cwd": "/repo"}, task=task)[0], 0)
 
     def test_acceptance_7_explicit_release_allows_handover_only_for_own_item(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
@@ -261,14 +271,17 @@ class OrchestratorGuardTests(unittest.TestCase):
     def test_refuses_merge_with_failed_gate(self):
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                   "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(ROOT)},
-                                 task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1"})
+                                 task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1",
+                                       "review": {"verdict": "APPROVE", "by": "t-review", "commit": "x"}})
         self.assertEqual(code, 2)
         self.assertIn("gate did not pass", output)
 
     def test_allows_waived_merge_and_logs_it(self):
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash", "tool_input": {
-            "command": 'FLEET_GATE_WAIVER="approved recovery" git merge fleet/t-1'}, "cwd": str(ROOT)},
-                                 task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1"})
+            "command": 'FLEET_GATE_WAIVER="approved recovery" FLEET_REVIEW_WAIVER=fixture git merge fleet/t-1'},
+            "cwd": str(ROOT)},
+                                 task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1",
+                                       "review": {"verdict": "APPROVE", "by": "t-review", "commit": "x"}})
         self.assertEqual(code, 0)
         self.assertIn("gate waiver recorded", output)
         self.assertIn("approved recovery", (self.home / ".ai-fleet" / "merge-waivers.log").read_text())
@@ -289,7 +302,8 @@ class OrchestratorGuardTests(unittest.TestCase):
         subprocess.run(["git", "commit", "-am", "main ahead", "-q"], cwd=repo, check=True)
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                   "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
-                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1"})
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1",
+                                       "review": {"verdict": "APPROVE", "by": "t-review", "commit": head}})
         self.assertEqual(code, 0)
         self.assertIn("branch is behind main: run the gate on the merged tree before the next merge", output)
 
@@ -326,8 +340,53 @@ class OrchestratorGuardTests(unittest.TestCase):
         repo, head = self.task_repo()
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                   "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
-                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1"})
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1",
+                                       "review": {"verdict": "APPROVE", "by": "t-review", "commit": head}})
         self.assertEqual((0, ""), (code, output))
+
+    def test_refuses_merge_after_changes_review(self):
+        repo, head = self.task_repo()
+
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1",
+                                       "review": {"verdict": "CHANGES", "by": "t-review", "commit": head}})
+
+        self.assertEqual(code, 2)
+        self.assertIn("review verdict is CHANGES", output)
+
+    def test_refuses_merge_without_a_review_record(self):
+        repo, head = self.task_repo()
+
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1"})
+
+        self.assertEqual(code, 2)
+        self.assertIn("no review recorded", output)
+
+    def test_refuses_merge_after_approval_on_an_older_commit(self):
+        repo, head = self.task_repo()
+
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1",
+                                       "review": {"verdict": "APPROVE", "by": "t-review", "commit": "0" * 40}})
+
+        self.assertEqual(code, 2)
+        self.assertIn("reviewed commit is not the head", output)
+
+    def test_review_waiver_allows_merge_and_is_recorded(self):
+        repo, head = self.task_repo()
+
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_REVIEW_WAIVER="review ran in session" git merge fleet/t-1'}, "cwd": str(repo)},
+                                 task={"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1",
+                                       "review": {"verdict": "none", "by": "t-review", "commit": head}})
+
+        self.assertEqual(code, 0)
+        self.assertIn("review waiver recorded", output)
+        self.assertIn("review ran in session", (self.home / ".ai-fleet" / "merge-waivers.log").read_text())
 
     def test_refuses_unknown_gate_commit(self):
         repo, _head = self.task_repo()
@@ -349,7 +408,8 @@ class OrchestratorGuardTests(unittest.TestCase):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if the hook holds it
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
             seen.append(True)
-            return {"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1"}
+            return {"gate_result": {"state": "passed", "commit": head}, "branch": "fleet/t-1",
+                    "review": {"verdict": "APPROVE", "by": "t-review", "commit": head}}
 
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                   "tool_input": {"command": "git merge fleet/t-1"}, "cwd": str(repo)},

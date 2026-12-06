@@ -120,8 +120,7 @@ Orchestrator rules. Reason: the 2026-12-05 Tandem day audit (docs/research/tande
 ### Batch-loop rules (docs/research/session-audit-7e4448ff/AUDIT.md section 5; 2026-12-06)
 Orchestrator rules. Reason: one session drove six work items through 28 compactions, sent a wave with no dry run,
 messaged tasks that could not take it, over-subscribed the cheap tier and left worktrees and branches behind
-(audit of session 7e4448ff). These extend the bullets above; they do not replace them. tests/test_orchestrator_rules.py
-keeps them here.
+(audit of session 7e4448ff). These extend the bullets above; they do not replace them.
 - **Dry run the first task of a wave.** The first `spawn_task` of a wave goes out with `dry_run`; the rest follow only
   when it is admitted. Reason: five stage refusals in one 2026-12-03 wave were one mistake multiplied
   (docs/research/session-audit-7e4448ff/AUDIT.md section 5, rec 6).
@@ -139,7 +138,7 @@ keeps them here.
 - **Propose a fresh session after each `put_plan`.** At the batch boundary, say so and start it. Reason: the audited
   chat carried six work items through 28 compactions (docs/research/session-audit-7e4448ff/AUDIT.md section 5, rec 4).
 - **Never merge on an empty verdict.** Read `task_log` or `task_status(full=True)` when a review's verdict is empty,
-  and merge only on a verdict that is there. Reason: four merges followed review answers that showed no verdict
+  and merge only on a verdict that is there. Reason: three merges followed empty verdicts and one followed CHANGES
   (docs/research/session-audit-7e4448ff/AUDIT.md section 5).
 
 ## Compact instructions

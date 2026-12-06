@@ -12,6 +12,8 @@ import time
 import unittest
 import urllib.request
 import fcntl
+import json
+import threading
 from pathlib import Path
 
 
@@ -83,10 +85,35 @@ controller.serve()
     def test_sigterm_with_event_stream_exits_cleanly(self):
         self.start()
         stream = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/events", timeout=5)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/tasks",
+            data=json.dumps({"prompt": "wait for shutdown", "repo": str(ROOT), "kind": "draft"}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            task = json.load(response)
+        long_poll = {}
+        poll_done = threading.Event()
+
+        def wait_for_task():
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/api/tasks/wait?ids={task['id']}&timeout=60", timeout=65) as response:
+                long_poll["status"] = response.status
+                long_poll["body"] = json.load(response)
+            poll_done.set()
+
+        waiter = threading.Thread(target=wait_for_task)
+        waiter.start()
         try:
+            time.sleep(0.2)
+            self.assertFalse(poll_done.is_set(), "long poll settled before shutdown")
             self.proc.send_signal(signal.SIGTERM)
             self.assertEqual(self.wait_for_exit(12), 0)
             self.assertEqual(stream.read(), b"")
+            waiter.join(timeout=3)
+            self.assertTrue(poll_done.is_set(), "long poll did not return during shutdown")
+            self.assertEqual(long_poll["status"], 200)
+            self.assertTrue(long_poll["body"]["timed_out"])
+            self.assertEqual(long_poll["body"]["tasks"][0]["id"], task["id"])
             self.assert_database_is_clean()
         finally:
             stream.close()

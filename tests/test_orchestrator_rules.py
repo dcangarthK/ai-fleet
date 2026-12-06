@@ -53,6 +53,9 @@ RULES = {
 CLAUDE_ONLY_RULES = {
     "s6_compact_instructions": ["## compact instructions", "work item", "task ids", "revisions",
                                 "device recipes by file reference", "open owner questions"],
+    # docs/SPEC-session-audit-2026-12-05-fixes.md U6, U8.3
+    "u6_stale_tools": ["`fleet_status` returns `mcp.stale` true", "never work around the missing parameter"],
+    "u8_review_of": ["every review names `review_of`", "never lands on the model that wrote the work"],
 }
 
 

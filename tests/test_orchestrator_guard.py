@@ -20,11 +20,12 @@ class OrchestratorGuardTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name) / "home"
         self.home.mkdir()
+        self.now = 1_000_000.0
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def hook(self, payload, task=None, error=None):
+    def hook(self, payload, task=None, error=None, liveness=None):
         spec = importlib.util.spec_from_file_location("orchestrator_guard", HOOK)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -32,14 +33,16 @@ class OrchestratorGuardTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False), \
              mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), \
              mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr), \
-             mock.patch.object(module, "read_task", side_effect=error or (lambda _task_id: task)):
+             mock.patch.object(module, "clock", return_value=self.now), \
+             mock.patch.object(module, "read_task", side_effect=error or (lambda _task_id: task)), \
+             mock.patch.object(module, "read_item_liveness", side_effect=liveness or (lambda _item: None)):
             code = module.main([])
         self.stderr = stderr.getvalue()
         return code, stdout.getvalue() + self.stderr
 
-    def spawn(self, session, item, repo="/repo"):
+    def spawn(self, session, item, repo="/repo", liveness=None):
         return self.hook({"session_id": session, "tool_name": "mcp__local-llm__spawn_task",
-                          "tool_input": {"work_item": item, "repo": repo}})
+                          "tool_input": {"work_item": item, "repo": repo}}, liveness=liveness)
 
     def test_refuses_second_work_item(self):
         self.assertEqual(self.spawn("s-1", "one")[0], 0)
@@ -66,16 +69,121 @@ class OrchestratorGuardTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("has compacted twice", output)
 
-    def test_refuses_other_live_repo_claim_and_allows_expired_claim(self):
+    def test_acceptance_1_claims_are_scoped_to_repo_and_work_item(self):
         self.assertEqual(self.spawn("s-1", "one", "/claimed")[0], 0)
         code, output = self.spawn("s-2", "two", "/claimed")
+        self.assertEqual((0, ""), (code, output))
+        code, output = self.spawn("s-3", "one", "/claimed")
         self.assertEqual(code, 2)
-        self.assertIn("repo /claimed is claimed by session s-1", output)
+        self.assertIn("work item one in /claimed is driven by session s-1", output)
+
+    def test_acceptance_2_compacted_session_does_not_hold_item_claim(self):
+        self.assertEqual(self.spawn("s-1", "X")[0], 0)
+        for _ in range(2):
+            self.hook({"session_id": "s-1", "source": "compact"})
+        self.assertEqual(self.spawn("s-2", "X")[0], 0)
+        state = json.loads((self.home / ".ai-fleet" / "orchestrator-sessions.json").read_text())
+        self.assertGreater(state["items"]["/repo\nX"]["token"], 1)
+
+    def test_acceptance_3_merge_must_belong_to_item_holder(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.assertEqual(self.spawn("s-b", "Y")[0], 0)
+        task_x = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"}}
+        code, output = self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"}, task=task_x)
+        self.assertEqual(code, 2)
+        self.assertIn("work item X in /repo is driven by session s-a", output)
+        task_y = {"work_item": "Y", "gate_result": {"state": "passed", "commit": "y"}}
+        self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                    "tool_input": {"command": "git merge fleet/t-y"}, "cwd": "/repo"}, task=task_y)[0], 0)
+
+    def test_acceptance_4_repo_merge_lease_expires_after_five_minutes(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.assertEqual(self.spawn("s-b", "Y")[0], 0)
+        task_x = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"}}
+        task_y = {"work_item": "Y", "gate_result": {"state": "passed", "commit": "y"}}
+        self.assertEqual(self.hook({"session_id": "s-a", "tool_name": "Bash",
+                                    "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"}, task=task_x)[0], 0)
+        self.now += 120
+        code, output = self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-y"}, "cwd": "/repo"}, task=task_y)
+        self.assertEqual(code, 2)
+        self.assertIn("repo /repo is being merged by session s-a; retry after", output)
+        self.now += 240
+        self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                    "tool_input": {"command": "git merge fleet/t-y"}, "cwd": "/repo"}, task=task_y)[0], 0)
+
+    def test_acceptance_5_blocked_item_claim_survives_idle_expiry(self):
+        blocked = lambda _item: {"active": False, "blocked": True}
+        self.assertEqual(self.spawn("s-a", "X", liveness=blocked)[0], 0)
+        self.now += 40 * 60
+        code, _ = self.spawn("s-b", "X", liveness=blocked)
+        self.assertEqual(code, 2)
+        self.assertEqual(self.spawn("s-b", "Y", liveness=blocked)[0], 0)
+
+    def test_acceptance_6_takeover_fences_old_holder_even_with_waiver(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.now += 40 * 60
+        self.assertEqual(self.spawn("s-b", "X")[0], 0)
+        task = {"work_item": "X", "gate_result": {"state": "passed", "commit": "x"}}
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="reason" git merge fleet/t-x'}, "cwd": "/repo"}, task=task)
+        self.assertEqual(code, 2)
+        self.assertIn("work item X was taken over by session s-b", output)
+        self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                    "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"}, task=task)[0], 0)
+
+    def test_acceptance_7_explicit_release_allows_handover_only_for_own_item(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.assertEqual(self.hook({"session_id": "s-a", "tool_name": "Bash",
+                                    "tool_input": {"command": "FLEET_CLAIM_RELEASE=Y true"}})[0], 0)
+        self.assertEqual(self.spawn("s-b", "X")[0], 2)
+        self.assertEqual(self.hook({"session_id": "s-a", "tool_name": "Bash",
+                                    "tool_input": {"command": "FLEET_CLAIM_RELEASE=X true"}})[0], 0)
+        self.assertEqual(self.spawn("s-b", "X")[0], 0)
+
+    def test_acceptance_8_refused_attempts_do_not_renew_claims(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        for minutes in (5, 10, 20):
+            self.now = 1_000_000 + minutes * 60
+            self.assertEqual(self.spawn("s-b", "X")[0], 2)
+        self.now = 1_000_000 + 40 * 60
+        self.assertEqual(self.spawn("s-b", "X")[0], 0)
+
+    def test_refused_merge_does_not_renew_its_item_claim(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        state_path = self.home / ".ai-fleet" / "orchestrator-sessions.json"
+        before = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
+        self.now += 60
+        self.assertEqual(self.hook({"session_id": "s-a", "tool_name": "Bash",
+                                    "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"},
+                                   task={"work_item": "X", "gate_result": {"state": "failed"}})[0], 2)
+        after = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
+        self.assertEqual(before, after)
+
+    def test_acceptance_9_controller_failure_fails_open_for_item_check_and_is_logged(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        code, output = self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"},
+                                 error=OSError("down"))
+        self.assertEqual(code, 0)
+        self.assertIn("controller unavailable", output)
+
+    def test_acceptance_10_current_state_format_loads_and_scopes_item_claim(self):
         state = self.home / ".ai-fleet" / "orchestrator-sessions.json"
-        contents = json.loads(state.read_text())
-        contents["sessions"]["s-1"]["last_seen"] = 0
-        state.write_text(json.dumps(contents))
-        self.assertEqual(self.spawn("s-2", "two", "/claimed")[0], 0)
+        state.parent.mkdir()
+        state.write_text(json.dumps({"sessions": {"s-a": {"repo": "/repo", "work_item": "X",
+                                                     "last_seen": self.now}},
+                                    "items": {"/repo\nX": {"session": "s-a", "token": 1, "since": self.now}},
+                                    "repos": {}}))
+        self.assertEqual(self.spawn("s-b", "Y")[0], 0)
+        self.assertEqual(self.spawn("s-b", "X")[0], 2)
+
+    def test_acceptance_11_existing_compaction_rule_remains_enforced(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        for _ in range(2):
+            self.hook({"session_id": "s-a", "source": "compact"})
+        self.assertEqual(self.spawn("s-a", "X")[0], 2)
 
     def test_refuses_merge_with_failed_gate(self):
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
@@ -181,7 +289,7 @@ class OrchestratorGuardTests(unittest.TestCase):
         return subprocess.Popen([sys.executable, str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, env=env), json.dumps(payload)
 
-    def test_concurrent_claims_of_one_repo_admit_exactly_one(self):
+    def test_concurrent_claims_of_one_repo_allow_distinct_items(self):
         spec = importlib.util.spec_from_file_location("orchestrator_guard_lock", HOOK)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -204,7 +312,7 @@ class OrchestratorGuardTests(unittest.TestCase):
         for proc, _ in procs:
             proc.stdout.close()
             proc.stderr.close()
-        self.assertEqual([0, 2], codes)
+        self.assertEqual([0, 0], codes)
 
     def test_lock_timeout_fails_open(self):
         spec = importlib.util.spec_from_file_location("orchestrator_guard_lock2", HOOK)

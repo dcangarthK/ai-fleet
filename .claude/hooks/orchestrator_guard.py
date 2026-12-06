@@ -21,13 +21,22 @@ from urllib.request import urlopen
 
 
 CLAIM_TTL_SECONDS = 30 * 60
+MERGE_LEASE_SECONDS = 5 * 60
 HOOK_DEADLINE_SECONDS = 1.8
 TASK_URL = "http://127.0.0.1:8700/api/tasks/"
+TASKS_URL = "http://127.0.0.1:8700/api/tasks"
+PLAN_URL = "http://127.0.0.1:8700/api/plan/"
 BRANCH_RE = re.compile(r"^(?:refs/heads/)?(fleet/(t-[A-Za-z0-9-]+))$")
 FALLBACK_RE = re.compile(r"\bmerge\b.*?(fleet/(t-[A-Za-z0-9-]+))")
 CHAIN_RE = re.compile(r"&&|\|\||[;|\n]")
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 WAIVER_RE = re.compile(r"(?:^|\s)FLEET_GATE_WAIVER=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
+RELEASE_RE = re.compile(r"(?:^|\s)FLEET_CLAIM_RELEASE=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
+
+
+def clock() -> float:
+    """Dependency seam for deterministic hook decisions."""
+    return time.time()
 
 
 def fleet_dir() -> Path:
@@ -82,7 +91,7 @@ def log(message: str) -> None:
         directory = fleet_dir()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (directory / "orchestrator-guard.log").open("a", encoding="utf-8") as handle:
-            handle.write(f"{int(time.time())} {message[:1000]}\n")
+            handle.write(f"{int(clock())} {message[:1000]}\n")
     except OSError:
         pass
 
@@ -90,9 +99,17 @@ def log(message: str) -> None:
 def load_state() -> dict:
     try:
         value = json.loads(state_path().read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) and isinstance(value.get("sessions"), dict) else {"sessions": {}}
+        if not isinstance(value, dict) or not isinstance(value.get("sessions"), dict):
+            return {"sessions": {}, "items": {}, "repos": {}}
+        value.setdefault("items", {})
+        value.setdefault("repos", {})
+        if not isinstance(value["items"], dict):
+            value["items"] = {}
+        if not isinstance(value["repos"], dict):
+            value["repos"] = {}
+        return value
     except (OSError, ValueError, TypeError):
-        return {"sessions": {}}
+        return {"sessions": {}, "items": {}, "repos": {}}
 
 
 def save_state(state: dict) -> None:
@@ -124,14 +141,49 @@ def normalize_repo(value) -> str | None:
     return os.path.realpath(value)
 
 
-def live_claimant(state: dict, repo: str, current: str, now: float) -> str | None:
-    for other_id, record in state["sessions"].items():
-        if other_id == current or not isinstance(record, dict):
-            continue
-        if record.get("repo") == repo and isinstance(record.get("last_seen"), (int, float)) \
-                and now - record["last_seen"] < CLAIM_TTL_SECONDS:
-            return other_id
+def item_key(repo: str, item: str) -> str:
+    return f"{repo}\n{item}"
+
+
+def item_claimant(state: dict, repo: str, item: str) -> tuple[str, dict, dict] | None:
+    """Return the current item claim, accepting a pre-item-state record on upgrade."""
+    claim = state["items"].get(item_key(repo, item))
+    if isinstance(claim, dict):
+        if isinstance(claim.get("session"), str):
+            record = state["sessions"].get(claim["session"])
+            if isinstance(record, dict):
+                return claim["session"], record, claim
+        return None
+    for candidate, record in state["sessions"].items():
+        if isinstance(record, dict) and record.get("repo") == repo and record.get("work_item") == item:
+            return candidate, record, {"session": candidate, "token": record.get("token", 0)}
     return None
+
+
+def read_item_liveness(item: str) -> dict:
+    """Read controller state for an expired item claim; callers inject this in tests."""
+    with urlopen(TASKS_URL + "?work_item=" + quote(item, safe=""), timeout=0.4) as response:
+        tasks = json.loads(response.read().decode("utf-8"))
+    with urlopen(PLAN_URL + quote(item, safe=""), timeout=0.4) as response:
+        plan = json.loads(response.read().decode("utf-8"))
+    active = isinstance(tasks, list) and any(isinstance(task, dict) and task.get("state") in
+                                             {"queued", "awaiting_approval", "starting", "working"}
+                                             for task in tasks)
+    return {"active": active, "blocked": isinstance(plan, dict) and plan.get("status") == "blocked"}
+
+
+def claim_is_live(record: dict, item: str, now: float) -> bool:
+    if int(record.get("compactions", 0)) >= 2:
+        return False
+    last_seen = record.get("last_seen")
+    if isinstance(last_seen, (int, float)) and now - last_seen < CLAIM_TTL_SECONDS:
+        return True
+    try:
+        liveness = read_item_liveness(item)
+    except (OSError, URLError, ValueError, json.JSONDecodeError) as exc:
+        log(f"controller unavailable while checking {item}: {exc}")
+        return False
+    return bool(isinstance(liveness, dict) and (liveness.get("active") or liveness.get("blocked")))
 
 
 def message(text: str, code: int = 0, *, context_event: str | None = None) -> int:
@@ -140,6 +192,16 @@ def message(text: str, code: int = 0, *, context_event: str | None = None) -> in
     else:
         print(text, file=sys.stderr if code else sys.stdout)
     return code
+
+
+def claimant_message(item: str, repo: str, sid: str, record: dict, now: float) -> int:
+    age = max(0, int((now - record.get("last_seen", now)) / 60))
+    return message(f"work item {item} in {repo} is driven by session {sid} (last seen {age} min ago)", 2)
+
+
+def fencing_message(item: str, sid: str, since) -> int:
+    return message(f"work item {item} was taken over by session {sid} at {since}; "
+                   "re-read main and the plan before merging", 2)
 
 
 def refresh(state: dict, sid: str, now: float) -> dict:
@@ -156,43 +218,104 @@ def handle_compaction(payload: dict, state: dict, sid: str, now: float) -> int:
         refresh(state, sid, now)
         save_state(state)
         return 0
-    record = refresh(state, sid, now)
-    record["compactions"] = int(record.get("compactions", 0)) + 1
-    save_state(state)
-    if record["compactions"] > 2:
+    record = state["sessions"].get(sid)
+    record = record if isinstance(record, dict) else {}
+    compactions = int(record.get("compactions", 0)) + 1
+    if compactions > 2:
         return message("this session has compacted twice; put_plan, then start a fresh session", 2)
-    if record["compactions"] >= 2:
+    record = refresh(state, sid, now)
+    record["compactions"] = compactions
+    save_state(state)
+    if compactions >= 2:
         return message("put_plan and hand off to a fresh session before more spawns", context_event="SessionStart")
     return 0
 
 
-def handle_spawn(payload: dict, state: dict, sid: str, now: float) -> int:
+def handle_spawn(payload: dict, sid: str) -> int:
     tool_input = payload.get("tool_input")
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     item = tool_input.get("work_item")
     if not isinstance(item, str) or not item.strip():
         return message("name work_item", 2)
     item = item.strip()
-    record = refresh(state, sid, now)
-    existing = record.get("work_item")
-    if isinstance(existing, str) and existing != item:
-        return message(f"this session already drives {existing}; put_plan, then start a fresh session for {item}", 2)
-    if int(record.get("compactions", 0)) >= 2:
-        return message(f"this session already drives {existing or item}; put_plan, then start a fresh session for {item}", 2)
     repo = normalize_repo(tool_input.get("repo"))
-    if repo:
-        claimant = live_claimant(state, repo, sid, now)
-        if claimant:
-            return message(f"repo {repo} is claimed by session {claimant}", 2)
-        record["repo"] = repo
-    record["work_item"] = item
-    save_state(state)
+    with state_lock() as locked:
+        if not locked:
+            return 0
+        state, now = load_state(), clock()
+        record = state["sessions"].get(sid)
+        record = record if isinstance(record, dict) else {}
+        existing = record.get("work_item")
+        if isinstance(existing, str) and existing != item:
+            return message(f"this session already drives {existing}; put_plan, then start a fresh session for {item}", 2)
+        if int(record.get("compactions", 0)) >= 2:
+            return message(f"this session already drives {existing or item}; put_plan, then start a fresh session for {item}", 2)
+        current_claim = item_claimant(state, repo, item) if repo else None
+    original_claimant = current_claim[0] if current_claim else None
+    claim_live = bool(current_claim and current_claim[0] != sid and claim_is_live(current_claim[1], item, now))
+    if claim_live:
+        claimant = current_claim[0]
+        age = max(0, int((now - current_claim[1].get("last_seen", now)) / 60))
+        return message(f"work item {item} in {repo} is driven by session {claimant} (last seen {age} min ago)", 2)
+    with state_lock() as locked:
+        if not locked:
+            return 0
+        state, now = load_state(), clock()
+        record = state["sessions"].get(sid)
+        record = record if isinstance(record, dict) else {}
+        existing = record.get("work_item")
+        if isinstance(existing, str) and existing != item:
+            return message(f"this session already drives {existing}; put_plan, then start a fresh session for {item}", 2)
+        if int(record.get("compactions", 0)) >= 2:
+            return message(f"this session already drives {existing or item}; put_plan, then start a fresh session for {item}", 2)
+        current_claim = item_claimant(state, repo, item) if repo else None
+        if current_claim and current_claim[0] != sid and current_claim[0] != original_claimant:
+            claimant = current_claim[0]
+            age = max(0, int((now - current_claim[1].get("last_seen", now)) / 60))
+            return message(f"work item {item} in {repo} is driven by session {claimant} (last seen {age} min ago)", 2)
+        if repo:
+            claim = state["items"].get(item_key(repo, item))
+            prior_token = claim.get("token", 0) if isinstance(claim, dict) else 0
+            token = max(int(prior_token) if isinstance(prior_token, int) else 0,
+                        int(record.get("token", 0)) if isinstance(record.get("token", 0), int) else 0) + 1
+            state["items"][item_key(repo, item)] = {"session": sid, "token": token, "since": now}
+            record["repo"] = repo
+            record["token"] = token
+        record["work_item"] = item
+        record["last_seen"] = now
+        state["sessions"][sid] = record
+        save_state(state)
     return 0
 
 
 def waiver(command: str) -> str | None:
     found = WAIVER_RE.search(command)
     return next((part for part in found.groups() if part is not None), None) if found else None
+
+
+def release_item(command: str) -> str | None:
+    found = RELEASE_RE.search(command)
+    return next((part for part in found.groups() if part is not None), None) if found else None
+
+
+def handle_release(sid: str, item: str) -> int:
+    with state_lock() as locked:
+        if not locked:
+            return 0
+        state, now = load_state(), clock()
+        record = state["sessions"].get(sid)
+        if not isinstance(record, dict) or record.get("work_item") != item:
+            return 0
+        repo = record.get("repo")
+        if not isinstance(repo, str):
+            return 0
+        key = item_key(repo, item)
+        claim = state["items"].get(key)
+        if isinstance(claim, dict) and claim.get("session") == sid:
+            state["items"][key] = {"session": None, "token": claim.get("token", 0), "since": now}
+            save_state(state)
+            log(f"session {sid} released {item} in {repo}")
+    return 0
 
 
 def _merge_in_tokens(tokens: list[str]) -> tuple[str, str] | None:
@@ -223,7 +346,7 @@ def merge_task(command: str) -> tuple[str, str] | None:
 
 
 def read_task(task_id: str) -> dict:
-    with urlopen(TASK_URL + quote(task_id, safe=""), timeout=1.0) as response:
+    with urlopen(TASK_URL + quote(task_id, safe=""), timeout=0.4) as response:
         value = json.loads(response.read().decode("utf-8"))
     if not isinstance(value, dict):
         raise ValueError("controller task response is not an object")
@@ -272,7 +395,7 @@ def record_waiver(task_id: str, reason: str) -> None:
     directory = fleet_dir()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "merge-waivers.log").open("a", encoding="utf-8") as handle:
-        handle.write(f"{int(time.time())} {task_id} {reason}\n")
+        handle.write(f"{int(clock())} {task_id} {reason}\n")
 
 
 def handle_merge(payload: dict, sid: str) -> int:
@@ -285,25 +408,70 @@ def handle_merge(payload: dict, sid: str) -> int:
         return 0
     branch, task_id = target
     repo = normalize_repo(payload.get("cwd"))
-    with state_lock() as locked:  # Claim check and refresh only; no HTTP or git while held.
-        if not locked:
-            return 0
-        state, now = load_state(), time.time()
-        record = refresh(state, sid, now)
-        if repo:
-            claimant = live_claimant(state, repo, sid, now)
-            if claimant:
-                return message(f"repo {repo} is claimed by session {claimant}", 2)
-            if record.get("repo") == repo:
-                save_state(state)
-    reason = waiver(command)
-    if reason:
-        record_waiver(task_id, reason)
-        return message("gate waiver recorded")
+    try:
+        fleet_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        pass
     try:
         task = read_task(task_id)
     except (OSError, URLError, ValueError, json.JSONDecodeError) as exc:
+        task = None
         log(f"controller unavailable for {task_id}: {exc}")
+    item = task.get("work_item") if isinstance(task, dict) and isinstance(task.get("work_item"), str) else None
+    with state_lock() as locked:
+        if not locked:
+            return 0
+        state, now = load_state(), clock()
+        record = state["sessions"].get(sid)
+        record = record if isinstance(record, dict) else {}
+        current_claim = item_claimant(state, repo, item) if repo and item else None
+    if current_claim and current_claim[0] != sid and record.get("repo") == repo and record.get("work_item") == item \
+            and isinstance(record.get("token"), int) and isinstance(current_claim[2].get("token"), int) \
+            and record["token"] < current_claim[2]["token"]:
+        return fencing_message(item, current_claim[0], current_claim[2].get("since"))
+    original_claimant = current_claim[0] if current_claim else None
+    claim_live = bool(current_claim and current_claim[0] != sid and claim_is_live(current_claim[1], item, now))
+    if claim_live:
+        if record.get("repo") == repo and record.get("work_item") == item:
+            return fencing_message(item, current_claim[0], current_claim[2].get("since"))
+        return claimant_message(item, repo, current_claim[0], current_claim[1], now)
+    reason = waiver(command)
+    if not reason and task is not None:
+        if gate_state(task) != "passed":
+            return message(f"gate did not pass for {task_id}", 2)
+        task_branch = task.get("branch") if isinstance(task.get("branch"), str) else branch
+        ran_on, head = gate_commit(task), branch_head(repo, task_branch)
+        if ran_on and head and ran_on != head:
+            return message(f"gate ran on a commit other than {task_branch}'s head", 2)
+        if not ran_on:
+            return message(f"gate commit unknown for {task_id} (gate ran before the runner recorded commits): "
+                           f're-run the gate, or set FLEET_GATE_WAIVER="<reason>"', 2)
+    with state_lock() as locked:
+        if not locked:
+            return 0
+        state, now = load_state(), clock()
+        record = state["sessions"].get(sid)
+        record = record if isinstance(record, dict) else {}
+        current_claim = item_claimant(state, repo, item) if repo and item else None
+        if current_claim and current_claim[0] != sid and current_claim[0] != original_claimant:
+            if record.get("repo") == repo and record.get("work_item") == item:
+                return fencing_message(item, current_claim[0], current_claim[2].get("since"))
+            return claimant_message(item, repo, current_claim[0], current_claim[1], now)
+        if repo:
+            repo_state = state["repos"].get(repo)
+            lease = repo_state.get("merge") if isinstance(repo_state, dict) else None
+            if isinstance(lease, dict) and lease.get("session") != sid and isinstance(lease.get("since"), (int, float)) \
+                    and now - lease["since"] < MERGE_LEASE_SECONDS:
+                return message(f"repo {repo} is being merged by session {lease.get('session')}; retry after "
+                               f"{int(MERGE_LEASE_SECONDS - (now - lease['since']))} seconds", 2)
+            state["repos"][repo] = {"merge": {"session": sid, "since": now}}
+        record = refresh(state, sid, now)
+        state["sessions"][sid] = record
+        save_state(state)
+    if reason:
+        record_waiver(task_id, reason)
+        return message("gate waiver recorded")
+    if task is None:
         return message("controller unavailable; allowing merge", context_event="PreToolUse")
     if gate_state(task) != "passed":
         return message(f"gate did not pass for {task_id}", 2)
@@ -343,15 +511,20 @@ def main(_argv: list[str]) -> int:
 def dispatch(payload: dict, sid: str) -> int:
     """Route the event. The state lock is held only around load/check/update/save, never across I/O calls."""
     if payload.get("tool_name") == "Bash":
+        tool_input = payload.get("tool_input")
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        released = release_item(command) if isinstance(command, str) else None
+        if released:
+            return handle_release(sid, released)
         return handle_merge(payload, sid)  # Takes the lock itself, for the claim only.
+    if payload.get("tool_name") == "mcp__local-llm__spawn_task":
+        return handle_spawn(payload, sid)
     with state_lock() as locked:
         if not locked:
             return 0
-        state, now = load_state(), time.time()
+        state, now = load_state(), clock()
         if payload.get("source") == "compact" or payload.get("hook_event_name") == "SessionStart":
             return handle_compaction(payload, state, sid, now)
-        if payload.get("tool_name") == "mcp__local-llm__spawn_task":
-            return handle_spawn(payload, state, sid, now)
         refresh(state, sid, now)
         save_state(state)
         return 0

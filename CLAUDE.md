@@ -98,7 +98,8 @@ Orchestrator rules. Reason: the 2026-12-05 Tandem day audit (docs/research/tande
   part, is split. When a task caps, read its `cap` field and report the real cap (for example "context 150k"); never
   guess "turn cap" or "timed out".
 - **One work item per orchestrator chat.** After `put_plan`, start a fresh session for the next work item. Two chats never
-  write to the same repo at once.
+  drive the same work item, and merges into one repo happen one at a time (the guard enforces both). To hand an item to a
+  fresh session, release it with `FLEET_CLAIM_RELEASE=<work item>`.
 - **Audit packs.** An input pack over 60 KB is split by area or condensed first, never sent whole. Use `kind="audit"`
   once the owner has added it to Fable's kinds; until then use `kind="review"` with a condensed pack.
 - **A budget refusal is final.** Never relabel a task's kind to get past it (for example a re-review sent as

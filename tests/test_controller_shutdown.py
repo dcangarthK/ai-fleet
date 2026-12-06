@@ -122,7 +122,9 @@ controller.serve()
         self.start(stubborn=True, FLEET_SHUTDOWN_DEADLINE_SECONDS="1")
         self.proc.send_signal(signal.SIGTERM)
         self.assertEqual(self.wait_for_exit(4), 1)
-        self.assertIn("shutdown deadline passed; forcing exit", self.proc.stdout.read())
+        output = self.proc.stdout.read()
+        self.assertIn("shutdown deadline passed; forcing exit", output)
+        self.assertIn("evaluations.worker", output)
         self.assert_database_is_clean()
 
     def test_second_signal_exits_at_once(self):

@@ -110,9 +110,9 @@ class OpenCodeAuditAdmission(unittest.TestCase):
     def test_v5_mode_refusal_names_each_kind_and_its_mode(self):
         real = self.post(kind="build", mode="read-only")
         self.assertEqual(real.status_code, 400, real.text)
-        message = str(real.json())
-        for word in ("build", "fix", "map", "audit", "auto-edit", "full", "read-only"):
-            self.assertIn(word, message)
+        # Exact mapping: the old "use auto-edit or full mode" text offered the writable modes for map too.
+        self.assertEqual(real.json()["detail"],
+                         "opencode runs build and fix in auto-edit or full mode, and map and audit in read-only mode")
         dry = self.post(kind="build", mode="read-only", dry_run=True)
         self.assertEqual((dry.status_code, dry.json()), (real.status_code, real.json()))
 

@@ -4,6 +4,7 @@ Run this file in its own process (scripts/gate.sh convention):
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_spawn_preflight.py
 """
 import asyncio
+import copy
 import json
 import os
 import sqlite3
@@ -18,6 +19,7 @@ from fastapi.testclient import TestClient
 from tests.test_controller import FakeRunner, W, reset_limits, unmetered_claude_rules, wait_for
 from tests.test_tasks_lineage import fresh_loop_state
 
+import budget
 import controller
 import tasks
 from store import db
@@ -393,6 +395,40 @@ class V5RefusalsAgree(Base):
         self.assertEqual(r.status_code, 404, r.text)
         self.assertIn("unknown node", r.json()["detail"])
         self.assertEqual(counts(), before)
+
+    def put_rules(self, body):
+        r = self.c.put("/api/budget/rules", json={"body": body}, headers=W)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def soft_events(self) -> int:
+        with db() as c:
+            return c.execute("SELECT COUNT(*) FROM events WHERE type='budget.soft'").fetchone()[0]
+
+    def drop_soft_fixture(self):
+        with db() as c:
+            c.execute("DELETE FROM agent_usage WHERE task_id='t-v5-soft'")
+            c.execute("DELETE FROM events WHERE type='budget.soft'")
+
+    def test_dry_run_at_the_soft_budget_writes_nothing_and_the_real_spawn_still_warns(self):
+        saved = copy.deepcopy(budget.current_rules())
+        body = copy.deepcopy(saved)
+        body["models"]["claude:claude-sonnet-*"]["daily_tokens_soft"] = 1
+        self.put_rules(body)
+        self.addCleanup(self.put_rules, saved)
+        with db() as c:
+            c.execute("INSERT INTO agent_usage (ts,task_id,run,agent,model,kind,input,output,cached,outcome) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (time.time(), "t-v5-soft", 1, "claude", "claude-sonnet-5-5", "build", 10, 0, 0, "ok"))
+            c.execute("DELETE FROM events WHERE type='budget.soft'")
+        self.addCleanup(self.drop_soft_fixture)
+        before = counts()
+        dry = self.spawn(dry_run=True)
+        self.assertEqual(dry.status_code, 200, dry.text)
+        self.assertEqual(counts(), before)  # no task row, no event, no counter change
+        self.assertEqual(self.soft_events(), 0)
+        real = self.spawn()
+        self.assertEqual(real.status_code, 200, real.text)
+        self.assertEqual(self.soft_events(), 1)  # the real spawn still warns as before
 
 
 class AllowedRoots(Base):

@@ -654,7 +654,8 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         decision = budget.admit(agent=t.agent, model=t.model or kind_default, kind=kind, effort=t.effort, override=bool(override),
                                 failures=failures, node_id=t.node, origin_kind=t.origin_kind, repo=t.repo,
                                 accounts_for=lambda of_agent: task_nodes.accounts_of(slots_for(of_agent), of_agent),
-                                forbidden=forbidden, reroute=not (t.profile or t.pin))  # a pinned profile or pin: never moves
+                                forbidden=forbidden, reroute=not (t.profile or t.pin),  # a pinned profile or pin: never moves
+                                read_only=t.dry_run)  # a dry run must not emit, e.g. no soft-budget notice
     except budget.Refusal as refusal:
         if not t.dry_run:  # a dry run reports the refusal but writes no budget decision
             budget.log_decision("refused", refusal.detail, agent=t.agent, model=t.model, kind=kind,

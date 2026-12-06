@@ -29,4 +29,27 @@ the ai-fleet repo (`docs/MASTER-INSTRUCTIONS.md`); re-copy it to all three after
 - Work in ai-fleet follows the repo's CLAUDE.md (pipeline, paid-model budget, Fable never builds/fixes/tests).
 - Only do agreed work. Don't read, change or delete files unrelated to the task.
 - Never send credentials, keys, `.env` contents or customer data to any model or service.
+- **Codex is a CLI, not an MCP server** (since 2026-11-30: the ChatGPT-bundled codex at `~/.local/bin/codex` has no
+  `mcp-server` command, so there is no `mcp__codex__*` tool). For a Codex review or second opinion, run it via Bash:
+  `codex exec --skip-git-repo-check -s read-only -C <repo> -o <scratch>/codex.md "<prompt>" </dev/null`, then read the
+  output file. Follow-up in the same Codex session: `codex exec resume --last -o <file> "<prompt>" </dev/null`. Run
+  long reviews in the background. Never put credentials, keys or `.env` contents in the prompt.
 - Never approve or unblock blocked tasks; that is the owner's job.
+- **An unavailable agent never stops work.** On a usage limit or a "no eligible model" refusal, reroute in the same
+  turn to whatever is free: another fleet model, DeepSeek for bounded work, Codex, or Claude models on the owner's
+  desktop account as in-session subagents (Sonnet or Opus, in a worktree, posted with `report_activity`) while the
+  fleet Claude accounts are limited. Don't ask which one and don't park the work until a reset; a wake-up for a reset
+  is only for work with no other route. Fable still never builds, the reviewer is still never the builder's model,
+  and a budget or guard refusal is still not relabelled. Reason: a build was parked overnight on "no eligible model"
+  while other agents were free (owner, 2026-12-06).
+- **Fleet tasks that can write never run outside a fleet worktree** in a repo where commits are forbidden (`worktree=true` for build/fix/merge; `worktree=false` only for read-only or test runs, and the brief says "do not commit"). Reason: on 2026-12-03 the runner's cap-stop instruction (`nodes/runner.py` STOP_INSTRUCTION, "stop, commit, ...") overrode a "do not commit" brief and a `worktree=false` task committed on a real feature branch. The Lombard repos also have a local `commit-msg` hook that refuses commits from fleet/Claude sessions and AI co-author trailers; never bypass it (`--no-verify` is the owner's only).
+- **Verify, don't assume.** Before you state a fact, recommend an action or write a brief, check it against the
+  source: the code, the provider or library source and docs, logs, git history. Mark anything unchecked "unverified";
+  never present it as fact. When the user challenges a claim, re-check it rather than defend it. A change that moves an
+  existing managed resource to a new address or type (Terraform, other IaC, schemas) needs a migration path proven from
+  the docs or source before merge (`moved`/`import`/`removed` supported, no destroy-then-create gap), and its review
+  brief must ask for that proof. A change must not break patterns others rely on: check what is on main and every root
+  the change reaches. Reason: on 2026-12-03 fleet task t-9120b283 moved the Lombard `silver_mdm` consumer grant from
+  `google_bigquery_dataset_iam_member` to `google_bigquery_dataset_access`, a type that cannot import or adopt an
+  existing entry, on the unverified assumption that the swap was safe. It merged to main and every dev apply of
+  `lic-data-platform-resources` failed with "existing object already found".

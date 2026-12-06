@@ -101,6 +101,7 @@ class ModeIn(BaseModel):
 
 STAGE_RE = re.compile(r"^[a-z0-9-]{1,24}$")
 INDEPENDENT_KINDS = budget.REVIEW_KINDS | {"test"}
+OPENCODE_DIFF_REVIEW_REFUSAL = "diff reviews do not run on opencode; use Codex or Claude"
 
 
 def profile_slots(agent: str, profile: str, wanted_node: str | None) -> list[dict]:
@@ -525,9 +526,12 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     work_item = t.work_item
     if t.parent_id:
         with db() as c:
-            parent = c.execute("SELECT resolution, work_item FROM tasks WHERE id=?", (t.parent_id,)).fetchone()
+            parent = c.execute("SELECT resolution, work_item, kind FROM tasks WHERE id=?", (t.parent_id,)).fetchone()
         if not parent:
             raise HTTPException(400, f"unknown parent task {t.parent_id}")
+        if (t.agent == "opencode" and requested_kind == "audit" and t.link == "review"
+                and parent["kind"] in ("build", "fix")):
+            raise HTTPException(400, OPENCODE_DIFF_REVIEW_REFUSAL)
         work_item = work_item or parent["work_item"]  # C3: inherited; never a preflight key (C6)
         # A limit handoff settles the dead run as handed_off and starts the replacement itself. A second retry
         # spawned by hand against the same parent duplicates that work on a paid account; refuse it and name the
@@ -581,9 +585,11 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         raise HTTPException(403, "budget_override is the owner's decision: it needs admin access")
     if t.review_of:
         with db() as c:
-            source = c.execute("SELECT node_id, cwd FROM tasks WHERE id=?", (t.review_of,)).fetchone()
+            source = c.execute("SELECT node_id, cwd, kind FROM tasks WHERE id=?", (t.review_of,)).fetchone()
         if not source:
             raise HTTPException(400, f"unknown task {t.review_of} to review")
+        if t.agent == "opencode" and kind == "audit" and source["kind"] in ("build", "fix"):
+            raise HTTPException(400, OPENCODE_DIFF_REVIEW_REFUSAL)
         if t.mode != "read-only" or t.worktree:
             raise HTTPException(400, "reviewing another task's worktree is read-only and uses no worktree of its own")
         t.node = source["node_id"]

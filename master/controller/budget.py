@@ -815,19 +815,28 @@ def seed_rules() -> None:
                     body = body | {"limit_scope": "auto"}
                 c.execute("INSERT INTO budget_rules (version, body, author, created_at) VALUES (?, ?, ?, ?)",
                           (latest["version"] + 1, json.dumps(body), "migration:limit_scope", time.time()))
-        # Owner-approved audit seed. Invalid stored bodies are deliberately left unchanged for diagnosis.
+        # Owner-approved audit seed. It runs once so an owner's rollback remains in force.
+        if c.execute("SELECT 1 FROM budget_rules WHERE author='migration:opencode_audit' LIMIT 1").fetchone():
+            return
+        # Invalid stored bodies are deliberately left unchanged for diagnosis.
         latest = c.execute("SELECT version, body, hold FROM budget_rules ORDER BY version DESC LIMIT 1").fetchone()
         try:
             body = json.loads(latest["body"]) if latest else None
             validate_rules(body)
         except (TypeError, ValueError):
+            print("audit seed skipped: stored rules failed validation")
             return
         entry = body.get("models", {}).get("opencode:*") if isinstance(body, dict) else None
-        if not isinstance(entry, dict) or "audit" in entry.get("kinds", []):
+        kinds = entry.get("kinds", ["*"]) if isinstance(entry, dict) else []
+        if not isinstance(entry, dict) or "*" in kinds:
+            return
+        if "audit" in kinds:
+            c.execute("INSERT INTO budget_rules (version, body, author, created_at, hold) VALUES (?, ?, ?, ?, ?)",
+                      (latest["version"] + 1, latest["body"], "migration:opencode_audit", time.time(), latest["hold"]))
             return
         migrated = copy.deepcopy(body)
         model_rule = migrated["models"]["opencode:*"]
-        model_rule["kinds"] = [*model_rule["kinds"], "audit"]
+        model_rule["kinds"] = [*kinds, "audit"]
         caps = dict(model_rule.get("max_cost_usd_by_kind") or {})
         caps["audit"] = 0.5
         model_rule["max_cost_usd_by_kind"] = caps

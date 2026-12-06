@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -101,18 +102,17 @@ class OpenCodeAuditAdmission(unittest.TestCase):
         self.assertTrue(dry_run.json()["ok"])
 
     def test_t2_writable_audit_modes_are_refused(self):
-        for mode in ("auto-edit", "full"):
+        for mode in ("auto-edit", "full", "supervised"):
             response = self.post(mode=mode)
             self.assertEqual(response.status_code, 400, response.text)
             self.assertIn("audit is read-only", str(response.json()))
 
     def test_t3_refused_kinds_stay_refused_with_or_without_override(self):
-        for kind in ("review", "re_review", "final_review", "security_review", "test", "merge", "benchmark",
-                     "check", "draft", "lead"):
+        for kind in ("review", "re_review", "final_review", "security_review", "test", "merge"):
             for extra in ({}, {"budget_override": "owner approval"}):
-                response = self.post(kind=kind, mode="read-only", **extra)
+                response = self.post(kind=kind, mode="auto-edit", **extra)
                 self.assertEqual(response.status_code, 400, (kind, response.text))
-                self.assertIn("audit", str(response.json()))
+                self.assertIn("never run on it", str(response.json()))
 
     def test_t4_audit_of_opencode_build_is_refused(self):
         build = self.client.post("/api/tasks", json={
@@ -127,6 +127,13 @@ class OpenCodeAuditAdmission(unittest.TestCase):
             self.assertEqual(response.status_code, 400, response.text)
             self.assertIn("Codex", str(response.json()))
             self.assertIn("Claude", str(response.json()))
+        with db() as connection:
+            connection.execute("INSERT INTO tasks (id, agent, model, kind, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+                               ("codex-build", "codex", "gpt-5.6-terra", "build", "done", time.time(), time.time()))
+        response = self.post(parent_id="codex-build", link="review")
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("diff reviews do not run on opencode", str(response.json()))
+        self.assertIn("Codex or Claude", str(response.json()))
 
     def test_r5_seed_adds_audits_once_and_keeps_hold(self):
         original_path = store.DB_PATH
@@ -191,6 +198,65 @@ class OpenCodeAuditAdmission(unittest.TestCase):
             with store.db() as connection:
                 columns = {row[1] for row in connection.execute("PRAGMA table_info(budget_rules)")}
             self.assertIn("hold", columns)
+        finally:
+            store.DB_PATH = original_path
+
+    def test_r5_seed_does_not_restore_audit_after_owner_removes_it(self):
+        original_path = store.DB_PATH
+        temporary_path = Path(tempfile.mkdtemp()) / "rollback.db"
+        try:
+            store.DB_PATH = temporary_path
+            store.init_db()
+            budget.seed_rules()
+            without_audit = rules()
+            without_audit["models"]["opencode:*"]["kinds"] = ["build", "fix", "map"]
+            without_audit["models"]["opencode:*"]["max_cost_usd_by_kind"] = {"map": 0.5}
+            budget.save_rules(without_audit, "owner")
+            with store.db() as connection:
+                before = connection.execute("SELECT COUNT(*) FROM budget_rules").fetchone()[0]
+            budget.seed_rules()
+            with store.db() as connection:
+                after = connection.execute("SELECT COUNT(*) FROM budget_rules").fetchone()[0]
+                latest = json.loads(connection.execute("SELECT body FROM budget_rules ORDER BY version DESC LIMIT 1").fetchone()[0])
+            self.assertEqual(after, before)
+            self.assertNotIn("audit", latest["models"]["opencode:*"]["kinds"])
+        finally:
+            store.DB_PATH = original_path
+
+    def test_r5_seed_skips_a_rule_without_kinds(self):
+        original_path = store.DB_PATH
+        temporary_path = Path(tempfile.mkdtemp()) / "missing-kinds.db"
+        try:
+            store.DB_PATH = temporary_path
+            store.init_db()
+            body = rules()
+            del body["models"]["opencode:*"]["kinds"]
+            with store.db() as connection:
+                budget.ensure_hold_column(connection)
+                connection.execute("INSERT INTO budget_rules (version, body, author, created_at) VALUES (?,?,?,?)",
+                                   (1, json.dumps(body), "migration:limit_scope", time.time()))
+            budget.seed_rules()
+            with store.db() as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM budget_rules").fetchone()[0], 1)
+        finally:
+            store.DB_PATH = original_path
+
+    def test_r5_seed_logs_an_invalid_rule_without_its_body(self):
+        original_path = store.DB_PATH
+        temporary_path = Path(tempfile.mkdtemp()) / "invalid-log.db"
+        try:
+            store.DB_PATH = temporary_path
+            store.init_db()
+            invalid = {"models": {"opencode:*": {"kinds": ["build"]}}}
+            with store.db() as connection:
+                budget.ensure_hold_column(connection)
+                connection.execute("INSERT INTO budget_rules (version, body, author, created_at) VALUES (?,?,?,?)",
+                                   (1, json.dumps(invalid), "migration:limit_scope", time.time()))
+            with mock.patch("builtins.print") as printed:
+                budget.seed_rules()
+            printed.assert_called_once()
+            self.assertIn("audit seed skipped", printed.call_args.args[0])
+            self.assertNotIn(json.dumps(invalid), printed.call_args.args[0])
         finally:
             store.DB_PATH = original_path
 

@@ -58,12 +58,9 @@ leaves every other rule as it is.
 - R4. The private-repo gate (`opencode.zero_retention_confirmed`) and the free-model refusal apply unchanged.
 - R5. Cost cap per audit task: $0.50, the same as map (owner, section 7). Prompt size follows the existing audit limit;
   nothing new.
-- R6. Old runners that do not know the kind refuse it cleanly ("kind must be build, fix or map"); the controller does
-  not place an opencode audit on a runner whose reported version predates this change. If the runner reports no
-  version the builder says so and the spec is amended rather than guessed. **Unverified**: whether runners report a
-  version the controller can compare.
-  Confirmed: runners report only the constant `VERSION = "2"` and a digest; placement uses the reported `kinds`
-  capability list instead, so a runner without `audit` is refused without inventing a version comparison.
+- R6. The controller has no runner-version comparison at placement. An old runner fails closed with its existing
+  mode refusal ("use auto-edit or full mode") when sent an audit; the reported `kinds` capability cannot distinguish
+  this change because `audit` was already advertised before it. No version mechanism is added.
 
 ## 5. Acceptance and tests
 

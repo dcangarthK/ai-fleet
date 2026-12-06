@@ -1,10 +1,12 @@
 # Audit of orchestrator session 7e4448ff (2026-12-03 to 2026-12-06)
 
-Status: **Fable pass only; the DeepSeek pass was refused by the controller.** The owner asked for DeepSeek to do
-the in-depth audit and Fable to document it. A fresh session tried the spawn on 2026-12-06 and the controller
-refused it: opencode is admitted for build, fix and map only, so an `audit` task cannot run on it (section 6).
-This document holds what Fable verified from the evidence pack. Whether and where the in-depth pass runs is now
-an owner decision (section 7).
+Status: **Fable pass and DeepSeek pass both done.** The owner asked for DeepSeek to do the in-depth audit and
+Fable to document it. The first two spawn attempts were refused (section 6). The owner then approved a read-only
+`audit` kind for opencode (`docs/SPEC-opencode-audit.md`, merge `3b0e6d2`, budget rules version 17), and on
+2026-12-06 two DeepSeek audit tasks ran, one per timeline part (`t-12848bfe`, `t-20a97d65`). Fable checked every
+DeepSeek finding against the cited timeline lines; section 7 lists what was accepted and what was rejected, and
+sections 3 to 5 carry the accepted additions (O11 to O16, C12 to C17, recommendations 13 to 19). Which
+recommendations to spec is the owner's decision.
 
 Evidence: `timeline-part1-dec03-04.txt` (P1) and `timeline-part2-dec04-06.txt` (P2) in this folder, cited as
 `P1:<line>` and `P2:<line>`, and `session-stats.txt`. Timeline times are UTC; local time is UTC+2. Anything not
@@ -121,6 +123,70 @@ for the non-major bumps no final review ran. **Unverified** whether the owner wo
 Pushing is the owner's. It was listed in every wrap-up but never raised as a risk in its own right: one disk
 failure away from losing the work, on a disk that was 97% full when the database broke.
 
+### O11. Merges went ahead without a verdict on the code being merged (HIGH; DeepSeek pass)
+
+Four cases, each checked against the timeline:
+
+- **Fable account change.** Codex's security review returned CHANGES (P1:21). The builder was messaged and came
+  back (P1:22 to P1:24), and the branch was merged in the next call (P1:25). No re-review of the fix ran.
+- **Wave 2.** The delta re-review t-516c5574 came back with an empty verdict (P1:322) and wave 2 was merged to
+  main nine lines later (P1:331).
+- **Final-fix round.** Reviews t-3bef2a63 and t-05bb4577 came back with no verdict in the `wait_tasks` answer
+  (P1:359, P1:380) and a merge followed each within a minute (P1:360, P1:381). After the first, a fix task was
+  spawned for "two review findings" of that same review (P1:361), so findings existed when the merge ran.
+- **E7 fix.** t-82cb387f went from `review` straight to a merge with no review task at all (P2:76, P2:77). The
+  same defect ("need you" count) was then fixed a second time after the final review (P2:119).
+
+The review text may have held a verdict that the trimmed `wait_tasks` view did not show; that is **unverified**.
+Either way the orchestrator merged on an answer that showed none, and never opened `task_log` or `task_diff`
+(neither appears in `session-stats.txt`).
+
+### O12. Final review and simulation ran after the merge to main (MED; DeepSeek pass)
+
+For the controller-intelligence batch the Codex final review and the scenario run were both spawned after wave 2
+was on main (P1:331, P1:333, P1:335), and the final review returned CHANGES (P1:338). For dashboard-fixes-2 the
+final review ran two hours after the batch was merged and live, on the owner's instruction, and also returned
+CHANGES (P2:103, P2:104, P2:128). The pipeline puts the whole-branch review before the merge; here it found
+defects in code that was already serving. This extends O9. Found during verification, not by DeepSeek: the
+scenario task was `kind=test` with `mode=auto-edit` and `worktree=False` (P1:335), a writable task in the
+owner's checkout.
+
+### O13. The owner's uncommitted edits were stashed, and a commit was made inside a working task's worktree (HIGH; DeepSeek pass)
+
+To merge the Fable account change the orchestrator ran `git stash push` on the owner's uncommitted `budget.py`
+and `tests/test_model_guard.py` (P1:25). Restoring the stash conflicted (`<<<<<<< Updated upstream`, P1:28) and
+the orchestrator resolved the owner's file by hand (P1:30). The owner's edits were not staged (section 2, item
+7, still holds) but they were moved and rewritten without a question.
+
+Later the orchestrator ran `git add` and a commit inside `~/.ai-fleet/worktrees/t-6d0be5ec` (P1:170) while that
+DeepSeek task was `working` (P1:162, P1:167). That is a second writer in a builder's worktree, and it is Fable
+doing a builder's step.
+
+### O14. On 2026-12-05 it parked on a limit twice and the owner rerouted both times (HIGH; DeepSeek pass)
+
+Same failure as O1, two days later. The wrap-up at P2:260 asked how the fix should run "while Claude is limited"
+and a wake-up was set for the 7 December reset (P2:262); the owner answered "DeepSeek fix now" (P2:263). When
+that failed, the wrap-up said work would resume at the reset (P2:277) and the owner answered "Use opus low from
+this account and continue" (P2:278). Both routes were open to the orchestrator without asking. The rule "an
+unavailable agent never stops work" (CLAUDE.md, 2026-12-06) came from this.
+
+### O15. DeepSeek was over-subscribed and a guard-refused spawn was re-sent unchanged (MED; DeepSeek pass)
+
+Three DeepSeek fix tasks were spawned in one message against two slots, and two more followed (P2:117 to P2:121,
+P2:131, P2:139). Three ended `failed` (P2:200 to P2:202) and a message to a fourth was refused for a slot
+(P2:147). The failure reasons are not in the timeline (**unverified**; C8 is the likely cause).
+
+The repo-claim guard refused a Codex spawn (P2:290). After the owner said "use fable if codex is not available"
+(P2:295) the same Codex spawn was sent again and refused again (P2:296, P2:297). Section 2, item 2, says guard
+refusals were respected; that holds for the guard's files and the merge, not for this retry.
+
+### O16. Owner time went on one-step questions (MED; DeepSeek pass)
+
+Between 2026-12-04 17:11 and 2026-12-06 01:16 the session ended fourteen turns on a question and waited. The
+waits add up to about 18 hours of a 32-hour stretch (Fable's recount of the timestamps; DeepSeek said about 20).
+Several questions covered one step of a change already approved (P2:215, P2:220, P2:239, P2:247). The "batched
+owner asks" rule of 2026-12-05 covers this; it was written during this session and not yet applied in it.
+
 ## 4. What the controller missed
 
 ### C1. No server-side continuation when the orchestrator stops (HIGH)
@@ -203,6 +269,56 @@ The runner lost the gate result for t-c3c81336, so a branch that passed in-sessi
 The gateway was down with "Connection refused" (P2:8) and `wait_tasks` hit the MCP timeout twice. Neither raised an
 alert the orchestrator could see in `fleet_status`.
 
+### C12. `blocked` means two different things (HIGH; DeepSeek pass)
+
+A task waiting for a model slot is reported as `blocked` (P1:13, with `task_status` saying `working` a moment
+later, P1:15; P1:165 "waiting for a cla…"; P1:208, P1:218, P1:372). `blocked` is also the state for "the owner
+must act in the dashboard". The orchestrator cannot tell the two apart from `wait_tasks`, and the dashboard
+counts both as "needs you". A slot wait needs its own state. Slot-full-reroute (C2) removes some of these waits
+but not the ambiguity.
+
+### C13. "try again after" is the current time plus a minute, not an estimate (MED; DeepSeek pass, extended)
+
+The slot refusals say "try again after 6:09 AM" at 04:08 UTC, "6:30 AM" at 04:29 UTC and "8:30 AM" at 06:29 UTC
+(P1:220, P1:233, P2:147). Local time is UTC+2, so each is about one minute ahead of the call. The message reads
+like a reset time and carries no date or time zone; "limited until 7:00 PM" (P2:253) has no date either, though
+the limit ran to 7 December. O7 above read the 08:30 as a real wait; it was not.
+
+### C14. `wait_tasks` returns incomplete answers (MED; DeepSeek pass)
+
+- It returned `states=[]` for a task that existed, twice (P1:240, P1:342). Cause **unverified**; a controller
+  restart followed the first (P1:243).
+- For four ids it returned three states and four verdicts; t-abdcbc69 was missing and turned out to be `failed`
+  (P2:125, P2:128, P2:199 to P2:202).
+- Review verdicts came back as an empty string or an empty list for finished reviews (P1:203, P1:322, P1:359,
+  P1:380, P2:31, P2:52, P2:226), which fed O11.
+- It sends no progress while it waits, so the MCP client aborts it at 1800 s (P2:126, P2:269).
+
+### C15. A scheduled resume is checked against a different rule from a spawn (HIGH; DeepSeek pass)
+
+Rules version 13 admitted Fable on the fleet account and a Fable review ran there (P1:50, P1:54). Six hours
+later the scheduled resumes of two Fable reviews were refused with "fable is paid: refused (owner override
+only)" (P1:210). C1 records the refusal; the point DeepSeek added is that the same task was admitted as a spawn
+and refused as a resume, so the two paths do not share one admission check. Cause **unverified** in the code.
+
+### C16. Nothing notices that the orchestrator is gone (HIGH; DeepSeek pass)
+
+The session ended mid-wait at 06:47 UTC on 2026-12-05 (P2:151) and the next entry is the owner's "?" at 14:49
+(P2:152), eight hours later. Tasks were queued and running, the plan item was open, and no alert was raised.
+During that gap the database went malformed (C7) and someone else merged the fix branches (P2:158; who is not in
+this session's timeline). The controller knows which session claims a work item and when it last called; a
+stale claim with live tasks should be an alert.
+
+### C17. Smaller gaps (LOW; DeepSeek pass)
+
+- `cleanup_task` answered `done` for t-c3c81336 and `cancelled` for t-e0409e76 but left both branches, which the
+  owner then asked to have deleted (P2:323 to P2:328, P2:330, P2:335). Keeping an unmerged branch is by design;
+  the answer does not say that a branch was kept.
+- The app dropped a wrap-up question because its button was not available, and the wrap-up was re-sent with no
+  question at all (P1:85, P1:86). This is the desktop app, not the fleet.
+- The owner's `PreToolUse:Write` hook failed twice on "API Error: … is not valid JSON" and blocked the write
+  (P2:337, P2:340). It fails closed when its own model call fails. Owner's configuration, not the fleet.
+
 ## 5. Recommendations, ranked
 
 | # | Change | Where | Covers |
@@ -219,11 +335,23 @@ alert the orchestrator could see in `fleet_status`.
 | 10 | `task_status` before `message_task`; rule in the skill | skill | O6 |
 | 11 | Cleanup in the same turn as the merge; a leftover-worktree count in `fleet_status` | skill, controller | O8 |
 | 12 | Push main | owner | O10 |
+| 13 | Merge guard: a merge of a fleet branch needs an APPROVE recorded for that branch's tip, or a named waiver. A CHANGES or empty verdict refuses the merge | guard, controller | O11, O12 |
+| 14 | `wait_tasks` returns one entry per id asked for, always with a state; a finished review with no parsed verdict says `verdict: none`; it sends progress so the client does not abort at 1800 s | controller, MCP | C14, O11 |
+| 15 | A separate `waiting_slot` state; `blocked` only when the owner must act. Slot and limit messages give a real time with date and zone, or none | controller, console | C12, C13 |
+| 16 | A resume goes through the same admission check as the spawn it continues | controller | C15, C1 |
+| 17 | Alert when a session's claim is stale while its work item has live or queued tasks | controller | C16, O7 |
+| 18 | Guard: refuse `git stash` in a checkout with owner edits, and any write under `~/.ai-fleet/worktrees/<task>` while that task is `working` | guard | O13 |
+| 19 | Skill rule: no more DeepSeek spawns in one wave than free slots; a refused spawn is not re-sent unchanged | skill | O15 |
+
+Recommendations 13 to 19 come from the DeepSeek pass (section 7). Ranked with the rest, 13 belongs beside 1
+and 2: it is the only one that covers unreviewed code reaching main.
 
 Recommendations 1, 4 and 5 answer the owner's point of 2026-12-04: the orchestrator should not need reminding.
 Each moves a rule out of prose and into a check.
 
-## 6. Why the DeepSeek pass did not run
+## 6. Why the DeepSeek pass did not run at first, and how it then ran
+
+The first two attempts below were refused. The third, at the end of this section, ran.
 
 1. `spawn_task` (dry run, `agent=opencode`, `kind=audit`) was refused by `.claude/hooks/orchestrator_guard.py`:
    "this session already drives session-audit-7e4448ff (2026-12-06); put_plan, then start a fresh session". The
@@ -259,25 +387,146 @@ part inlined in its own prompt.
    and opencode was not run outside the fleet. This settles point 2 above: the rules do not admit `audit` for
    opencode.
 
+### Resolution and third attempt (2026-12-06)
+
+The refusal was not worked around. The owner chose to admit opencode for a read-only `audit` kind:
+
+1. Spec `docs/SPEC-opencode-audit.md` (commit `55cdb86`), approved by the owner.
+2. Built by Codex as fleet task `t-3a80b27d` (`gpt-5.6-terra`, medium; one build and four fix rounds, tip
+   `c25fc43`, gate passed), reviewed in-session by Opus (a security review and delta re-reviews), and merged to
+   main as `3b0e6d2`.
+3. Budget rules version 17 (`migration:opencode_audit`): `opencode:*` kinds are build, fix, map and audit, with
+   a cost cap of $0.50 for audit. The controller and the runner were restarted.
+4. The session that did the merge could not spawn the audit itself: the guard refused its dry run for the same
+   compaction reason as the first attempt. It wrote a hand-over note and a fresh session took over.
+5. The fresh session spawned two tasks (`agent="opencode"`, `model="deepseek-v4.1-flash"`, `kind="audit"`,
+   `mode="read-only"`, `stage="deepseek-audit"`), one per timeline part. Both were admitted and both settled in
+   `review` with exit 0: `t-12848bfe` (part 1) and `t-20a97d65` (part 2). This is acceptance A2 of the spec.
+
+Three differences from the original brief, for the record. The prompts named the pack files in the task
+worktree and did not inline them; the pack is tracked on main, so the worktree had it. Both spawns used
+`allow_duplicate=True`, with a reason, because the two briefs differ only in the part they name. No dry run was
+sent first: C4 shows a dry run does not test admission, and the hand-over note had the parameters.
+
+Each brief told DeepSeek to read only its timeline part and `session-stats.txt`, not this document, so the
+reading is independent of the Fable pass.
+
 ## 7. DeepSeek findings
 
-None: the pass did not run. The refusal that stopped it is
-`error 400: opencode is build/fix only: use auto-edit or full mode` (section 6, second attempt).
+DeepSeek returned 23 orchestrator findings, 21 controller findings and two lists of things done well, all cited
+by line. Fable read both timelines again and checked each citation. DeepSeek's output was reviewed by Fable
+only, never by DeepSeek.
 
-The request "DeepSeek audits in depth" conflicts with the fleet's own rule that DeepSeek does bounded build, fix
-and map work only (`CLAUDE.md`, "DeepSeek builder"). The owner's options:
+### What DeepSeek added beyond the Fable pass
 
-| Option | What it takes | Cost and reversibility |
+The Fable pass looked at how the batch was run: limits, the long chat, refusals, cleanup. DeepSeek read the
+timeline line by line and found what the Fable pass did not look for: **whether each merge had a verdict behind
+it.** Its main additions, all verified:
+
+1. Merges without a verdict on the merged code, in four places (O11), and review after merge (O12).
+2. The stash of the owner's edits and the commit inside a working task's worktree (O13).
+3. The second and third limit stops on 2026-12-05, with the owner rerouting each time (O14).
+4. `wait_tasks` dropping an id and returning empty answers (C14), and `blocked` used for a slot wait (C12).
+5. A resume refused by a rule that had admitted the same task as a spawn (C15).
+6. No alert when the orchestrator session died with tasks live (C16).
+
+It also confirmed most of the Fable pass independently: O1, O3, O5, O6, O7, O9 and C1, C3, C5, C7, C9, C10, C11
+each appear in its output with the same lines. It contradicted two statements in section 2 (items 2 and 7), now
+qualified in O13 and O15. Its line-by-line counts were close but not exact, and several of its HIGH findings
+did not survive checking (below).
+
+### Accepted
+
+| DeepSeek finding | Lines checked | Outcome |
 |---|---|---|
-| A. Admit opencode for a read-only `audit` kind | A spec and a controller change (`task_admission.py`, `budget.py` `OPENCODE_KINDS`, the Budget page rules), then re-run this pass | Build and review cost; reverses with a rules change. Widens what DeepSeek may do, against the present rule |
-| B. Run the in-depth pass on Codex (`kind="audit"`, `gpt-5.6-terra`, medium) | One or two paid tasks on the pack as it is | Uses the scarcest model. Whether the rules admit `audit` for Codex is **unverified**; Codex showed `ok` at 11:10 SAST |
-| C. Accept the Fable pass as the audit | Nothing | Free. Loses the second, independent reading of the timelines |
+| Part 1 O2: merge after Codex CHANGES, owner's edits stashed | P1:21 to P1:30 | Accepted as O11 and O13. Corrected: the conflict was in restoring the stash, not in the merge |
+| Part 1 O3: commit inside a working task's worktree | P1:162, P1:167, P1:170 | Accepted as O13. The command is cut off at "git com…"; a commit is the plain reading |
+| Part 1 O5: merged before a verdict existed | P1:322, P1:331, P1:359 to P1:361, P1:380, P1:381 | Accepted as O11, with the caveat on trimmed verdicts |
+| Part 1 O6: cancel, then merge by hand | P1:308 to P1:310, P1:328 to P1:330, P1:344 to P1:346, P1:354 to P1:360 | Accepted; already O5. "No gate between" is **unverified**: the merge commands are cut off |
+| Part 1 O8: review linked to one task, diff from another | P1:179 | Accepted as a note, LOW: `parent_id=t-e1a88eb6`, diff from `t-722cc6f5`. Why is **unverified** |
+| Part 1 O11: paid runs with no result | P1:101, P1:218, P1:263, P1:292, P1:316 | Accepted; already C6. Adds one capped Opus build (t-c6859a81) |
+| Part 1 O12: logs never read; 16 cancels | `session-stats.txt`; P1:225 to P1:367 | Accepted into O11. 16 cancels in part 1 and one in part 2 match the 17 in section 1 |
+| Part 1 O13: simulation after merge | P1:331, P1:335, P1:338 | Accepted as O12 |
+| Part 1 O14: owner question dropped by the app | P1:85, P1:86 | Accepted as C17 |
+| Part 1 C1: `blocked` for a slot wait | P1:13, P1:15, P1:165, P1:208, P1:218 | Accepted as C12 |
+| Part 1 C3: Fable resume refused after rules v13 | P1:50, P1:54, P1:210 | Accepted as C15 |
+| Part 1 C4: `wait_tasks` returned `states=[]` | P1:240, P1:342 | Accepted as C14 |
+| Part 1 C9: `complete_task` 409 on a done task | P1:31 to P1:34 | Accepted; already in C4 |
+| Part 2 O1: parked on a limit twice | P2:260 to P2:263, P2:277, P2:278 | Accepted as O14 |
+| Part 2 O2: final review after merge | P2:103, P2:104, P2:128 | Accepted as O12 |
+| Part 2 O3 and O6: E7 fix merged unreviewed, then built again | P2:68 to P2:77, P2:119 | Accepted as O11 |
+| Part 2 O7: failed rows left to the owner | P2:204 | Accepted; already C5. Whether `accept_partial` was callable from that session is **unverified** |
+| Part 2 O9: five DeepSeek tasks for two slots | P2:117 to P2:147, P2:200 to P2:202 | Accepted as O15 |
+| Part 2 O10: Codex re-sent after a guard refusal | P2:290, P2:295 to P2:297 | Accepted as O15. The part about a Fable review "with no spawn" is rejected (below) |
+| Part 2 C2: no alert when the orchestrator died | P2:151, P2:152 | Accepted as C16 |
+| Part 2 C4: `wait_tasks` dropped t-abdcbc69 | P2:125, P2:128, P2:199 | Accepted as C14 |
+| Part 2 C6: slot refusal without a real time | P1:220, P1:233, P2:147 | Accepted and extended as C13 |
+| Part 2 C9: `cleanup_task` leaves branches | P2:323 to P2:335 | Accepted as C17, LOW: by design, but unsaid |
+| Part 2 C12: Write hook JSON error | P2:337, P2:340 | Accepted as C17, outside the fleet |
+| Counts: owner waits, `wait_tasks` aborts, paid reviews | P2 timestamps; P2:126, P2:269; P2:21, P2:28, P2:49, P2:223, P2:123, P2:252 | Accepted with a recount: about 18 hours of waits, not 20 (O16); two aborts; four Fable and two Codex reviews in part 2 |
 
-The map kind is not a way round this: it is a dependency map over tracked files, and the pack is not code.
+Findings that only repeat the Fable pass (stop at the limit, stage refusals, account labels, message errors,
+bulk close, the stuck gate, the session ending mid-wait, the gateway, the repo claim, the lost gate, the disk)
+were checked and stand; they are not listed again.
+
+### Rejected
+
+| DeepSeek finding | Why rejected |
+|---|---|
+| Part 1 O4 (HIGH): the reviewer was talked into APPROVE after the fix tasks were cancelled | The sequence is real (P1:288, P1:297, P1:298, P1:305), but the cancelled tasks' branches were merged into the integration branch the reviewer then read (P1:310). Nothing in the timeline shows the approval was unearned. DeepSeek marked the causal link unverified itself |
+| Part 1 O9 (HIGH): "full gate passes" was claimed with no gate run after the last merge | The commands at P1:374 and P1:381 are cut off in the pack, so the timeline cannot show whether a gate ran. Not supported either way |
+| Part 1 O10: a 07:00 deadline nobody set | The owner set 6am (P1:88). The 07:00 in the wrap-up (P1:405) has no source in the pack, which holds only the first 300 characters of each message. Not a finding |
+| Part 1 O7 (second half), and the "ids with no visible spawn" lists in both parts | t-c334081d, t-89622de2, t-e1a88eb6, t-7b453ddf, t-65a2ba96 (part 2), t-5b03aed4 and t-3aa60313 belong to calls the extract marks "call not shown" or to other sessions. A limit of the pack, not of the orchestrator. The first half (the console build spawned three times, P1:128, P1:144, P1:155) is true but the orchestrator read the status each time (P1:134, P1:149) and the third spawn changed the account; no finding |
+| Part 2 O4 (HIGH): five fix branches reported merged with no visible merge | The merges happened while this session was dead (P2:151 to P2:158), done by another session or the leader. The gap is C16, not a false claim |
+| Part 2 O5 (HIGH): batch declared done before the final-review fixes | The wrap-up at P2:103 said no final review had run and asked for one. Covered by O12 |
+| Part 2 O8: messages sent to failed tasks | That is how a failed task is resumed, and it worked (P2:130, P2:134) |
+| Part 2 O11: 33 minutes of silence | The extract shows wrap-ups, not plain replies; a reply between P2:191 and P2:192 would not appear |
+| Part 2 O14: "three merges" claimed, two visible | t-81327650 integrated two branches (P2:59, P2:63), and t-82cb387f is the third |
+| Part 2 C5: a Codex spawn answered with "claude account limited" yet returned a task id | Misread. Two calls went out together (P2:251, P2:252); the 409 answers the `message_task` to a Claude task and the id answers the spawn. The missing date in that message is kept in C13 |
+| Part 2 O10 (second half): a Fable review with no spawn | P2:307 reports a Fable delta review and no task shows. The orchestrator was itself Fable (P1:87), so it may have reviewed in-session. **Unverified**, not counted |
+| Counts: "8 of 15 spawn refusals in part 1", "24 cleanups in one minute" | Recount gives 9 refusals in part 1 (P1:48, P1:115 to P1:123, P1:127, P1:318, P1:376) and 23 cleanups (P1:412 to P1:437, matching the wrap-up at P1:464) |
+
+Not recounted, so **unverified**: DeepSeek's totals of 39 waits and 53 spawns for part 1.
+
+### How good was the DeepSeek pass
+
+For three cents it gave a second reading that found the most serious item in this audit (O11). Its weaknesses
+were predictable: it treated gaps in the extract as actions by the orchestrator, it paired parallel calls with
+the wrong results, it rated too many things HIGH, and its counts were off by one or two. It marked its own
+weakest claims "unverified", which made checking faster. As an audit input that a paid model then verifies, the
+kind works. Its output should not be acted on unverified.
 
 ## 8. Spend for this audit
 
-No fleet task ran, paid or cheap: $0, no limit hits. One spawn was refused at admission (section 6); its prompt of
-about 47 KB went to the controller only, not to any model. The pack was extracted and the first version of this
-document written in the orchestrator session (Fable); the second attempt and this update were done in a fresh
-Fable session.
+Figures are from `batch_report` unless marked.
+
+| Run | Model, account | Tokens (in / out / cached) | Cost | Result |
+|---|---|---|---|---|
+| `t-12848bfe` audit, part 1 | deepseek-v4.1-flash, opencode@master/fleet | 74,581 / 23,588 / 86,016 | $0.0205 reported | `review`, one run, no gate |
+| `t-20a97d65` audit, part 2 | deepseek-v4.1-flash, opencode@master/fleet | 30,988 / 17,968 / 47,232 | $0.0125 reported | `review`, one run, no gate |
+| `t-3a80b27d` build of the audit kind | gpt-5.6-terra medium, codex@master/fleet | 1,101,609 / 163,054 / 51,221,504 | $3.92 estimate | `done`, five runs (build and four fix rounds), gate passed, commit `c25fc43` |
+
+DeepSeek total: **$0.033** for both parts, against a cap of $0.50 each. No limit hits on any of the three tasks.
+
+Not on Live and not in `batch_report`, taken from the hand-over note of the session that built the kind, so
+**unverified**:
+
+- In-session Opus on the owner's desktop account: one security review and two delta re-reviews of `t-3a80b27d`,
+  about 73k, 57k and 62k subagent tokens. They are not on Live because `report_activity` has no label for the
+  desktop account (O3, C4).
+- In-session Sonnet builder: two runs and a retry that produced nothing, each blocked by the owner's tdd-guard
+  hook (the hook in C17). Token figures not recorded.
+- One integration gate run and the `--no-ff` merge, by hand in the orchestrator session.
+- Fable orchestrator sessions: the original session (pack and first version of this document), the session that
+  drove the build, and two fresh sessions (the refused second attempt, and this pass). Not metered per session.
+
+Refused spawns, none of which reached a model: the opencode audit spawn (`error 400`, section 6); two guard
+refusals of the audit dry run for compactions (section 6, first attempt and step 4 of the resolution); and,
+per the build session's report, a Claude build spawn refused with a 409, further guard refusals and Codex slot
+409s with six slot waits (**unverified**; not in this session's tools).
+
+Limit hits, per the same report (**unverified**): all fleet Claude accounts limited, Codex at its soft budget,
+and the desktop account's 5-hour limit once. This pass hit none.
+
+Paid models that ran for this audit: Codex (one task, five runs), Opus in-session (three reviews), Sonnet
+in-session (no output), Fable (orchestration and this document). Cheap tier: DeepSeek, two tasks.

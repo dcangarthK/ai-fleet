@@ -17,8 +17,12 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-import httpx
-from mcp.server.fastmcp import FastMCP
+# U6: captured before the third-party imports, so a slow import cannot make a running server look newer than its source.
+SERVER_FILE = Path(__file__).resolve()
+STARTED_AT = time.time()
+
+import httpx  # noqa: E402  (after STARTED_AT so a slow import cannot hide a stale server)
+from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "controller"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -423,22 +427,39 @@ def _full_record(t: dict) -> dict:
         return t
 
 
+def _mcp_info() -> dict:
+    """U6: is this running bridge older than master/mcp/server.py on disk? An unreadable source fails closed
+    (stale), never reports a possibly stale bridge as fresh."""
+    try:
+        source_changed_at = SERVER_FILE.stat().st_mtime
+    except OSError:
+        return {"started_at": STARTED_AT, "source_changed_at": None, "stale": True}
+    return {"started_at": STARTED_AT, "source_changed_at": source_changed_at,
+            "stale": source_changed_at > STARTED_AT}
+
+
 @mcp.tool()
 def fleet_status(full: bool = False) -> str:
     """The fleet at a glance: each node's state, health, engine and effective ceiling, the routed role
     assignments, and `budget.models` — each paid model's budget status (ok / limited (limited_until) / soft at
     its soft daily budget), running vs max_concurrent and today's fleet tokens.
 
+    `mcp` says whether this running bridge is older than master/mcp/server.py on disk (`stale`), so a tool that
+    lacks a parameter the rules name is reported, not worked around (docs/SPEC-session-audit-2026-12-05-fixes.md U6).
+
     Trimmed by default (docs/SPEC-token-budget.md 3.11): hardware inventory, per-node model lists, firewall and
     runner detail, and unrouted role assignments are left out. full=True returns the whole state; so does
     FLEET_MCP_TRIM=0."""
     body = _controller("GET", "/api/fleet")
-    if not _trim_on(full):
-        return body
     try:
         state = json.loads(body)
     except ValueError:
         return body
+    if not isinstance(state, dict):
+        return body
+    info = _mcp_info()
+    if not _trim_on(full):
+        return _dumps({**state, "mcp": info})
     nodes = []
     for n in state.get("nodes") or []:
         runner = n.get("runner") or {}
@@ -449,7 +470,7 @@ def fleet_status(full: bool = False) -> str:
                         "max_jobs": runner.get("max_jobs")})
     assignments = [{k: a.get(k) for k in ("role", "model", "engine", "node", "state", "route_reason")}
                    for a in (state.get("assignments") or []) if a.get("routed")]
-    return json.dumps({"nodes": nodes, "assignments": assignments, "budget": state.get("budget"),
+    return json.dumps({"nodes": nodes, "assignments": assignments, "budget": state.get("budget"), "mcp": info,
                        "trimmed": "node inventory, model lists and unrouted roles omitted; full=True for all"},
                       separators=(",", ":"))
 

@@ -80,6 +80,12 @@ keeps them here.
   never a tool call that waits on the owner. Reason: such calls stalled the session (2026-12-06, same audit).
 - Web research is done by the orchestrator or a `kind="audit"` task, never a `review` task: a review has no web tools
   and 30 turns. Reason: 2026-12-06, same audit.
+- **Stale tools.** When a fleet tool lacks a parameter the rules name (`accept_partial`, `work_item`), or
+  `fleet_status` returns `mcp.stale` true, tell the owner once, list the task ids you cannot close, and start the
+  next batch in a fresh session. Never work around the missing parameter. Reason:
+  docs/SPEC-session-audit-2026-12-05-fixes.md U6.
+- Every review names `review_of` (the task it reviews), so a rerouted review never lands on the model that wrote the
+  work. Reason: same spec, U8.3.
 
 ### Owner asks, device checks, sizing (docs/SPEC-tandem-audit-fixes-2026-12-05.md T1; 2026-12-05)
 Orchestrator rules. Reason: the 2026-12-05 Tandem day audit (docs/research/tandem-day-audit-2026-12-05/AUDIT.md section 4).

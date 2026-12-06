@@ -119,6 +119,12 @@ REVIEW_STOP_INSTRUCTION = (
 CONTEXT_CAPPED_TEXT = ("context_capped: this session is at its context cap; start a fresh task seeded with its "
                        "report or handoff")
 _REFUSED_RE = re.compile(r"permission|denied|not allowed|requires approval|refus|haven't granted", re.I)
+_CLAUDE_POLICY_DENIAL_RE = re.compile(
+    r"^(?:Permission to use .+ has been (?:auto-)?denied\.?|"
+    r"Permission for this action was denied by Claude Code .+\.?|"
+    r"Claude requested permissions to .+, but you haven't granted it yet\.?|"
+    r"The user doesn't want to (?:proceed with this tool use|take this action right now)\.|"
+    r"Tool permission request failed:)", re.I)
 
 
 class LoopDetector:
@@ -2916,7 +2922,9 @@ class JobManager:
                         call = st.setdefault("tool_inputs", {}).pop(block.get("tool_use_id"), ("tool", None))
                         text = block.get("content")
                         text = text if isinstance(text, str) else json.dumps(text, default=str)
-                        denied = bool(block.get("is_error")) and bool(_REFUSED_RE.search(text or ""))
+                        denied = bool(block.get("is_error")) and bool(_CLAUDE_POLICY_DENIAL_RE.search(text or ""))
+                        if denied:
+                            st["tool_result_denial_seen"] = True
                         denied_cap = self._record_tool_outcome(job, st, call[0], call[1], denied)
                         if denied_cap is not None:
                             return denied_cap
@@ -2934,20 +2942,23 @@ class JobManager:
                     name = item.get("name") if item.get("type") == "mcp_tool_call" else item.get("type")
                     self._silent_tool_call(job, st, name, item)
                 elif kind == "item.completed" and item.get("type") in ("command_execution", "mcp_tool_call", "tool_call"):
-                    text = json.dumps(item, default=str)
-                    denied_cap = self._record_tool_outcome(job, st, item.get("name") or item.get("type"), item,
-                                                           bool(_REFUSED_RE.search(text)))
+                    denied_cap = self._record_tool_outcome(
+                        job, st, item.get("name") or item.get("type"), item, item.get("status") == "declined")
                     if denied_cap is not None:
                         return denied_cap
             elif kind == "result":
-                found = event.get("permission_denials")
-                for denial in found if isinstance(found, list) else []:
-                    if isinstance(denial, dict):
-                        denied_cap = self._record_tool_outcome(
-                            job, st, denial.get("tool_name") or denial.get("tool"),
-                            denial.get("tool_input", denial.get("input")), True)
-                        if denied_cap is not None:
-                            return denied_cap
+                # Claude can report only a final permission_denials list; use it solely when no streamed denial was seen.
+                if not st.get("tool_result_denial_seen"):
+                    found = event.get("permission_denials")
+                    for denial in found if isinstance(found, list) else []:
+                        if isinstance(denial, dict):
+                            denied_cap = self._record_tool_outcome(
+                                job, st, denial.get("tool_name") or denial.get("tool"),
+                                denial.get("tool_input", denial.get("input")), True)
+                            if denied_cap is not None:
+                                return denied_cap
+            # OpenCode's JSON stream has text and step events in this runner; no policy-refusal tool event shape is
+            # verified, so do not infer a refusal from ordinary tool-error text.
             if st["cap"] is None and st.get("loop") and st["loop"].found:
                 st["cap"] = st["loop"].found
         if st["cap"] is not None and st["cap"].get("reason") == "loop" and not st["pending"]:
@@ -2964,7 +2975,7 @@ class JobManager:
             command = name or "tool"
         if not isinstance(command, str):
             command = json.dumps(command, default=str)
-        return command[:80]
+        return redact_text(command)[:80]
 
     def _record_tool_outcome(self, job, st, name, tool_input, denied):
         """Track completed tool calls and return the terminal denial marker when policy blocks the run."""
@@ -3113,6 +3124,7 @@ class JobManager:
             watch = {"pos": offset if isinstance(offset, int) and offset >= 0 else 0, "buf": b"", "ids": set(),
                      "cap": None, "dirty": False, "pending": set(), "stamp_from": 0,
                      "tool_inputs": {}, "tool_calls": 0, "denials_in_a_row": 0, "denied_commands": [],
+                     "tool_result_denial_seen": False,
                      "first_five_refused": True,
                      "caps": token_caps(job.get("kind")) if job.get("agent") == "claude" else {}}
 
@@ -3405,7 +3417,8 @@ class JobManager:
                            (job.get("id"), pid))
                 job["group_gone"] = False
             self._parse_events_safe(job)
-            job.update({"state": "exited", "exit_code": 125, "ended_at": now(), "error": "tools_denied",
+            reason = "tools_denied" + (": " + "; ".join(commands[:5]) if commands else "")
+            job.update({"state": "exited", "exit_code": 125, "ended_at": now(), "error": reason,
                         "denied_commands": list(commands[:5]),
                         "result": trim(((job.get("result") or "") + "\nRun stopped: tools denied").strip())})
             if job.get("gate"):
@@ -3542,7 +3555,7 @@ class JobManager:
         source = self.jobs.get(source_id)
         if source is None:
             raise HttpError(400, "source job not found")
-        if source.get("error") == "tools_denied":
+        if str(source.get("error") or "").startswith("tools_denied:"):
             raise HttpError(409, "tools_denied: this task cannot be handed off")
         if not repo or not body.get("worktree"):
             raise HttpError(400, "a handoff job needs a repo and its own worktree")
@@ -4171,7 +4184,7 @@ class JobManager:
             if job["state"] == "running":
                 raise HttpError(409, "job is running")
             self._refuse_if_group_alive(job)
-            if job.get("error") == "tools_denied":
+            if str(job.get("error") or "").startswith("tools_denied:"):
                 raise HttpError(409, "tools_denied: this task cannot be resumed")
             if not job.get("session_id") or job["agent"] == "ollama":
                 raise HttpError(409, "job has no resumable session")

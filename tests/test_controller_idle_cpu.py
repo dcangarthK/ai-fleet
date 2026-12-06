@@ -33,12 +33,16 @@ def free_port() -> int:
 
 
 def idle_fixture(path: Path) -> None:
-    store.DB_PATH = path
-    store.init_db()
-    with store.db() as connection:
-        connection.executemany("INSERT INTO tasks (id, state) VALUES (?, ?)",
-                               [(f"finished-{number}", "done") for number in range(2_650)] +
-                               [(f"cancelled-{number}", "cancelled") for number in range(50)])
+    previous_path = store.DB_PATH
+    try:
+        store.DB_PATH = path
+        store.init_db()
+        with store.db() as connection:
+            connection.executemany("INSERT INTO tasks (id, state) VALUES (?, ?)",
+                                   [(f"finished-{number}", "done") for number in range(2_650)] +
+                                   [(f"cancelled-{number}", "cancelled") for number in range(50)])
+    finally:
+        store.DB_PATH = previous_path
 
 
 class LoopMeasurementTests(unittest.TestCase):
@@ -86,8 +90,8 @@ class IdleCpuTests(unittest.TestCase):
         idle_fixture(fixture)
         try:
             local_port, public_port = free_port(), free_port()
-        except PermissionError as exc:
-            self.skipTest(f"sandbox refused temporary listener: {exc}")
+        except PermissionError:
+            self.skipTest("temporary listener unavailable in this sandbox")
         environment = os.environ | {"FLEET_DB": str(fixture), "FLEET_PORT": str(local_port),
                                     "FLEET_PUBLIC_PORT": str(public_port), "FLEET_TASK_POLL_SECONDS": "3",
                                     "FLEET_POLL_SECONDS": "30", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -102,6 +106,8 @@ class IdleCpuTests(unittest.TestCase):
         finally:
             process.terminate()
             _, stderr = process.communicate(timeout=15)
+            process.stdout.close()
+            process.stderr.close()
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
         cpu_seconds = (usage.ru_utime + usage.ru_stime) - (baseline.ru_utime + baseline.ru_stime)
         percent = cpu_seconds / elapsed * 100

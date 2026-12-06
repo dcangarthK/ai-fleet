@@ -31,11 +31,13 @@ Use the `local-llm` MCP task tools instead of running other agents by hand:
   use `task_status(id, full=True)` (`wait_tasks(full=True)` only has the first 2000 chars of the result, no gate). State lives in
   fleet.db and the stored plan (`get_plan`/`put_plan`), not in chat; start a fresh session per batch from the
   req 3 handoff summary instead of carrying a long conversation.
-- Review with `task_diff` and `task_log`; steer with `message_task` (same session, keeps context).
+- Review with `task_diff` and `task_log`; steer with `message_task` (same session, keeps context) only after a
+  `task_status` shows the task settled and resumable; when a verdict is empty, read `task_log` or
+  `task_status(full=True)` and never merge on an empty verdict.
 - `blocked` / `awaiting_approval` = the user must act in the dashboard. Tell them; never try to approve.
 - `batch_report(ids)` (plan P2.3, once shipped; until then UNVERIFIED) returns per-task models, commit, gate,
   verdict, spend and limit hits in one call, for the per-task record and the spend report.
-- After merging a branch: `complete_task`, then `cleanup_task`.
+- After merging a branch: `complete_task`, then `cleanup_task`, in the same turn as the merge.
 - Default mode `auto-edit`. Ask for `supervised` on unfamiliar repos; `full` only when the user says so.
 - **All work through the fleet** (docs/SPEC-live-monitor.md 2.2): every build, fix, review, test or benchmark
   is a fleet task, with a `kind`, a `profile` where the account matters (e.g. `spare`), `parent_id`/`link` into
@@ -54,11 +56,13 @@ Use the `local-llm` MCP task tools instead of running other agents by hand:
 Orchestrator rules. Reason: batches stalled or lost state in the 2026-12-04 build night; tests/test_orchestrator_rules.py
 keeps them here.
 - Name `work_item` on every spawn. Call `record_decision` in the same turn as an owner decision.
-- After a compaction, call `get_plan(work_item)` instead of re-deriving. Use `dry_run` before a paid spawn you are unsure of.
+- After a compaction, call `get_plan(work_item)` instead of re-deriving. Use `dry_run` before a paid spawn you are unsure of,
+  and on the first task of every wave: the rest follow only when it is admitted.
 - Never `complete_task` a capped, failed, blocked or interrupted task without `accept_partial` and a reason.
 - When a fix has alternatives, present options with cost and reversibility. Never hand-copy fleet output into an owner checkout.
 - Read `fleet_status` before each wave: note each paid account's `used_percent` and `resets_at`. Don't start a wave that
-  cannot finish inside the window when another allowed model is free.
+  cannot finish inside the window when another allowed model is free. Send no more spawns for one model in a wave than
+  its free slots in `fleet_status`.
 - **An unavailable agent never stops work.** On a limit or a "no eligible model" refusal, reroute in the same turn to
   whatever is free: another fleet model, DeepSeek for bounded work, Codex, or Claude models on the owner's desktop
   account as in-session subagents (Sonnet or Opus, in a worktree, posted with `report_activity`) while the fleet Claude
@@ -103,13 +107,39 @@ Orchestrator rules. Reason: the 2026-12-05 Tandem day audit (docs/research/tande
 - **Build sizing.** One build task per spec part. A brief that names more than about 8 files to change, or more than one
   part, is split. When a task caps, read its `cap` field and report the real cap (for example "context 150k"); never
   guess "turn cap" or "timed out".
-- **One work item per orchestrator chat.** After `put_plan`, start a fresh session for the next work item. Two chats never
+- **One work item per orchestrator chat.** After `put_plan`, start a fresh session for the next work item, and propose
+  that fresh session to the owner at each batch boundary. Two chats never
   drive the same work item, and merges into one repo happen one at a time (the guard enforces both). To hand an item to a
   fresh session, release it with `FLEET_CLAIM_RELEASE=<work item>`.
 - **Audit packs.** An input pack over 60 KB is split by area or condensed first, never sent whole. Use `kind="audit"`
   once the owner has added it to Fable's kinds; until then use `kind="review"` with a condensed pack.
 - **A budget refusal is final.** Never relabel a task's kind to get past it (for example a re-review sent as
-  `security_review`). Use the routed alternative, or ask the owner.
+  `security_review`). Use the routed alternative, or ask the owner. A refused spawn is never re-sent unchanged: a
+  different owner instruction does not make the same call pass.
+
+### Batch-loop rules (docs/research/session-audit-7e4448ff/AUDIT.md section 5; 2026-12-06)
+Orchestrator rules. Reason: one session drove six work items through 28 compactions, sent a wave with no dry run,
+messaged tasks that could not take it, over-subscribed the cheap tier and left worktrees and branches behind
+(audit of session 7e4448ff). These extend the bullets above; they do not replace them.
+- **Dry run the first task of a wave.** The first `spawn_task` of a wave goes out with `dry_run`; the rest follow only
+  when it is admitted. Reason: five stage refusals in one 2026-12-03 wave were one mistake multiplied
+  (docs/research/session-audit-7e4448ff/AUDIT.md section 5, rec 6).
+- **`task_status` before `message_task`.** Message only a task that is settled and resumable; a working, cancelled or
+  slot-waiting task cannot take it. Reason: ten `message_task` errors in the audited session
+  (docs/research/session-audit-7e4448ff/AUDIT.md section 5, rec 10).
+- **Clean up in the merge turn.** `complete_task`, then `cleanup_task`, in the same turn as the merge. Reason: 23
+  worktrees and their branches stayed until the owner asked (docs/research/session-audit-7e4448ff/AUDIT.md section 5,
+  rec 11).
+- **Spawn within free slots.** No more spawns for one model in a wave than its free slots in `fleet_status`. Reason:
+  five DeepSeek tasks went out against two slots (docs/research/session-audit-7e4448ff/AUDIT.md section 5, rec 19).
+- **Never re-send a refused spawn unchanged.** A refusal is final for that call: change the call or the route; a
+  different owner instruction does not make the same call pass. Reason: a guard-refused Codex spawn was re-sent and
+  refused again (docs/research/session-audit-7e4448ff/AUDIT.md section 5, rec 19).
+- **Propose a fresh session after each `put_plan`.** At the batch boundary, say so and start it. Reason: the audited
+  chat carried six work items through 28 compactions (docs/research/session-audit-7e4448ff/AUDIT.md section 5, rec 4).
+- **Never merge on an empty verdict.** Read `task_log` or `task_status(full=True)` when a review's verdict is empty,
+  and merge only on a verdict that is there. Reason: three merges followed empty verdicts and one followed CHANGES
+  (docs/research/session-audit-7e4448ff/AUDIT.md section 5).
 
 ## Compact instructions
 When the conversation is compacted, the summary must keep: the work item, task ids, revisions, device recipes by file

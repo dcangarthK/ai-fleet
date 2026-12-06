@@ -7,7 +7,7 @@ from unittest import mock
 from tests.test_limit_handoff import HandoffBase, OPUS
 
 import tasks
-from tests.test_controller import FakeRunner
+from tests.test_controller import FakeRunner, W
 
 
 class ReviewRecordTests(HandoffBase):
@@ -43,7 +43,7 @@ class ReviewRecordTests(HandoffBase):
         old = self.review(source["id"], "VERDICT: APPROVE", "a" * 40)
         latest = self.review(source["id"], "VERDICT: CHANGES", "a" * 40)
 
-        completed = self.c.post(f"/api/tasks/{old['id']}/complete")
+        completed = self.c.post(f"/api/tasks/{old['id']}/complete", headers=W)
         response = self.c.get(f"/api/tasks/{source['id']}")
 
         self.assertEqual(completed.status_code, 200)
@@ -62,6 +62,16 @@ class ReviewRecordTests(HandoffBase):
 
         self.assertEqual(self.get(source["id"])["review"],
                          {"verdict": "APPROVE", "by": review["id"], "commit": "e" * 40})
+
+    def test_supported_approve_forms_are_recorded(self):
+        for index, result in enumerate(("APPROVE", "Verdict: APPROVE", "**Verdict:** APPROVE", "**APPROVE**")):
+            with self.subTest(result=result):
+                source = self.build()
+                commit = f"{index}" * 40
+                review = self.review(source["id"], result, commit)
+
+                self.assertEqual(self.get(source["id"])["review"],
+                                 {"verdict": "APPROVE", "by": review["id"], "commit": commit})
 
     def test_verdict_with_trailing_words_is_not_recorded(self):
         source = self.build()

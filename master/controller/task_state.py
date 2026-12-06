@@ -37,7 +37,7 @@ CONTINUATION_PROMPT_MAX = 16384  # T2, 2026-12-05 Tandem audit: bytes
 SETTLED = {"review", "failed", "blocked", "interrupted", "done", "cancelled", "capped"}  # capped: Part H, not a failure
 RESUMABLE = {"review", "failed", "blocked", "interrupted", "capped"}
 REVIEW_KINDS = {"review", "re_review", "final_review", "security_review"}
-REVIEW_VERDICT_RE = re.compile(r"^\s*(?:[-*#>]\s*)?\**verdict\**\s*:\s*"
+REVIEW_VERDICT_RE = re.compile(r"^\s*(?:[-*#>]\s*)?\**verdict\**\s*:\s*\**\s*"
                                r"(APPROVE[D]?|CHANGES|REQUEST_CHANGES|LGTM|REJECT)\s*$", re.I)
 BARE_REVIEW_VERDICT_RE = re.compile(r"^\s*\**(APPROVE[D]?|CHANGES|REQUEST_CHANGES|LGTM|REJECT)\**\s*$", re.I)
 

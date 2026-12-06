@@ -1522,8 +1522,9 @@ class OpenCodeBudgetTests(unittest.TestCase):
 
     def test_defaults(self):
         entry = budget.DEFAULT_RULES["models"]["opencode:*"]
-        self.assertEqual((entry["tier"], entry["max_concurrent"], entry["kinds"]), ("cheap", 1, ["build", "fix", "map"]))
-        self.assertEqual(entry["max_cost_usd_by_kind"], {"map": 0.5})
+        self.assertEqual((entry["tier"], entry["max_concurrent"], entry["kinds"]),
+                         ("cheap", 1, ["build", "fix", "map", "audit"]))
+        self.assertEqual(entry["max_cost_usd_by_kind"], {"map": 0.5, "audit": 0.5})
         self.assertEqual((entry["daily_tokens_hard"], entry["max_cost_usd"]), (5000000, 1))
         self.assertIs(budget.DEFAULT_RULES["opencode"]["zero_retention_confirmed"], False)
         self.assertEqual(budget.DEFAULT_RULES["limits"]["fallbacks"].get("opencode:*"), None)
@@ -1599,13 +1600,13 @@ class OpenCodeBudgetTests(unittest.TestCase):
         self.assertIn("## Dependency edges", sent[0]["prompt"])
 
     def test_map_t9_review_test_merge_stay_refused_even_with_override(self):
-        self.assertEqual(budget.OPENCODE_KINDS, ("build", "fix", "map"))
+        self.assertEqual(budget.OPENCODE_KINDS, ("build", "fix", "map", "audit"))
         self.assertNotIn("map", budget.REVIEW_KINDS)
         for kind in ("review", "re_review", "final_review", "security_review", "test", "merge", "benchmark"):
             for extra in ({}, {"budget_override": "owner says so"}):
                 r = self.post(kind=kind, **extra)
                 self.assertEqual(r.status_code, 400, kind)
-                self.assertIn("build/fix only", str(r.json()), kind)
+                self.assertIn("read-only audit", str(r.json()), kind)
 
     def test_t9_modes_and_free_models_refused(self):
         for mode in ("read-only", "supervised"):
@@ -1720,7 +1721,7 @@ class OpenCodeBudgetTests(unittest.TestCase):
         for kind in ("review", "test", "merge", "final_review"):
             r = self.post(kind=kind, budget_override="owner says so")
             self.assertEqual(r.status_code, 400, kind)
-            self.assertIn("build/fix only", str(r.json()), kind)
+            self.assertIn("read-only audit", str(r.json()), kind)
         self.assertEqual(self.post(budget_override="owner says so").status_code, 200)  # build still fine
 
     def test_f6_one_opencode_task_at_a_time_across_all_accounts(self):

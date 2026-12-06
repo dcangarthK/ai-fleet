@@ -5,10 +5,10 @@ cd "$(dirname "$0")/.."
 python3 -m unittest tests/test_orchestrator_profile.py tests/test_grounding.py tests/test_ask_grounded.py tests/test_pipeline.py tests/test_policy.py tests/test_runner.py tests/test_runner_security.py \
   tests/test_runner_models.py tests/test_runner_policy.py tests/test_runner_power.py tests/test_evals.py \
   tests/test_runner_budget.py tests/test_runner_handoff.py tests/test_runner_live.py tests/test_runner_engines.py \
-  tests/test_runner_stall.py tests/test_real_engine.py tests/test_onboard.py tests/test_runner_caps.py tests/test_runner_no_push.py tests/test_gateway.py tests/test_net_policy.py tests/test_runner_posture.py tests/test_windows_networking.py tests/test_runner_relay.py
+  tests/test_runner_stall.py tests/test_real_engine.py tests/test_onboard.py tests/test_runner_caps.py tests/test_runner_no_push.py tests/test_gateway.py tests/test_net_policy.py tests/test_runner_posture.py tests/test_windows_networking.py tests/test_runner_relay.py tests/test_opencode_audit_runner.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_controller.py tests/test_tasks_lineage.py tests/test_console.py tests/test_ask_grounded.py \
   tests/test_budget.py tests/test_tandem_audit_fixes_t2.py tests/test_continuation_source.py tests/test_cleanup_chain.py tests/test_limit_handoff.py tests/test_live.py tests/test_mcp_live.py tests/test_stall.py tests/test_dashboard_limits.py \
-  tests/test_limit_reroute.py tests/test_admission_limit.py \
+  tests/test_limit_reroute.py tests/test_admission_limit.py tests/test_opencode_audit_controller.py \
   tests/test_usage_watcher.py tests/test_capacity.py tests/test_networking_n2.py tests/test_relay_routing.py tests/test_cleanup_safety.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_leader.py tests/test_orchestrator_hygiene.py tests/test_briefs_reviewer.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_work_item_contract.py

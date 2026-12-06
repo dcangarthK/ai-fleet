@@ -23,7 +23,7 @@ REVIEW_KINDS = {"review", "re_review", "final_review", "security_review", "audit
 EFFORTS = ("low", "medium", "high")
 TIERS = ("cheap", "standard", "premium", "scarce")
 PAID_AGENTS = {"claude", "codex", "opencode"}
-OPENCODE_KINDS = ("build", "fix", "map")  # hard rule: no budget_override lifts it
+OPENCODE_KINDS = ("build", "fix", "map", "audit")  # hard rule: no budget_override lifts it
 KEY_AGENTS = {"claude", "codex", "opencode", "ollama"}
 # Never a fallback source or target, and never a limit-handoff slot (docs/SPEC-opencode-builder.md A11).
 FALLBACK_AGENTS = {"claude", "codex"}
@@ -53,11 +53,11 @@ DEFAULT_RULES = {
         # A Claude run whose model is unknown (no model named, no single default reported) and any Claude model
         # not listed above: governed conservatively rather than left outside the limit breaker and concurrency.
         "claude:*": {"tier": "standard", "max_concurrent": 2, "kinds": ["*"]},
-        # DeepSeek via OpenCode Zen (docs/SPEC-opencode-builder.md A9, A16): bounded build/fix only, one at a time.
-        "opencode:*": {"tier": "cheap", "max_concurrent": 1, "kinds": ["build", "fix", "map"],
+        # DeepSeek via OpenCode Zen (docs/SPEC-opencode-builder.md A9, A16): bounded build/fix/map plus read-only audit.
+        "opencode:*": {"tier": "cheap", "max_concurrent": 1, "kinds": ["build", "fix", "map", "audit"],
                        "daily_tokens_soft": None, "daily_tokens_hard": 5000000, "max_cost_usd": 1,
                        # docs/SPEC-opencode-map.md M2: a map reads far more than a build; its own, lower cap
-                       "max_cost_usd_by_kind": {"map": 0.5}},
+                       "max_cost_usd_by_kind": {"map": 0.5, "audit": 0.5}},
     },
     # The owner flips zero_retention_confirmed on the Budget page once Zen's DeepSeek provider is confirmed
     # zero-retention; until then opencode runs only on repos listed in public_repos.
@@ -810,11 +810,33 @@ def seed_rules() -> None:
                 body = json.loads(latest["body"])
             except (ValueError, TypeError):
                 body = None
+            try:
+                validate_rules(body)
+            except (TypeError, ValueError):
+                body = None
             if isinstance(body, dict):
                 if body.get("limit_scope") == "model":
                     body = body | {"limit_scope": "auto"}
                 c.execute("INSERT INTO budget_rules (version, body, author, created_at) VALUES (?, ?, ?, ?)",
                           (latest["version"] + 1, json.dumps(body), "migration:limit_scope", time.time()))
+        # Owner-approved audit seed. Invalid stored bodies are deliberately left unchanged for diagnosis.
+        latest = c.execute("SELECT version, body, hold FROM budget_rules ORDER BY version DESC LIMIT 1").fetchone()
+        try:
+            body = json.loads(latest["body"]) if latest else None
+            validate_rules(body)
+        except (TypeError, ValueError):
+            return
+        entry = body.get("models", {}).get("opencode:*") if isinstance(body, dict) else None
+        if not isinstance(entry, dict) or "audit" in entry.get("kinds", []):
+            return
+        migrated = copy.deepcopy(body)
+        model_rule = migrated["models"]["opencode:*"]
+        model_rule["kinds"] = [*model_rule["kinds"], "audit"]
+        caps = dict(model_rule.get("max_cost_usd_by_kind") or {})
+        caps["audit"] = 0.5
+        model_rule["max_cost_usd_by_kind"] = caps
+        c.execute("INSERT INTO budget_rules (version, body, author, created_at, hold) VALUES (?, ?, ?, ?, ?)",
+                  (latest["version"] + 1, json.dumps(migrated), "migration:opencode_audit", time.time(), latest["hold"]))
 
 
 def rules_row() -> dict:
@@ -1340,7 +1362,7 @@ def admit(*, agent: str, model: str | None, kind: str, effort: str | None, overr
     if agent == "opencode":
         # Hard refusals: budget_override (the owner's kind-check bypass) never lifts these (Codex review t-fc012609).
         if kind not in OPENCODE_KINDS:
-            raise Refusal(400, f"opencode is reserved for build/fix only (plus read-only map); {kind} tasks never run on it")
+            raise Refusal(400, f"opencode is reserved for build/fix/map, plus read-only audit; {kind} tasks never run on it")
         retention = rules.get("opencode") or {}
         public = {os.path.realpath(r) for r in retention.get("public_repos") or [] if _abs_repo(r)}
         if not retention.get("zero_retention_confirmed") and not (repo and os.path.realpath(repo) in public):

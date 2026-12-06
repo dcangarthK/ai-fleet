@@ -7,7 +7,7 @@ Copy into a project's CLAUDE.md (or ~/.claude/CLAUDE.md for all projects).
 |---|---|---|
 | Claude (you) | — | Orchestrator: specs, task split, final review, merge |
 | Codex | fleet tasks: `spawn_task(agent="codex")` (no `codex` MCP server) | Final and security-sensitive reviews; hard builds only (see Paid-model budget) |
-| DeepSeek builder | fleet tasks: `spawn_task(agent="opencode", model="deepseek-v4.1-flash", kind="build"\|"fix"\|"map")` | Bounded build/fix/map only; see "DeepSeek builder" |
+| DeepSeek builder | fleet tasks: `spawn_task(agent="opencode", model="deepseek-v4.1-flash", kind="build"\|"fix"\|"map"\|"audit")` | Bounded build/fix/map, plus read-only audit; see "DeepSeek builder" |
 | Fleet `coder` | `local-llm.ask_model(role="coder")` | Small, well-scoped functions, boilerplate, test drafts |
 | Fleet `reviewer` | `local-llm.review_diff` | Independent diff review |
 | Fleet `fast` | `local-llm.ask_model(role="fast")` | Summaries, triage, commit messages |
@@ -183,7 +183,7 @@ machines and alerts.
 10. **Report spend.** Each summary says which paid models ran, how many tasks each, and any limit hits.
 
 ## DeepSeek builder (agent `opencode`, docs/OPENCODE.md, docs/SPEC-opencode-builder.md)
-- Bounded **build/fix/map only**: CRUD, refactors, test scaffolding, boilerplate. Never review, test, merge, benchmark or lead.
+- Bounded **build/fix/map, plus read-only audit**: CRUD, refactors, test scaffolding, boilerplate. Never review, test, merge, benchmark or lead.
 - **map** (docs/SPEC-opencode-map.md): a read-only pre-refactor dependency map. `spawn_task(agent="opencode",
   kind="map", mode="read-only", paths=[...], repo=...)`; needs `paths` (at most 2,000 tracked files), no gate, $0.50 cap,
   never edits (a changed worktree fails as `wrote_files`). Paste the result into the builder's prompt by hand.

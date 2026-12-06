@@ -62,6 +62,8 @@ leaves every other rule as it is.
   not place an opencode audit on a runner whose reported version predates this change. If the runner reports no
   version the builder says so and the spec is amended rather than guessed. **Unverified**: whether runners report a
   version the controller can compare.
+  Confirmed: runners report only the constant `VERSION = "2"` and a digest; placement uses the reported `kinds`
+  capability list instead, so a runner without `audit` is refused without inventing a version comparison.
 
 ## 5. Acceptance and tests
 

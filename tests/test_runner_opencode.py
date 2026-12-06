@@ -149,8 +149,8 @@ class Submit(OpenCodeBase):
         return str(caught.exception.detail)
 
     def test_t4_read_only_supervised_and_free_models_refused(self):
-        self.assertIn("build/fix only", self.refused(mode="read-only"))
-        self.assertIn("build/fix only", self.refused(mode="supervised"))
+        self.assertIn("read-only audit", self.refused(mode="read-only"))
+        self.assertIn("read-only audit", self.refused(mode="supervised"))
         self.assertIn("free", self.refused(model="big-pickle-free"))
         self.assertEqual(self.launches(), [])
 
@@ -308,7 +308,7 @@ class ReviewFixes(OpenCodeBase):
             with self.assertRaises(runner.HttpError) as caught:
                 self.m.create(self.body(kind=kind))
             self.assertEqual(caught.exception.status, 400)
-            self.assertIn("build/fix only", str(caught.exception.detail))
+            self.assertIn("read-only audit", str(caught.exception.detail))
         self.assertEqual(self.launches(), [])
         self.assertEqual(self.run_job(kind="fix")["exit_code"], 0)
 

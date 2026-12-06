@@ -38,6 +38,7 @@ python3 -m unittest tests/test_iac_guard.py
 python3 -m unittest tests/test_orchestrator_rules.py
 python3 -m unittest tests/test_orchestrator_guard.py
 python3 -m unittest tests/test_runner_gate_end.py
+python3 -m unittest tests/test_runner_tools_denied.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_audit_t5_admission.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_audit_t5_mcp.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_mcp_trim.py tests/test_mcp_stale.py

@@ -75,7 +75,7 @@ PUBLIC_JOB_KEYS = (
     "id", "agent", "engine", "mode", "state", "exit_code", "session_id", "cwd",
     "worktree", "branch", "started_at", "ended_at", "result", "denials",
     "gate", "runs", "instructions", "policy_hash", "usage", "num_turns", "limits_applied", "error",
-    "profile", "account_label", "group_gone", "kind", "cap", "last_context",
+    "profile", "account_label", "group_gone", "kind", "cap", "last_context", "denied_commands",
 )
 
 DMR_DEFAULT_URL = "http://127.0.0.1:12434/engines/v1"
@@ -2863,6 +2863,7 @@ class JobManager:
         for raw in lines:
             end += len(raw) + 1  # file offset just after this line
             if (b'"assistant"' not in raw and b'"rate_limit_event"' not in raw and b'"user"' not in raw
+                    and b'"result"' not in raw
                     and b'"item.started"' not in raw and b'"item.updated"' not in raw
                     and b'"item.completed"' not in raw):
                 continue
@@ -2892,6 +2893,7 @@ class JobManager:
                     elif block.get("type") == "tool_use":
                         if isinstance(block.get("id"), str):
                             st["pending"].add(block["id"])
+                            st.setdefault("tool_inputs", {})[block["id"]] = (block.get("name"), block.get("input"))
                         self._silent_tool_call(job, st, block.get("name"), block.get("input"))
                 usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
                 context = sum(v for v in (usage.get("input_tokens"), usage.get("cache_read_input_tokens"),
@@ -2911,6 +2913,13 @@ class JobManager:
                 for block in message.get("content") if isinstance(message.get("content"), list) else []:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
                         st["pending"].discard(block.get("tool_use_id"))
+                        call = st.setdefault("tool_inputs", {}).pop(block.get("tool_use_id"), ("tool", None))
+                        text = block.get("content")
+                        text = text if isinstance(text, str) else json.dumps(text, default=str)
+                        denied = bool(block.get("is_error")) and bool(_REFUSED_RE.search(text or ""))
+                        denied_cap = self._record_tool_outcome(job, st, call[0], call[1], denied)
+                        if denied_cap is not None:
+                            return denied_cap
                         if job.get("agent") == "claude":
                             st.setdefault("loop", LoopDetector()).tool_result(block)
                 if st["cap"] is None and st.get("loop") and st["loop"].found:
@@ -2924,10 +2933,58 @@ class JobManager:
                 elif kind == "item.started" and item.get("type") in ("command_execution", "mcp_tool_call", "tool_call"):
                     name = item.get("name") if item.get("type") == "mcp_tool_call" else item.get("type")
                     self._silent_tool_call(job, st, name, item)
+                elif kind == "item.completed" and item.get("type") in ("command_execution", "mcp_tool_call", "tool_call"):
+                    text = json.dumps(item, default=str)
+                    denied_cap = self._record_tool_outcome(job, st, item.get("name") or item.get("type"), item,
+                                                           bool(_REFUSED_RE.search(text)))
+                    if denied_cap is not None:
+                        return denied_cap
+            elif kind == "result":
+                found = event.get("permission_denials")
+                for denial in found if isinstance(found, list) else []:
+                    if isinstance(denial, dict):
+                        denied_cap = self._record_tool_outcome(
+                            job, st, denial.get("tool_name") or denial.get("tool"),
+                            denial.get("tool_input", denial.get("input")), True)
+                        if denied_cap is not None:
+                            return denied_cap
             if st["cap"] is None and st.get("loop") and st["loop"].found:
                 st["cap"] = st["loop"].found
         if st["cap"] is not None and st["cap"].get("reason") == "loop" and not st["pending"]:
             return st["cap"]  # a text-only loop has no tool result to wait for
+        return None
+
+    @staticmethod
+    def _denied_command(name, tool_input):
+        if isinstance(tool_input, dict):
+            command = tool_input.get("command", tool_input.get("cmd"))
+        else:
+            command = tool_input
+        if command is None:
+            command = name or "tool"
+        if not isinstance(command, str):
+            command = json.dumps(command, default=str)
+        return command[:80]
+
+    def _record_tool_outcome(self, job, st, name, tool_input, denied):
+        """Track completed tool calls and return the terminal denial marker when policy blocks the run."""
+        st["tool_calls"] = st.get("tool_calls", 0) + 1
+        st.setdefault("denied_commands", [])
+        st.setdefault("denials_in_a_row", 0)
+        st.setdefault("first_five_refused", True)
+        if denied:
+            st["denials_in_a_row"] += 1
+            if len(st["denied_commands"]) < 5:
+                st["denied_commands"].append(self._denied_command(name, tool_input))
+        else:
+            st["denials_in_a_row"] = 0
+            if st["tool_calls"] <= 5:
+                st["first_five_refused"] = False
+        job["denied_commands"] = list(st["denied_commands"])
+        st["dirty"] = True
+        if ((st["tool_calls"] == 5 and st["first_five_refused"])
+                or st["denials_in_a_row"] >= 10):
+            return {"reason": "tools_denied"}
         return None
 
     @staticmethod
@@ -3055,6 +3112,8 @@ class JobManager:
             offset = job.get("events_offset")
             watch = {"pos": offset if isinstance(offset, int) and offset >= 0 else 0, "buf": b"", "ids": set(),
                      "cap": None, "dirty": False, "pending": set(), "stamp_from": 0,
+                     "tool_inputs": {}, "tool_calls": 0, "denials_in_a_row": 0, "denied_commands": [],
+                     "first_five_refused": True,
                      "caps": token_caps(job.get("kind")) if job.get("agent") == "claude" else {}}
 
             if process is None:  # restored after a runner restart: what is already in the log is old
@@ -3071,7 +3130,10 @@ class JobManager:
                         with self.lock:
                             self._save(job)
                     if cap is not None and allow_cap and job.get("state") == "running":
-                        self._cap_stop(job, cap)
+                        if cap.get("reason") == "tools_denied":
+                            self._tools_denied_stop(job, watch["denied_commands"])
+                        else:
+                            self._cap_stop(job, cap)
                 except Exception as exc:
                     self.audit("monitor_error", "%s: watch: %s" % (job.get("id"), error_line(exc)))
 
@@ -3323,6 +3385,33 @@ class JobManager:
         job["cost_cap_hit"] = True
         self._timeout(job, "Run stopped: cost passed $%s" % job.get("max_cost_usd"), 125)
 
+    def _tools_denied_stop(self, job, commands):
+        """End a run whose policy refused all usable tools; unlike a cap, never resume or checkpoint it."""
+        with self.lock:
+            if job.get("state") != "running":
+                return
+            pid = job.get("pid")
+            if self._group_ok(job):
+                try:
+                    self._kill_group(pid)
+                except ProcessLookupError:
+                    pass
+                except (OSError, subprocess.SubprocessError) as exc:
+                    self.audit("kill_failed", "%s: tools denied stop failed: %s" %
+                               (job.get("id"), error_line(exc)))
+                job["group_gone"] = self._wait_group_gone(pid, 2.0)
+            else:
+                self.audit("kill_skipped", "%s: pid %s is not the job's recorded group leader" %
+                           (job.get("id"), pid))
+                job["group_gone"] = False
+            self._parse_events_safe(job)
+            job.update({"state": "exited", "exit_code": 125, "ended_at": now(), "error": "tools_denied",
+                        "denied_commands": list(commands[:5]),
+                        "result": trim(((job.get("result") or "") + "\nRun stopped: tools denied").strip())})
+            if job.get("gate"):
+                job["gate"]["state"] = "skipped"
+            self._save(job)
+
     def _timeout(self, job, message=None, code=124):
         with self.lock:
             if job.get("state") != "running":
@@ -3453,6 +3542,8 @@ class JobManager:
         source = self.jobs.get(source_id)
         if source is None:
             raise HttpError(400, "source job not found")
+        if source.get("error") == "tools_denied":
+            raise HttpError(409, "tools_denied: this task cannot be handed off")
         if not repo or not body.get("worktree"):
             raise HttpError(400, "a handoff job needs a repo and its own worktree")
         if not source.get("repo") or self._comparable(source["repo"]) != self._comparable(repo):
@@ -4080,6 +4171,8 @@ class JobManager:
             if job["state"] == "running":
                 raise HttpError(409, "job is running")
             self._refuse_if_group_alive(job)
+            if job.get("error") == "tools_denied":
+                raise HttpError(409, "tools_denied: this task cannot be resumed")
             if not job.get("session_id") or job["agent"] == "ollama":
                 raise HttpError(409, "job has no resumable session")
             cap = token_caps(job.get("kind")).get("context")

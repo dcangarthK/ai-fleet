@@ -517,6 +517,30 @@ class PinningTests(LiveBase):
         finally:
             budget.node_default_model = original
 
+    def test_independence_covers_a_review_of_review(self):
+        """2026-12-06 (found in Fable LOW-C): check_independence keyed on parent_id only, so an ad-hoc review_of
+        review (no parent_id) was admitted on the model that built the work it reviews."""
+        build = self.ok(agent="claude", model=SONNET, kind="build", gate="pytest")
+        self.assertEqual(build["model"], SONNET)
+        node = next(n for n in tasks.node_rows() if n["id"] == "master")
+        t = tasks.TaskIn(agent="claude", prompt="review", kind="review", review_of=build["id"], mode="read-only",
+                         worktree=False)
+        with self.assertRaises(tasks.HTTPException) as caught:
+            tasks.check_independence(t, "review", "claude", SONNET, node, False)
+        self.assertIn("built this work", caught.exception.detail)
+        original = budget.node_default_model
+        budget.node_default_model = lambda agent, node_id=None: SONNET  # no model named: the default is the builder
+        try:
+            with self.assertRaises(tasks.HTTPException):
+                tasks.check_independence(t, "review", "claude", None, node, False, profile="fleet")
+        finally:
+            budget.node_default_model = original
+        self.assertIsNone(tasks.check_independence(t, "review", "claude", "claude-fable-5-2", node, False))
+        r = self.c.post("/api/tasks", json={"agent": "claude", "model": SONNET, "prompt": "review", "kind": "review",
+                                            "review_of": build["id"], "mode": "read-only", "worktree": False}, headers=W)
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("built this work", r.json()["detail"])
+
     def test_test_kind_exists_and_fable_may_not_test(self):
         self.assertIn("test", budget.KINDS)
         self.assertTrue(budget.kind_allowed(budget.DEFAULT_RULES["models"]["claude:claude-opus-*"], "test", None))
@@ -1334,8 +1358,8 @@ class FailoverTests(LiveBase):
 
     def test_a_queued_review_of_an_offline_nodes_build_is_pinned(self):
         build = self.ok(agent="claude", model=SONNET, kind="build", gate="pytest")
-        review = self.ok(agent="claude", model=SONNET, kind="review", review_of=build["id"], mode="read-only",
-                         worktree=False)
+        review = self.ok(agent="claude", model="claude-opus-5-5", kind="review", review_of=build["id"],
+                         mode="read-only", worktree=False)  # not the builder's model (independence)
         with db() as c:
             placement = json.loads(c.execute("SELECT placement FROM tasks WHERE id=?", (review["id"],)).fetchone()[0])
         self.assertTrue(placement["pinned"])

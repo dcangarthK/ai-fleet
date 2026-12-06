@@ -88,6 +88,28 @@ class WaitClamp(Stub):  # S2.2
     def test_clamp_bounds_the_deadline(self):
         self.assertEqual(server.WAIT_MAX_SECONDS, 1500)
 
+    def test_timeout_seconds_above_the_max_stops_at_the_clamped_deadline(self):
+        """99999 s must not hold the wait: with a fake clock the polls stop near WAIT_MAX_SECONDS, not 99999."""
+        clock = {"now": 0}
+        polls = []
+
+        def monotonic():
+            clock["now"] += 1000
+            return clock["now"]
+
+        def get(url, **kw):
+            polls.append(url)
+            return Reply(200, {"tasks": [{"id": "t1", "state": "working"}], "timed_out": False})
+        saved = server.time.monotonic
+        server.time.monotonic, server.httpx.get, server._event_cursor = monotonic, get, lambda: None
+        try:
+            out = json.loads(server.wait_tasks(["t1"], timeout_seconds=99999))
+        finally:
+            server.time.monotonic = saved
+        self.assertEqual(server.WAIT_MAX_SECONDS, 1500)
+        self.assertTrue(out["timed_out"])
+        self.assertLessEqual(len(polls), 5, polls)
+
 
 class NonJson(Stub):  # S2.3
     def test_controller_non_json_error(self):
@@ -171,6 +193,60 @@ class CleanupReport(Stub):  # S4: the trimmed cleanup result keeps which ids wer
         out = json.loads(server.cleanup_task("t-root"))
         self.assertEqual(out["cleanup_of"], of)
         self.assertNotIn("prompt", out)
+
+class WaitAnswers(Stub):  # V3.1: one entry for every id asked for
+    def serve(self, rows, wait_body):
+        """The wait route answers wait_body; a settled row is read in full from /api/tasks/<id>."""
+        def request(method, url, **kw):
+            self.sent.append((method, url, kw.get("json")))
+            task_id = url.rsplit("/", 1)[-1]
+            return Reply(200, rows[task_id]) if task_id in rows else Reply(404, {"detail": "unknown task"})
+        server.httpx.request = request
+        server.httpx.get = lambda url, **kw: Reply(200, wait_body)
+        server._event_cursor = lambda: None
+
+    def test_a_missing_id_is_unknown_and_states_are_not_empty(self):
+        self.serve({"t1": {"id": "t1", "state": "done", "kind": "build", "result": "ok"}},
+                   {"tasks": [{"id": "t1", "state": "done"}], "timed_out": False})
+        out = json.loads(server.wait_tasks(["t1", "t2"]))
+        by_id = {t["id"]: t for t in out["tasks"]}
+        self.assertEqual(set(by_id), {"t1", "t2"})
+        self.assertEqual(by_id["t2"], {"id": "t2", "state": "unknown",
+                                       "reason": "not returned by the controller"})
+        self.assertTrue([t["state"] for t in out["tasks"]])
+
+    def test_an_empty_controller_answer_still_answers_every_id(self):
+        self.serve({}, {"tasks": [], "timed_out": False})
+        out = json.loads(server.wait_tasks(["t1", "t2"]))
+        self.assertEqual([(t["id"], t["state"]) for t in out["tasks"]],
+                         [("t1", "unknown"), ("t2", "unknown")])
+
+    def test_a_replaced_successor_asked_for_keeps_its_own_entry(self):
+        rows = {"t1": {"id": "t1", "state": "failed", "replaced_by": "t2"},
+                "t2": {"id": "t2", "state": "done", "kind": "build", "result": "ok"}}
+        self.serve(rows, {"tasks": [{"id": "t1", "state": "failed"}, {"id": "t2", "state": "done"}],
+                          "timed_out": False})
+        out = json.loads(server.wait_tasks(["t1", "t2"]))
+        self.assertEqual([t["id"] for t in out["tasks"]], ["t1", "t2"])
+
+
+class ReviewVerdict(Stub):  # V3.2: a settled review always shows a verdict
+    def test_settled_review_with_no_verdict_line_is_none(self):
+        for kind in ("review", "re_review", "final_review", "security_review"):
+            for state in ("review", "done", "failed", "capped"):
+                out = server.trim_task({"id": "t-1", "state": state, "kind": kind,
+                                        "result": "a summary with no verdict line"})
+                self.assertEqual(out["verdict"], "none", (kind, state))
+                self.assertNotIsInstance(out["verdict"], list)
+
+    def test_active_review_with_no_verdict_line_is_not_none_yet(self):
+        out = server.trim_task({"id": "t-1", "state": "working", "kind": "review", "result": "still going"})
+        self.assertEqual(out["verdict"], "")
+
+    def test_a_non_review_task_without_a_verdict_stays_empty(self):
+        out = server.trim_task({"id": "t-1", "state": "done", "kind": "build", "result": "built"})
+        self.assertEqual(out["verdict"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

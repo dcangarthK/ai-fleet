@@ -6,6 +6,8 @@ from tests.test_budget import events_of, rules
 from tests.test_limit_handoff import HandoffBase, FABLE, OPUS, SONNET
 
 import leader
+import task_state
+import tasks
 from store import db
 
 
@@ -17,6 +19,29 @@ def slot(agent, model, state="free", until=None):
 
 class LeaderBase(HandoffBase):
     """Shared setup and helpers; holds no tests, so each test runs once."""
+
+    @classmethod
+    def setUpClass(cls):
+        # HandoffBase.setUpClass enters the TestClient, which starts the lifespan; there controller.py:576-578 reads
+        # tasks.POLL_SECONDS and would start tasks.poll_loop() and leader.loop(), racing these tests' own ticks.
+        # Stop both for this file's classes only (task_run.py:598 sleeps on task_state.POLL_SECONDS) and restore the
+        # values afterwards for any suite that shares the process.
+        cls._poll_seconds = (tasks.POLL_SECONDS, task_state.POLL_SECONDS)
+        tasks.POLL_SECONDS = 0.0
+        task_state.POLL_SECONDS = 0.0
+        try:
+            super().setUpClass()
+        except Exception:
+            tasks.POLL_SECONDS, task_state.POLL_SECONDS = cls._poll_seconds
+            raise
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            super().tearDownClass()
+        finally:
+            tasks.POLL_SECONDS, task_state.POLL_SECONDS = cls._poll_seconds
+
     def setUp(self):
         super().setUp()
         with db() as c:

@@ -45,11 +45,70 @@ class OrchestratorGuardTests(unittest.TestCase):
         return self.hook({"session_id": session, "tool_name": "mcp__local-llm__spawn_task",
                           "tool_input": {"work_item": item, "repo": repo}}, liveness=liveness)
 
-    def test_refuses_second_work_item(self):
+    def test_warns_once_when_a_session_names_a_second_work_item(self):
         self.assertEqual(self.spawn("s-1", "one")[0], 0)
         code, output = self.spawn("s-1", "two")
+        self.assertEqual(code, 0)
+        self.assertIn("one more compaction ends spawning; put_plan at the next batch boundary", output)
+        code, output = self.spawn("s-1", "two")
+        self.assertEqual((code, output), (0, ""))
+
+    def test_stash_refuses_state_moving_forms_outside_builder_worktrees(self):
+        for command in ("git stash", "git stash push", "git stash save", "git stash -u",
+                        "git stash pop", "git stash apply", "git stash drop"):
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                      "tool_input": {"command": command}, "cwd": "/owner/repo"})
+            self.assertEqual(code, 2, command)
+            self.assertIn("commit to a branch or use a worktree; the owner's edits are not moved", output)
+
+    def test_stash_allows_inspection_and_builder_worktrees(self):
+        builder_repo = self.home / ".ai-fleet" / "worktrees" / "t-1"
+        for command, cwd in (("git stash list", "/owner/repo"), ("git stash show", "/owner/repo"),
+                             ("git stash pop", str(builder_repo))):
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                      "tool_input": {"command": command}, "cwd": cwd})
+            self.assertEqual((code, output), (0, ""), command)
+
+    def test_refuses_owner_edits_for_live_builder_worktrees(self):
+        builder_file = self.home / ".ai-fleet" / "worktrees" / "t-1" / "file.py"
+        for state in ("working", "queued"):
+            task = {"state": state}
+            for payload in (
+                {"tool_name": "Write", "tool_input": {"file_path": str(builder_file)}},
+                {"tool_name": "Edit", "tool_input": {"file_path": str(builder_file)}},
+                {"tool_name": "Bash", "tool_input": {"command": "git add file.py"}, "cwd": str(builder_file)},
+                {"tool_name": "Bash", "tool_input": {"command": "git -C " + str(builder_file) + " commit -m x"}},
+                {"tool_name": "Bash", "tool_input": {"command": "git merge topic"}, "cwd": str(builder_file)},
+                {"tool_name": "Bash", "tool_input": {"command": "git rebase main"}, "cwd": str(builder_file)},
+                {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}, "cwd": str(builder_file)},
+                {"tool_name": "Bash", "tool_input": {"command": "git checkout -- file.py"}, "cwd": str(builder_file)},
+            ):
+                code, output = self.hook({"session_id": "s-1", **payload}, task=task)
+                self.assertEqual(code, 2, payload)
+                self.assertIn(f"builder worktree t-1 is {state}; do not edit it", output)
+
+    def test_allows_edits_outside_live_builder_worktrees_and_after_settlement(self):
+        builder_file = self.home / ".ai-fleet" / "worktrees" / "t-1" / "file.py"
+        cases = (
+            ({"tool_name": "Write", "tool_input": {"file_path": str(builder_file)}}, {"state": "done"}),
+            ({"tool_name": "Edit", "tool_input": {"file_path": "/owner/repo/file.py"}}, {"state": "working"}),
+            ({"tool_name": "Bash", "tool_input": {"command": "git add file.py"},
+              "cwd": str(builder_file)}, {"state": "blocked"}),
+        )
+        for payload, task in cases:
+            self.assertEqual(self.hook({"session_id": "s-1", **payload}, task=task), (0, ""))
+
+    def test_refuses_builder_worktree_edits_when_controller_is_unavailable(self):
+        builder_file = self.home / ".ai-fleet" / "worktrees" / "t-1" / "file.py"
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Write",
+                                  "tool_input": {"file_path": str(builder_file)}}, error=OSError("down"))
         self.assertEqual(code, 2)
-        self.assertIn("this session already drives one; put_plan, then start a fresh session for two", output)
+        self.assertIn("cannot verify builder worktree t-1", output)
+
+    def test_first_compaction_warns_without_refusing(self):
+        code, output = self.hook({"session_id": "s-1", "source": "compact"})
+        self.assertEqual(code, 0)
+        self.assertIn("one more compaction ends spawning; put_plan at the next batch boundary", output)
 
     def test_refuses_spawn_without_work_item(self):
         code, output = self.hook({"session_id": "s-1", "tool_name": "mcp__local-llm__spawn_task",
@@ -191,12 +250,12 @@ class OrchestratorGuardTests(unittest.TestCase):
         after = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
         self.assertEqual(before, after)
 
-    def test_refused_spawn_by_holder_does_not_renew_its_claim(self):
+    def test_second_item_notice_does_not_renew_its_claim(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
         state_path = self.home / ".ai-fleet" / "orchestrator-sessions.json"
         before = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
         self.now += 60
-        self.assertEqual(self.spawn("s-a", "Y")[0], 2)
+        self.assertEqual(self.spawn("s-a", "Y")[0], 0)
         after = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
         self.assertEqual(before, after)
 
@@ -530,7 +589,9 @@ class OrchestratorGuardTests(unittest.TestCase):
     def test_project_settings_register_all_guard_hooks(self):
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
         self.assertEqual(set(settings), {"hooks"})
-        self.assertEqual(len(settings["hooks"]["PreToolUse"]), 2)
+        self.assertEqual(len(settings["hooks"]["PreToolUse"]), 4)
+        self.assertEqual({entry["matcher"] for entry in settings["hooks"]["PreToolUse"]},
+                         {"mcp__local-llm__spawn_task", "Bash", "Write", "Edit"})
         self.assertIn("SessionStart", settings["hooks"])
         self.assertIn('"$CLAUDE_PROJECT_DIR/.claude/hooks/orchestrator_guard.py"', json.dumps(settings).replace('\\"', '"'))
 

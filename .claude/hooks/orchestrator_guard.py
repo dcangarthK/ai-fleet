@@ -140,6 +140,101 @@ def normalize_repo(value) -> str | None:
     return os.path.realpath(value)
 
 
+def builder_worktree(path) -> tuple[str, str] | None:
+    """Return the task id and normalized path when path is inside a builder worktree."""
+    if not isinstance(path, str) or not path:
+        return None
+    root = (fleet_dir() / "worktrees").resolve()
+    target = Path(path).resolve()
+    try:
+        relative = target.relative_to(root)
+    except ValueError:
+        return None
+    return (relative.parts[0], str(target)) if relative.parts else None
+
+
+def git_operations(command: str, cwd: str | None) -> list[tuple[str, list[str], str | None]]:
+    """Extract git subcommands, arguments, and their explicit or inherited working directory."""
+    operations = []
+    try:
+        segments = CHAIN_RE.split(command)
+        for segment in segments:
+            tokens = shlex.split(segment)
+            for start, token in enumerate(tokens):
+                if os.path.basename(token) != "git":
+                    continue
+                index, workdir = start + 1, cwd
+                while index < len(tokens) and tokens[index].startswith("-"):
+                    option = tokens[index]
+                    if option == "-C" and index + 1 < len(tokens):
+                        directory = tokens[index + 1]
+                        workdir = directory if os.path.isabs(directory) else os.path.join(workdir or "", directory)
+                    index += 2 if option in GIT_OPTS_WITH_VALUE else 1
+                if index < len(tokens):
+                    operations.append((tokens[index], tokens[index + 1:], workdir))
+                break
+    except ValueError:
+        return []
+    return operations
+
+
+def is_state_moving_stash(arguments: list[str]) -> bool:
+    """Only inspection forms leave a stash unchanged."""
+    return not arguments or arguments[0] not in {"list", "show"}
+
+
+def refuse_owner_stash(payload: dict) -> int | None:
+    tool_input = payload.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str):
+        return None
+    for subcommand, arguments, workdir in git_operations(command, payload.get("cwd")):
+        if subcommand == "stash" and is_state_moving_stash(arguments) and not builder_worktree(workdir):
+            return message("refusing git stash outside a builder worktree: commit to a branch or use a worktree; "
+                           "the owner's edits are not moved", 2)
+    return None
+
+
+def is_protected_git_operation(subcommand: str, arguments: list[str]) -> bool:
+    return subcommand in {"add", "commit", "merge", "rebase", "reset"} or \
+        (subcommand == "checkout" and "--" in arguments)
+
+
+def owner_edit_target(payload: dict) -> tuple[str, str] | None:
+    """Find the live builder worktree targeted by a protected owner operation."""
+    tool_name = payload.get("tool_name")
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if tool_name in {"Write", "Edit"}:
+        return builder_worktree(tool_input.get("file_path"))
+    if tool_name != "Bash":
+        return None
+    command = tool_input.get("command")
+    if not isinstance(command, str):
+        return None
+    for subcommand, arguments, workdir in git_operations(command, payload.get("cwd")):
+        if is_protected_git_operation(subcommand, arguments):
+            target = builder_worktree(workdir)
+            if target:
+                return target
+    return None
+
+
+def refuse_live_builder_edit(payload: dict) -> int | None:
+    target = owner_edit_target(payload)
+    if not target:
+        return None
+    task_id, _path = target
+    try:
+        task = read_task(task_id)
+    except (OSError, URLError, ValueError, json.JSONDecodeError) as exc:
+        log(f"controller unavailable while checking builder worktree {task_id}: {exc}")
+        return message(f"cannot verify builder worktree {task_id}; refusing owner edit", 2)
+    if task.get("state") in {"working", "queued"}:
+        return message(f"builder worktree {task_id} is {task['state']}; do not edit it", 2)
+    return None
+
+
 def item_key(repo: str, item: str) -> str:
     return f"{repo}\n{item}"
 
@@ -241,6 +336,9 @@ def handle_compaction(payload: dict, state: dict, sid: str, now: float) -> int:
     record = refresh(state, sid, now)
     record["compactions"] = compactions
     save_state(state)
+    if compactions == 1:
+        return message("one more compaction ends spawning; put_plan at the next batch boundary and start a fresh "
+                       "session", context_event="SessionStart")
     if compactions >= 2:
         return message("put_plan and hand off to a fresh session before more spawns", context_event="SessionStart")
     return 0
@@ -261,11 +359,17 @@ def handle_spawn(payload: dict, sid: str) -> int:
         record = state["sessions"].get(sid)
         record = record if isinstance(record, dict) else {}
         existing = record.get("work_item")
-        if isinstance(existing, str) and existing != item:
-            return message(f"this session already drives {existing}; put_plan, then start a fresh session for {item}", 2)
+        current_claim = item_claimant(state, repo, item) if repo else None
+        if isinstance(existing, str) and existing != item and not (current_claim and current_claim[0] != sid):
+            if not record.get("second_item_notice"):
+                record["second_item_notice"] = True
+                state["sessions"][sid] = record
+                save_state(state)
+                return message("one more compaction ends spawning; put_plan at the next batch boundary and start a "
+                               "fresh session", context_event="PreToolUse")
+            return 0
         if int(record.get("compactions", 0)) >= 2:
             return message(f"this session already drives {existing or item}; put_plan, then start a fresh session for {item}", 2)
-        current_claim = item_claimant(state, repo, item) if repo else None
     original_claimant = current_claim[0] if current_claim else None
     claim_live = bool(current_claim and current_claim[0] != sid and claim_is_live(current_claim[1], item, now))
     if claim_live:
@@ -279,11 +383,17 @@ def handle_spawn(payload: dict, sid: str) -> int:
         record = state["sessions"].get(sid)
         record = record if isinstance(record, dict) else {}
         existing = record.get("work_item")
-        if isinstance(existing, str) and existing != item:
-            return message(f"this session already drives {existing}; put_plan, then start a fresh session for {item}", 2)
+        current_claim = item_claimant(state, repo, item) if repo else None
+        if isinstance(existing, str) and existing != item and not (current_claim and current_claim[0] != sid):
+            if not record.get("second_item_notice"):
+                record["second_item_notice"] = True
+                state["sessions"][sid] = record
+                save_state(state)
+                return message("one more compaction ends spawning; put_plan at the next batch boundary and start a "
+                               "fresh session", context_event="PreToolUse")
+            return 0
         if int(record.get("compactions", 0)) >= 2:
             return message(f"this session already drives {existing or item}; put_plan, then start a fresh session for {item}", 2)
-        current_claim = item_claimant(state, repo, item) if repo else None
         if current_claim and current_claim[0] != sid and current_claim[0] != original_claimant:
             claimant = current_claim[0]
             age = max(0, int((now - current_claim[1].get("last_seen", now)) / 60))
@@ -580,6 +690,12 @@ def main(_argv: list[str]) -> int:
 def dispatch(payload: dict, sid: str) -> int:
     """Route the event. The state lock is held only around load/check/update/save, never across I/O calls."""
     if payload.get("tool_name") == "Bash":
+        stash_refusal = refuse_owner_stash(payload)
+        if stash_refusal is not None:
+            return stash_refusal
+        edit_refusal = refuse_live_builder_edit(payload)
+        if edit_refusal is not None:
+            return edit_refusal
         tool_input = payload.get("tool_input")
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
         released = release_item(command) if isinstance(command, str) else None
@@ -588,6 +704,10 @@ def dispatch(payload: dict, sid: str) -> int:
         return handle_merge(payload, sid)  # Takes the lock itself, for the claim only.
     if payload.get("tool_name") == "mcp__local-llm__spawn_task":
         return handle_spawn(payload, sid)
+    if payload.get("tool_name") in {"Write", "Edit"}:
+        edit_refusal = refuse_live_builder_edit(payload)
+        if edit_refusal is not None:
+            return edit_refusal
     with state_lock() as locked:
         if not locked:
             return 0

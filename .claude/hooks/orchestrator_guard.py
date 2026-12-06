@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
 
@@ -164,11 +164,16 @@ def read_item_liveness(item: str) -> dict:
     """Read controller state for an expired item claim; callers inject this in tests."""
     with urlopen(TASKS_URL + "?work_item=" + quote(item, safe=""), timeout=0.4) as response:
         tasks = json.loads(response.read().decode("utf-8"))
-    with urlopen(PLAN_URL + quote(item, safe=""), timeout=0.4) as response:
-        plan = json.loads(response.read().decode("utf-8"))
     active = isinstance(tasks, list) and any(isinstance(task, dict) and task.get("state") in
                                              {"queued", "awaiting_approval", "starting", "working"}
                                              for task in tasks)
+    try:
+        with urlopen(PLAN_URL + quote(item, safe=""), timeout=0.4) as response:
+            plan = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        plan = {}
     return {"active": active, "blocked": isinstance(plan, dict) and plan.get("status") == "blocked"}
 
 
@@ -202,6 +207,17 @@ def claimant_message(item: str, repo: str, sid: str, record: dict, now: float) -
 def fencing_message(item: str, sid: str, since) -> int:
     return message(f"work item {item} was taken over by session {sid} at {since}; "
                    "re-read main and the plan before merging", 2)
+
+
+def newer_item_claim(state: dict, sid: str, record: dict) -> tuple[str, str, object] | None:
+    """Find a later local claim for this session's item when controller metadata is unavailable."""
+    repo, item, token = record.get("repo"), record.get("work_item"), record.get("token")
+    if not isinstance(repo, str) or not isinstance(item, str) or not isinstance(token, int):
+        return None
+    claim = item_claimant(state, repo, item)
+    if claim and claim[0] != sid and isinstance(claim[2].get("token"), int) and claim[2]["token"] > token:
+        return item, claim[0], claim[2].get("since")
+    return None
 
 
 def refresh(state: dict, sid: str, now: float) -> dict:
@@ -346,7 +362,7 @@ def merge_task(command: str) -> tuple[str, str] | None:
 
 
 def read_task(task_id: str) -> dict:
-    with urlopen(TASK_URL + quote(task_id, safe=""), timeout=0.4) as response:
+    with urlopen(TASK_URL + quote(task_id, safe=""), timeout=1.0) as response:
         value = json.loads(response.read().decode("utf-8"))
     if not isinstance(value, dict):
         raise ValueError("controller task response is not an object")
@@ -425,6 +441,9 @@ def handle_merge(payload: dict, sid: str) -> int:
         record = state["sessions"].get(sid)
         record = record if isinstance(record, dict) else {}
         current_claim = item_claimant(state, repo, item) if repo and item else None
+        local_fence = newer_item_claim(state, sid, record)
+    if local_fence:
+        return fencing_message(*local_fence)
     if current_claim and current_claim[0] != sid and record.get("repo") == repo and record.get("work_item") == item \
             and isinstance(record.get("token"), int) and isinstance(current_claim[2].get("token"), int) \
             and record["token"] < current_claim[2]["token"]:
@@ -452,6 +471,9 @@ def handle_merge(payload: dict, sid: str) -> int:
         state, now = load_state(), clock()
         record = state["sessions"].get(sid)
         record = record if isinstance(record, dict) else {}
+        local_fence = newer_item_claim(state, sid, record)
+        if local_fence:
+            return fencing_message(*local_fence)
         current_claim = item_claimant(state, repo, item) if repo and item else None
         if current_claim and current_claim[0] != sid and current_claim[0] != original_claimant:
             if record.get("repo") == repo and record.get("work_item") == item:
@@ -515,7 +537,7 @@ def dispatch(payload: dict, sid: str) -> int:
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
         released = release_item(command) if isinstance(command, str) else None
         if released:
-            return handle_release(sid, released)
+            handle_release(sid, released)
         return handle_merge(payload, sid)  # Takes the lock itself, for the claim only.
     if payload.get("tool_name") == "mcp__local-llm__spawn_task":
         return handle_spawn(payload, sid)

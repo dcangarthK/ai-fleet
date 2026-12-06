@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
 from unittest import mock
 
 
@@ -142,6 +143,25 @@ class OrchestratorGuardTests(unittest.TestCase):
                                     "tool_input": {"command": "FLEET_CLAIM_RELEASE=X true"}})[0], 0)
         self.assertEqual(self.spawn("s-b", "X")[0], 0)
 
+    def test_release_marker_does_not_bypass_a_failed_gate(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": "FLEET_CLAIM_RELEASE=X git merge fleet/t-x"}, "cwd": "/repo"},
+                                 task={"work_item": "X", "gate_result": {"state": "failed"}})
+        self.assertEqual(code, 2)
+        self.assertIn("gate did not pass for t-x", output)
+
+    def test_release_handover_fences_the_old_holder_merge(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.assertEqual(self.hook({"session_id": "s-a", "tool_name": "Bash",
+                                    "tool_input": {"command": "FLEET_CLAIM_RELEASE=X true"}})[0], 0)
+        self.assertEqual(self.spawn("s-b", "X")[0], 0)
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"},
+                                 task={"work_item": "X", "gate_result": {"state": "passed", "commit": "x"}})
+        self.assertEqual(code, 2)
+        self.assertIn("work item X was taken over by session s-b", output)
+
     def test_acceptance_8_refused_attempts_do_not_renew_claims(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
         for minutes in (5, 10, 20):
@@ -161,6 +181,15 @@ class OrchestratorGuardTests(unittest.TestCase):
         after = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
         self.assertEqual(before, after)
 
+    def test_refused_spawn_by_holder_does_not_renew_its_claim(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        state_path = self.home / ".ai-fleet" / "orchestrator-sessions.json"
+        before = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
+        self.now += 60
+        self.assertEqual(self.spawn("s-a", "Y")[0], 2)
+        after = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
+        self.assertEqual(before, after)
+
     def test_acceptance_9_controller_failure_fails_open_for_item_check_and_is_logged(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
         code, output = self.hook({"session_id": "s-b", "tool_name": "Bash",
@@ -168,6 +197,33 @@ class OrchestratorGuardTests(unittest.TestCase):
                                  error=OSError("down"))
         self.assertEqual(code, 0)
         self.assertIn("controller unavailable", output)
+
+    def test_controller_failure_during_spawn_liveness_fails_open_and_logs(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.now += 40 * 60
+        self.assertEqual(self.spawn("s-b", "X", liveness=OSError("down"))[0], 0)
+        self.assertIn("controller unavailable while checking X",
+                      (self.home / ".ai-fleet" / "orchestrator-guard.log").read_text())
+
+    def test_item_liveness_keeps_active_tasks_when_plan_is_missing(self):
+        spec = importlib.util.spec_from_file_location("orchestrator_guard_liveness", HOOK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        tasks_response = mock.MagicMock()
+        tasks_response.__enter__.return_value.read.return_value = b'[{"state":"working"}]'
+        missing_plan = HTTPError("http://controller/api/plan/X", 404, "missing", None, None)
+        with mock.patch.object(module, "urlopen", side_effect=[tasks_response, missing_plan]):
+            self.assertEqual(module.read_item_liveness("X"), {"active": True, "blocked": False})
+
+    def test_controller_down_merge_still_obeys_repo_lease(self):
+        self.assertEqual(self.hook({"session_id": "s-a", "tool_name": "Bash",
+                                    "tool_input": {"command": "git merge fleet/t-x"}, "cwd": "/repo"},
+                                   error=OSError("down"))[0], 0)
+        code, output = self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge fleet/t-y"}, "cwd": "/repo"},
+                                 error=OSError("down"))
+        self.assertEqual(code, 2)
+        self.assertIn("repo /repo is being merged by session s-a", output)
 
     def test_acceptance_10_current_state_format_loads_and_scopes_item_claim(self):
         state = self.home / ".ai-fleet" / "orchestrator-sessions.json"
@@ -178,6 +234,23 @@ class OrchestratorGuardTests(unittest.TestCase):
                                     "repos": {}}))
         self.assertEqual(self.spawn("s-b", "Y")[0], 0)
         self.assertEqual(self.spawn("s-b", "X")[0], 2)
+
+    def test_old_state_format_loads_and_scopes_its_own_item_only(self):
+        state = self.home / ".ai-fleet" / "orchestrator-sessions.json"
+        state.parent.mkdir()
+        state.write_text(json.dumps({"sessions": {"s-a": {"repo": "/repo", "work_item": "X",
+                                                     "compactions": 0, "last_seen": self.now}}}))
+        self.assertEqual(self.spawn("s-b", "Y")[0], 0)
+        self.assertEqual(self.spawn("s-c", "X")[0], 2)
+
+    def test_local_token_fences_old_holder_when_controller_is_down(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.now += 40 * 60
+        self.assertEqual(self.spawn("s-b", "X")[0], 0)
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="reason" git merge fleet/t-x'}, "cwd": "/repo"}, error=OSError("down"))
+        self.assertEqual(code, 2)
+        self.assertIn("work item X was taken over by session s-b", output)
 
     def test_acceptance_11_existing_compaction_rule_remains_enforced(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)

@@ -37,11 +37,14 @@ Use the `local-llm` MCP task tools instead of running other agents by hand:
   verdict, spend and limit hits in one call, for the per-task record and the spend report.
 - After merging a branch: `complete_task`, then `cleanup_task`.
 - Default mode `auto-edit`. Ask for `supervised` on unfamiliar repos; `full` only when the user says so.
-- **All work through the fleet** (docs/SPEC-live-monitor.md 2.2): every build, fix, review, test, merge or benchmark
+- **All work through the fleet** (docs/SPEC-live-monitor.md 2.2): every build, fix, review, test or benchmark
   is a fleet task, with a `kind`, a `profile` where the account matters (e.g. `spare`), `parent_id`/`link` into
   its work item, and a `stage` for Live. Describe an ad-hoc chain once with `set_chain`.
   Split work into several tasks only when the pieces can run in parallel; a sequential chain of small edits is one
   task, not several.
+  Merges and installs are the exception: the orchestrator may do them by hand (a `--no-ff` merge of a gated branch,
+  an install of a merged build) and names them in its summary. Tests stay fleet tasks (owner 2026-12-06,
+  docs/SPEC-session-audit-fixes-2026-12-06.md section 3, rec 8).
 - In-session subagents only for reading and planning that changes nothing; post them with `report_activity` so
   they show on Live as "self-reported".
 - A review or test on a model that built the work is refused unless spawned with `independence="waived"` and a

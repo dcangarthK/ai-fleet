@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 import budget
 import handoff
+import leader
 import presence
 import redaction
 import stall
@@ -688,6 +689,13 @@ def self_reported(now: float) -> list[dict]:
     return [{k: v for k, v in activity_view(r).items() if k != "actor"} for r in rows]
 
 
+def _leader_hold(now: float) -> dict | None:
+    """U10: only the active observation hold is exposed, never any other part of the leader row."""
+    row = leader.record() or {}
+    until = row.get("hold_until")
+    return {"until": until, "reason": row.get("hold_reason")} if until and until > now else None
+
+
 @router.get("/api/live")
 def live_view(include_resolved: int = 0) -> dict:
     """View scope: who is doing what, where, on which account, right now (docs/SPEC-live-monitor.md 4.2)."""
@@ -697,6 +705,7 @@ def live_view(include_resolved: int = 0) -> dict:
     return {"generated_at": now, "orchestrator": presence.sessions(now), "workers": workers(now, nodes),
             "queue": queue(now), "chains": chains(now, ctx), "accounts": accounts(now),
             "self_reported": self_reported(now),
+            "leader": {"hold": _leader_hold(now)},
             "machines": [machine_row(n, now) for n in nodes if n["status"] == "approved" and n.get("runner")],
             "alerts": alerts(bool(include_resolved), ctx)}
 

@@ -843,6 +843,102 @@ class LeaderRecordTests(BreakerBase):
         self.assertEqual(first["work_item"], "w-1")
 
 
+class LeaderHoldTests(BreakerBase):
+    def hold(self, until, reason="observe M1/M2", headers=None):
+        return self.c.post("/api/leader/hold", json={"until": until, "reason": reason}, headers=headers or self.H)
+
+    def test_u10_hold_stops_every_tick(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        response = self.hold(now + 3600)
+        self.assertEqual(response.status_code, 200, response.text)
+        for n in range(20):
+            reply = self.at(now + n * 3)
+            self.assertEqual(reply["held"]["reason"], "observe M1/M2")
+            self.assertEqual(reply["held"]["until"], now + 3600)
+        self.assertEqual(self.lead_count(), self.base)
+        live = self.c.get("/api/live").json()["leader"]
+        self.assertEqual((live["hold"]["until"], live["hold"]["reason"]), (now + 3600, "observe M1/M2"))
+
+    def test_u10_setting_needs_operate_scope(self):
+        self.assertEqual(self.hold(time.time() + 60, headers={"X-Fleet": "1", "X-Fleet-Scope": "view"}).status_code, 403)
+        self.assertIsNone(leader.record())
+
+    def test_u10_operate_cannot_lift_a_hold_but_admin_can(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        self.assertEqual(self.hold(now + 3600).status_code, 200)
+        self.assertEqual(self.hold(None, headers=self.H).status_code, 403)
+        self.assertIn("held", self.at(now + 1))
+        lifted = self.hold(None, headers=self.ADMIN)
+        self.assertEqual(lifted.status_code, 200, lifted.text)
+        self.assertIsNone(self.c.get("/api/live").json()["leader"]["hold"])
+        self.assertIn("session_task_id", self.at(now + 2))
+
+    def test_u10_expired_hold_is_ignored(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        self.assertEqual(self.hold(now + 60).status_code, 200)
+        self.assertIn("session_task_id", self.at(now + 120))
+
+    def test_u10_hold_needs_a_future_time_and_a_reason(self):
+        self.assertEqual(self.hold(time.time() - 1).status_code, 400)
+        self.assertEqual(self.hold(time.time() + 60, reason=" ").status_code, 400)
+
+    def test_u10_admin_lift_clears_the_breaker_halt(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        entries = [{"id": f"t-seed{n}", "item": "w-old", "at": now - 60 * (n + 1),
+                    "account": "codex/owner-plus", "reason": "plan_progressed"} for n in range(9)]
+        with db() as c:
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_log) VALUES (1,0,0,?)", (json.dumps(entries),))
+        tenth = self.at(now)
+        self.assertIn("session_task_id", tenth)
+        self.assertIsNotNone(leader.record()["breaker_until"])
+        self.fail(tenth["session_task_id"], now + 1, reason="error")
+        with db() as c:
+            c.execute("UPDATE plan_items SET revision=revision+1 WHERE work_item='w-1'")
+        self.assertEqual(self.hold(None, headers=self.ADMIN).status_code, 200)
+        self.assertIsNone(leader.record()["breaker_until"])
+        self.assertIn("session_task_id", self.at(now + 2))
+
+    def test_u10_operate_can_extend_but_not_shorten(self):
+        now = time.time()
+        self.assertEqual(self.hold(now + 3600).status_code, 200)
+        self.assertEqual(self.hold(now + 1800).status_code, 403)
+        self.assertEqual(self.hold(now + 7200).status_code, 200)
+        self.assertEqual(leader.record()["hold_until"], now + 7200)
+
+    def test_u10_infinity_and_nan_are_refused(self):
+        # httpx's json= encoder refuses inf/nan, so send the tokens a JSON client really can send: Python's parser
+        # accepts Infinity/NaN and pydantic turns them into float inf/nan; the handler rejects both as non-finite.
+        headers = self.H | {"Content-Type": "application/json"}
+        for token in ("Infinity", "NaN"):
+            response = self.c.post("/api/leader/hold", content=f'{{"until": {token}, "reason": "x"}}', headers=headers)
+            self.assertEqual(response.status_code, 400, (token, response.text))
+        self.assertIsNone(leader.record())
+
+    def test_u10_hold_survives_fresh_module_state(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        self.assertEqual(self.hold(now + 3600).status_code, 200)
+        self.fresh_module()
+        reply = self.at(now + 1)
+        self.assertEqual((reply["held"]["until"], reply["held"]["reason"]), (now + 3600, "observe M1/M2"))
+
+    def test_u10_expired_hold_is_not_shown_live(self):
+        now = time.time()
+        self.assertEqual(self.hold(now + 3600).status_code, 200)
+        with db() as c:
+            c.execute("UPDATE leader SET hold_until=? WHERE id=1", (time.time() - 1,))
+        self.assertIsNone(self.c.get("/api/live").json()["leader"]["hold"])
+
+
 def json_len(raw):
     return len(json.loads(raw or "[]"))
 

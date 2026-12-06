@@ -126,7 +126,7 @@ class LiveApiTests(LiveBase):
         FakeRunner.jobs[opus["id"]]["result"] = "SECRET-RESULT-TEXT"
         body = self.live()
         self.assertEqual(set(body), {"orchestrator", "workers", "queue", "chains", "accounts", "self_reported",
-                                     "machines", "alerts", "generated_at"})
+                                     "machines", "alerts", "generated_at", "leader"})
         rows = {w["task_id"]: w for w in body["workers"] if w.get("task_id")}
         self.assertEqual(set(rows) & {opus["id"], sonnet["id"]}, {opus["id"], sonnet["id"]})
         row = rows[opus["id"]]

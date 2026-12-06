@@ -1,6 +1,7 @@
 """Durable, short-session controller leadership (Part G requirement 11)."""
 import asyncio
 import json
+import math
 import random
 import re
 import sqlite3
@@ -48,6 +49,11 @@ class DecisionIn(BaseModel):
     text: str
     supersedes: int | None = None
     by: str | None = None
+
+
+class HoldIn(BaseModel):
+    until: float | None
+    reason: str = ""
 
 
 CONTRACT_STRING_KEYS = {"sources_of_truth": 20, "excluded": 20, "open_questions": 20}
@@ -304,6 +310,33 @@ def add_decision(work_item: str, body: DecisionIn, request: Request) -> dict:
 def get_leader() -> dict:
     return record() or {"account": None, "model": None, "since": None, "session_task_id": None,
                         "not_before": None, "plan_revision": 0, "halted": False}
+
+
+@router.post("/api/leader/hold")
+def set_hold(body: HoldIn, request: Request) -> dict:
+    """U10: set (operate) or lift (admin) the owner's observation hold. Expiry is checked by tick, not here."""
+    now = time.time()
+    scope = getattr(request.state, "scope", "")  # auth.py sets this; a local request with no lower scope is admin
+    current = record() or {}
+    if body.until is None:
+        if scope != "admin":
+            raise HTTPException(403, "lifting the leader hold needs admin access")
+        _write_record({"hold_until": None, "hold_reason": None, "breaker_until": None})
+        return {"hold": None}
+    if scope not in ("operate", "admin"):
+        raise HTTPException(403, "setting the leader hold needs operate access")
+    if not math.isfinite(body.until):
+        raise HTTPException(400, "until must be a finite time")
+    if body.until <= now:
+        raise HTTPException(400, "until must be in the future")
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(400, "reason must not be blank")
+    active = current.get("hold_until") or 0
+    if active > now and body.until < active and scope != "admin":
+        raise HTTPException(403, "operate access cannot shorten an active leader hold")
+    _write_record({"hold_until": body.until, "hold_reason": reason})
+    return {"hold": {"until": body.until, "reason": reason}}
 
 
 LEAD_QUIET_SECONDS = 30 * 60  # an item another session touched this recently stays with that session (M1)
@@ -640,9 +673,11 @@ async def _cancel_old(old_task: dict) -> bool:
 async def tick(now: float | None = None) -> dict | None:
     now = time.time() if now is None else now
     async with _lock:
+        old = record()
+        if old and old.get("hold_until") and old["hold_until"] > now:  # U10: the owner's observation hold
+            return {"held": {"until": old["hold_until"], "reason": old.get("hold_reason")}}
         await _queue_pending_reviews(now)
         plan = plan_view()
-        old = record()
         _prune_log(old, plan["items"])
         breakers = _load_breakers(old)
         creations = _load_creations(old)

@@ -1,6 +1,7 @@
 """Controller admission and rules seeding for OpenCode audit tasks (SPEC-opencode-audit.md T1-T4, R5).
 Run: uv run --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest -v tests/test_opencode_audit_controller.py
 """
+import asyncio
 import copy
 import json
 import tempfile
@@ -11,7 +12,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from tests.test_budget import FakeRunner, W, budget, controller, db, wait_for
+import handoff
 import store
+import tasks
 
 
 def rules(**changes):
@@ -25,9 +28,19 @@ def rules(**changes):
     return body
 
 
+def fresh_loop_state():
+    """Use a new event-loop lock for this TestClient, as controller test bases do."""
+    controller._tick_lock = asyncio.Lock()
+    controller._pipeline_locks.clear()
+    tasks._locks.clear()
+    handoff._item_locks.clear()
+
+
 class OpenCodeAuditAdmission(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        fresh_loop_state()
+        cls.original_opencode = FakeRunner.agents.get("opencode")
         cls.context = TestClient(controller.app, base_url="http://127.0.0.1")
         cls.client = cls.context.__enter__()
         FakeRunner.agents["opencode"] = "/x/opencode"
@@ -38,7 +51,13 @@ class OpenCodeAuditAdmission(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        FakeRunner.agents["opencode"] = None
+        with db() as connection:
+            connection.execute("UPDATE tasks SET state='done', failure_reason=NULL WHERE state IN "
+                               "('queued','starting','working','awaiting_approval')")
+        for job in FakeRunner.jobs.values():
+            if job.get("state") == "running":
+                job["state"] = "cancelled"
+        FakeRunner.agents["opencode"] = cls.original_opencode
         cls.context.__exit__(None, None, None)
 
     def setUp(self):

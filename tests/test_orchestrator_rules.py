@@ -37,7 +37,8 @@ RULES = {
     "t1_logging_with_fix": "ships its logging in the same build as the fix",
     "t1_owed_check": "never silently dropped",
     "t1_build_sizing": ["one build task per spec part", "more than about 8 files", "read its `cap` field"],
-    "t1_one_item_per_chat": ["start a fresh session for the next work item", "never write to the same repo at once"],
+    "t1_one_item_per_chat": ["start a fresh session for the next work item", "never drive the same work item",
+                              "merges into one repo happen one at a time", "FLEET_CLAIM_RELEASE=<work item>"],
     "t1_audit_pack": ["over 60 kb is split by area or condensed", "`kind=\"audit\"`"],
     "t1_gate_doc": ["gate=\"<gate profile name, e.g. fleet-gate>\"", "`gate_profiles`"],
     "t1_budget_refusal_final": "never relabel a task's kind",
@@ -54,7 +55,9 @@ CLAUDE_ONLY_RULES = {
     "s6_compact_instructions": ["## compact instructions", "work item", "task ids", "revisions",
                                 "device recipes by file reference", "open owner questions"],
     # docs/SPEC-session-audit-2026-12-05-fixes.md U6, U8.3
-    "u6_stale_tools": ["`fleet_status` returns `mcp.stale` true", "never work around the missing parameter"],
+    "u6_stale_tools": ["`fleet_status` returns `mcp.stale` true", "tell the owner once",
+                       "list the task ids you cannot close", "start the next batch in a fresh session",
+                       "never work around the missing parameter"],
     "u8_review_of": ["every review names `review_of`", "never lands on the model that wrote the work"],
 }
 

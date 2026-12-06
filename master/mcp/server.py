@@ -17,8 +17,12 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-import httpx
-from mcp.server.fastmcp import FastMCP
+# U6: captured before the third-party imports, so a slow import cannot make a running server look newer than its source.
+SERVER_FILE = Path(__file__).resolve()
+STARTED_AT = time.time()
+
+import httpx  # noqa: E402  (after STARTED_AT so a slow import cannot hide a stale server)
+from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "controller"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,8 +35,6 @@ CONTROLLER = os.environ.get("FLEET_CONTROLLER_URL", "http://127.0.0.1:8700").rst
 KEYCHAIN_SERVICE = "litellm-laptop1"
 ROLE_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 MAX_INPUT_CHARS = 48_000  # ~12k tokens; small nodes run a 16k context
-SERVER_FILE = Path(__file__).resolve()  # this source on disk, compared with STARTED_AT (U6)
-STARTED_AT = time.time()
 
 mcp = FastMCP("local-llm")
 
@@ -426,11 +428,12 @@ def _full_record(t: dict) -> dict:
 
 
 def _mcp_info() -> dict:
-    """U6: is this running bridge older than master/mcp/server.py on disk? An unreadable file is not stale."""
+    """U6: is this running bridge older than master/mcp/server.py on disk? An unreadable source fails closed
+    (stale), never reports a possibly stale bridge as fresh."""
     try:
         source_changed_at = SERVER_FILE.stat().st_mtime
     except OSError:
-        return {"started_at": STARTED_AT, "source_changed_at": None, "stale": False}
+        return {"started_at": STARTED_AT, "source_changed_at": None, "stale": True}
     return {"started_at": STARTED_AT, "source_changed_at": source_changed_at,
             "stale": source_changed_at > STARTED_AT}
 

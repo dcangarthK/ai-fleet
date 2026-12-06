@@ -85,12 +85,12 @@ class McpStale(unittest.TestCase):
         self.assertFalse(info["stale"])
         self.assertEqual(info["source_changed_at"], server.STARTED_AT - 5)
 
-    def test_mcp_info_with_unreadable_source_reports_not_stale(self):
+    def test_mcp_info_with_unreadable_source_fails_closed_as_stale(self):
         server.SERVER_FILE = _Source(error=OSError("cannot read"))
 
         info = server._mcp_info()
 
-        self.assertFalse(info["stale"])
+        self.assertTrue(info["stale"])
         self.assertIsNone(info["source_changed_at"])
 
     def test_fleet_status_trimmed_view_carries_mcp(self):

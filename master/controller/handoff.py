@@ -496,7 +496,7 @@ def rank_slots(kind: str, exclude=(), task: dict | None = None, *, now: float | 
         return _ollama_slots(task, nodes, excluded)
     if kind == "check":
         return []  # checks never run on paid models
-    builders: list = []
+    builders: set = set()
     if kind in tasks.INDEPENDENT_KINDS:
         # The task's own lineage plus what it reviews: a review_of review has no lineage to its build (Fable LOW-C).
         builders = builders_for(task.get("id"), task.get("parent_id"), task.get("review_of"))

@@ -167,7 +167,7 @@ def allocate(t: "TaskIn") -> None:
     elif t.node:
         found = [n["id"] for n in task_nodes.node_rows() if n["id"] == t.node or n.get("name") == t.node]
         node_id = found[0] if len(found) == 1 else t.node
-    choices = handoff.rank_slots(kind, (), {"id": t.parent_id or t.review_of, "node_id": node_id})
+    choices = handoff.rank_slots(kind, (), {"id": t.parent_id, "review_of": t.review_of, "node_id": node_id})
     if not choices:
         raise HTTPException(409, f"no free slot can take a {kind} task now")
     slot = choices[0]

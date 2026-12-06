@@ -149,7 +149,9 @@ MIGRATIONS = {
               # work-item linkage (docs/SPEC-controller-intelligence.md C3): nullable; task admission writes it
               "work_item": "TEXT",
               # T2, 2026-12-05 Tandem audit: runner cap and durable owner follow-up messages.
-              "cap": "TEXT", "message_history": "TEXT DEFAULT '[]'"},
+              "cap": "TEXT", "message_history": "TEXT DEFAULT '[]'",
+              # V1: latest settled review of this task, and the commit captured when a review was spawned.
+              "review": "TEXT", "reviewed_commit": "TEXT"},
     # the run's budget identity and, for a usage-limit failure, when it resets: the breaker's evidence, which
     # later cancelling, completing or resuming of the task cannot erase; `account` is whose limit it was
     # (null on older rows, which then hold every account of the agent)

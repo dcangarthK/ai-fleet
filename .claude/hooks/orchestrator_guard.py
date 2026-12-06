@@ -30,7 +30,6 @@ BRANCH_RE = re.compile(r"^(?:refs/heads/)?(fleet/(t-[A-Za-z0-9-]+))$")
 FALLBACK_RE = re.compile(r"\bmerge\b.*?(fleet/(t-[A-Za-z0-9-]+))")
 CHAIN_RE = re.compile(r"&&|\|\||[;|\n]")
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
-WAIVER_RE = re.compile(r"(?:^|\s)FLEET_GATE_WAIVER=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
 RELEASE_RE = re.compile(r"(?:^|\s)FLEET_CLAIM_RELEASE=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
 
 
@@ -304,9 +303,24 @@ def handle_spawn(payload: dict, sid: str) -> int:
     return 0
 
 
-def waiver(command: str) -> str | None:
-    found = WAIVER_RE.search(command)
-    return next((part for part in found.groups() if part is not None), None) if found else None
+def waivers(command: str) -> tuple[str | None, str | None]:
+    """Read non-blank waiver assignments only before the command word of a merge segment."""
+    try:
+        for segment in CHAIN_RE.split(command):
+            tokens = shlex.split(segment)
+            if not _merge_in_tokens(tokens):
+                continue
+            found = {}
+            for token in tokens:
+                if "=" not in token:
+                    break
+                name, value = token.split("=", 1)
+                if name in {"FLEET_GATE_WAIVER", "FLEET_REVIEW_WAIVER"} and value.strip():
+                    found[name] = value.strip()
+            return found.get("FLEET_GATE_WAIVER"), found.get("FLEET_REVIEW_WAIVER")
+    except ValueError:
+        pass
+    return None, None
 
 
 def release_item(command: str) -> str | None:
@@ -407,6 +421,24 @@ def gate_commit(task: dict) -> str | None:
     return None
 
 
+def review_refusal(task: dict, head: str | None) -> str | None:
+    """Return the fail-closed review refusal for a branch head, or None for an approving review."""
+    review = task.get("review")
+    if not isinstance(review, dict):
+        return "no review recorded"
+    verdict = review.get("verdict")
+    if verdict == "CHANGES":
+        return "review verdict is CHANGES"
+    if verdict == "none":
+        return "review verdict is none"
+    if verdict != "APPROVE":
+        return "no review recorded"
+    commit = review.get("commit")
+    if not isinstance(commit, str) or not commit or not head or commit != head:
+        return "reviewed commit is not the head"
+    return None
+
+
 def record_waiver(task_id: str, reason: str) -> None:
     directory = fleet_dir()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -454,7 +486,7 @@ def handle_merge(payload: dict, sid: str) -> int:
         if record.get("repo") == repo and record.get("work_item") == item:
             return fencing_message(item, current_claim[0], current_claim[2].get("since"))
         return claimant_message(item, repo, current_claim[0], current_claim[1], now)
-    reason = waiver(command)
+    reason, review_reason = waivers(command)
     if not reason and task is not None:
         if gate_state(task) != "passed":
             return message(f"gate did not pass for {task_id}", 2)
@@ -465,6 +497,11 @@ def handle_merge(payload: dict, sid: str) -> int:
         if not ran_on:
             return message(f"gate commit unknown for {task_id} (gate ran before the runner recorded commits): "
                            f're-run the gate, or set FLEET_GATE_WAIVER="<reason>"', 2)
+    if not review_reason and task is not None:
+        task_branch = task.get("branch") if isinstance(task.get("branch"), str) else branch
+        refusal = review_refusal(task, branch_head(repo, task_branch))
+        if refusal:
+            return message(refusal, 2)
     with state_lock() as locked:
         if not locked:
             return 0
@@ -492,7 +529,14 @@ def handle_merge(payload: dict, sid: str) -> int:
         save_state(state)
     if reason:
         record_waiver(task_id, reason)
+    if review_reason:
+        record_waiver(task_id, review_reason)
+    if reason and review_reason:
+        return message("gate and review waivers recorded")
+    if reason:
         return message("gate waiver recorded")
+    if review_reason:
+        return message("review waiver recorded")
     if task is None:
         return message("controller unavailable; allowing merge", context_event="PreToolUse")
     if gate_state(task) != "passed":
@@ -504,6 +548,9 @@ def handle_merge(payload: dict, sid: str) -> int:
     if not ran_on:
         return message(f"gate commit unknown for {task_id} (gate ran before the runner recorded commits): "
                        f're-run the gate, or set FLEET_GATE_WAIVER="<reason>"', 2)
+    refusal = review_refusal(task, branch_head(repo, task_branch))
+    if refusal:
+        return message(refusal, 2)
     notes = []
     if branch_behind(repo, task_branch):
         notes.append("branch is behind main: run the gate on the merged tree before the next merge")

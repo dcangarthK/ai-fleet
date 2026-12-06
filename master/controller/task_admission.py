@@ -3,9 +3,11 @@
 Moved out of tasks.py unchanged; see "Code layout" in docs/SPEC-agent-tasks.md.
 """
 import json
+import logging
 import os
 import re
 import secrets
+import subprocess
 import time
 from pathlib import Path
 
@@ -28,6 +30,27 @@ import task_run
 # Mirrors the runner limit at nodes/runner.py:3403 (instructions <= 32 KB); keep the two numbers equal.
 RUNNER_INSTRUCTIONS_LIMIT = 32 * 1024
 REPLACE_REASONS = ("retry", "handoff", "reroute", "requeue")
+log = logging.getLogger(__name__)
+
+
+def reviewed_branch_head(cwd: str | None, branch: str | None) -> str | None:
+    """Return the reviewed branch's tip at review spawn, or None when it cannot be proven."""
+    if not isinstance(cwd, str) or not cwd or not isinstance(branch, str) or not branch:
+        log.warning("reviewed commit capture failed")
+        return None
+    try:
+        result = subprocess.run(["git", "-C", cwd, "rev-parse", "--verify", "--quiet", branch],
+                                capture_output=True, text=True, timeout=0.4)
+    except subprocess.TimeoutExpired:
+        log.warning("reviewed commit capture timed out")
+        return None
+    except OSError:
+        log.warning("reviewed commit capture failed")
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        log.warning("reviewed commit capture failed")
+        return None
+    return result.stdout.strip()
 
 
 class TaskIn(BaseModel):
@@ -593,6 +616,13 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         if t.mode != "read-only" or t.worktree:
             raise HTTPException(400, "reviewing another task's worktree is read-only and uses no worktree of its own")
         t.node = source["node_id"]
+    reviewed_commit = None
+    reviewed_task_id = t.review_of or (t.parent_id if kind in task_state.REVIEW_KINDS else None)
+    if reviewed_task_id:
+        with db() as c:
+            reviewed = c.execute("SELECT cwd, branch FROM tasks WHERE id=?", (reviewed_task_id,)).fetchone()
+        if reviewed:
+            reviewed_commit = reviewed_branch_head(reviewed["cwd"], reviewed["branch"])
     title_source = t.prompt  # the title comes from the task's own first line, not the contract block
     t.prompt = with_block(t.prompt, checks["block"])  # C5: after the brief (and a map's wrapper), before the budget
     rules = budget.current_rules()
@@ -763,6 +793,7 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             "prompt_omitted": (json.dumps(clean["omitted"] + [f"long lines: {p}" for p in clean["long_lines"]])
                                if index == 0 else None),
             "review_of": t.review_of, "launch_extra": json.dumps(extra) if extra else None,
+            "reviewed_commit": reviewed_commit,
             "budget_wait": decision["wait"] if state == "queued" else None,
             # Part G req 10: a new task held because every eligible account is near its live-usage limit waits for
             # the earliest reset instead of being retried on every poll.

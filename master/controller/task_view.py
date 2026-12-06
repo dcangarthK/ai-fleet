@@ -3,6 +3,7 @@
 Moved out of tasks.py unchanged; see "Code layout" in docs/SPEC-agent-tasks.md.
 """
 import json
+import logging
 import time
 
 import budget
@@ -20,6 +21,8 @@ from lineage import (
 from lineage import _json as lineage_json
 from store import db
 
+log = logging.getLogger(__name__)
+
 
 def task_view(row, ctx: "DisplayContext | None" = None) -> dict:
     t = dict(row)
@@ -28,6 +31,11 @@ def task_view(row, ctx: "DisplayContext | None" = None) -> dict:
     t["gate_result"] = json.loads(t["gate_result"]) if t["gate_result"] else None
     t["policy"] = json.loads(t.get("policy") or "{}")
     t["skills"] = json.loads(t.get("skills") or "[]")
+    try:
+        t["review"] = json.loads(t["review"]) if t.get("review") else None
+    except (TypeError, ValueError):
+        log.warning("task %s has malformed review data", t.get("id"))
+        t["review"] = None
     # A malformed stored value reads as "set, but unreadable": truthy, so the task still counts as settled.
     for field in ("resolution", "outcome"):
         value = lineage_json(t[field]) if t.get(field) else None

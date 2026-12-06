@@ -4,7 +4,7 @@ Spec: `docs/SPEC-opencode-builder.md`. Agent name `opencode`; model `deepseek-v4
 `opencode/deepseek-v4.1-flash`).
 
 ## Scope
-Bounded **build/fix only** (CRUD, refactors, test scaffolding, boilerplate). Reviews, tests, merges, benchmarks and
+Bounded **build/fix/map, plus read-only audit** (CRUD, refactors, test scaffolding, boilerplate). Reviews, tests, merges, benchmarks and
 final reviews are refused. A review of an opencode build by opencode is refused. Reviewed by Codex (owner 2026-12-02),
 or Claude when Codex is limited.
 Fleet skills (bound or `skills=[...]`) reach opencode tasks through the fleet instructions block (`nodes/runner.py:3805`).
@@ -55,13 +55,13 @@ supervised and read-only modes are refused at submit. `*-free` models are refuse
 `*_SECRET` are removed from the child's environment.
 
 ## Limits and failures
-- Budget rule `opencode:*`: cheap tier, `max_concurrent` 1 (global across accounts and nodes), kinds build/fix, `daily_tokens_hard` 5,000,000,
+- Budget rule `opencode:*`: cheap tier, `max_concurrent` 1 (global across accounts and nodes), kinds build/fix/map plus read-only audit, `daily_tokens_hard` 5,000,000,
   `max_cost_usd` 1 per task, `max_continuations` 0. Edit on the console's Budget page.
 - `max_cost_usd` is per task: the runner keeps a running total across resumes, kills a run whose total passes it,
   re-checks on exit (a fast run still settles as `cost_cap`), and refuses a resume once the total has reached it
   (the controller refuses too, from `agent_usage`). Wall-clock limit 20 minutes.
-- Hard refusals that `budget_override` never lifts: kinds other than build/fix, and the zero-retention gate. The runner
-  also refuses any job whose kind isn't build/fix. `independence="waived"` can't let opencode review an opencode build. Split big specs; don't raise timeouts.
+- Hard refusals that `budget_override` never lifts: kinds other than build/fix/map plus read-only audit, and the zero-retention gate. The runner
+  also refuses any job whose kind isn't build/fix/map/audit. `independence="waived"` can't let opencode review or audit an opencode build. Split big specs; don't raise timeouts.
 - Failure reasons: `opencode_auth`, `opencode_credit`, `opencode_provider_error`, `opencode_cost_cap`, `opencode_project_config`. On any of
   these stop and tell the owner. No retry elsewhere: opencode is never a fallback or handoff target
   (`allow_cross_vendor` stays false, never in `limits.fallbacks`).

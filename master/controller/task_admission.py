@@ -101,6 +101,7 @@ class ModeIn(BaseModel):
 
 STAGE_RE = re.compile(r"^[a-z0-9-]{1,24}$")
 INDEPENDENT_KINDS = budget.REVIEW_KINDS | {"test"}
+OPENCODE_DIFF_REVIEW_REFUSAL = "diff reviews do not run on opencode; use Codex or Claude"
 
 
 def profile_slots(agent: str, profile: str, wanted_node: str | None) -> list[dict]:
@@ -130,8 +131,8 @@ def check_independence(t: "TaskIn", kind: str, agent: str, model: str | None, no
     builders = handoff.builders_for(t.parent_id, review_of)
     if agent == "opencode":  # never waivable: DeepSeek doesn't review or test its own builds
         if any(a == "opencode" for a, _ in builders):
-            raise HTTPException(400, "independence: opencode built this work, so opencode can't review or test it, "
-                                     "waiver or not; use Claude (or Codex for security-sensitive work)")
+            raise HTTPException(400, "independence: opencode built this work, so opencode can't review, audit or test it, "
+                                     "waiver or not; use Codex or Claude")
     if t.independence == "waived":
         import redaction  # local import: keeps this module's imports as they were
         reason = " ".join(redaction.redact(t.independence_reason or "", strict=True).split())
@@ -142,8 +143,8 @@ def check_independence(t: "TaskIn", kind: str, agent: str, model: str | None, no
         raise HTTPException(400, f"independence: can't tell which {agent} model this {kind} would run, so it can't be "
                                  "checked against the builders; name a model, or set independence 'waived' with a reason")
     if agent == "opencode" and any(a == "opencode" for a, _ in builders):
-        raise HTTPException(400, "independence: opencode built this work, so opencode can't review or test it; "
-                                 "use Claude (or Codex for security-sensitive work)")
+        raise HTTPException(400, "independence: opencode built this work, so opencode can't review, audit or test it; "
+                                 "use Codex or Claude")
     if (agent, resolved) in builders:
         raise HTTPException(400, f"independence: {agent}:{resolved} built this work, so it can't {kind} it; use another "
                                  "model, or set independence 'waived' with a reason (shown to the owner)")
@@ -464,9 +465,9 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         audit_submit_checks(t)
     if requested_kind == "map" and t.agent == "opencode":
         map_submit_checks(t)
-    elif t.agent == "opencode":
+    elif t.agent == "opencode" and requested_kind != "audit":
         if t.mode not in ("auto-edit", "full"):
-            raise HTTPException(400, "opencode is build/fix only: use auto-edit or full mode")
+            raise HTTPException(400, "opencode is build/fix/map, plus read-only audit: use auto-edit or full mode")
     if t.agent == "opencode" and (t.model or "").lower().endswith("-free"):
         raise HTTPException(400, "free opencode models are refused")
     if t.trusted_bypass:
@@ -525,9 +526,12 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
     work_item = t.work_item
     if t.parent_id:
         with db() as c:
-            parent = c.execute("SELECT resolution, work_item FROM tasks WHERE id=?", (t.parent_id,)).fetchone()
+            parent = c.execute("SELECT resolution, work_item, kind FROM tasks WHERE id=?", (t.parent_id,)).fetchone()
         if not parent:
             raise HTTPException(400, f"unknown parent task {t.parent_id}")
+        if (t.agent == "opencode" and requested_kind == "audit" and t.link == "review"
+                and parent["kind"] in ("build", "fix")):
+            raise HTTPException(400, OPENCODE_DIFF_REVIEW_REFUSAL)
         work_item = work_item or parent["work_item"]  # C3: inherited; never a preflight key (C6)
         # A limit handoff settles the dead run as handed_off and starts the replacement itself. A second retry
         # spawned by hand against the same parent duplicates that work on a paid account; refuse it and name the
@@ -584,6 +588,8 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
             source = c.execute("SELECT node_id, cwd FROM tasks WHERE id=?", (t.review_of,)).fetchone()
         if not source:
             raise HTTPException(400, f"unknown task {t.review_of} to review")
+        if t.agent == "opencode" and kind == "audit":
+            raise HTTPException(400, OPENCODE_DIFF_REVIEW_REFUSAL)
         if t.mode != "read-only" or t.worktree:
             raise HTTPException(400, "reviewing another task's worktree is read-only and uses no worktree of its own")
         t.node = source["node_id"]

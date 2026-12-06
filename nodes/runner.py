@@ -671,7 +671,7 @@ CODEX_BUNDLED = (
 
 
 OPENCODE_MINUTES = 20
-OPENCODE_KINDS = ("build", "fix", "map")
+OPENCODE_KINDS = ("build", "fix", "map", "audit")
 # The fleet's own OpenCode policy, shipped with the runner (onboard.sh/.ps1 embed this file), so it applies whatever
 # the target repo's opencode.json says. v2.4.3 names (checked with `opencode debug config` 2026-12-02): `update`,
 # `policies` (provider.use), `permissions`, `agents.title.model`; the legacy `autoupdate`, `enabled_providers`,
@@ -2543,7 +2543,7 @@ class JobManager:
         if job.get("cost_cap_hit"):
             return "opencode_cost_cap: run stopped, cost passed $%s" % job.get("max_cost_usd")
         if job.get("wrote_files"):
-            return "opencode_wrote_files: a map must not change files: " + ", ".join(job["wrote_files"][:10])
+            return "opencode_wrote_files: a read-only opencode task must not change files: " + ", ".join(job["wrote_files"][:10])
         if job.get("exit_code") in (0, None):
             return None
         texts = []
@@ -2704,7 +2704,7 @@ class JobManager:
                     job["cost_cap_hit"] = True
                     exit_code = exit_code or 125
                     job["exit_code"] = exit_code
-            if job.get("agent") == "opencode" and job.get("kind") == "map":
+            if job.get("agent") == "opencode" and job.get("kind") in ("map", "audit"):
                 changed = self._map_changes(job)
                 if changed:  # M5: a map that touched the worktree fails, whatever its exit code
                     job["wrote_files"] = changed
@@ -3537,16 +3537,18 @@ class JobManager:
         if agent not in ("claude", "codex", "opencode", "ollama"):
             raise HttpError(400, "unknown agent")
         if agent == "opencode":
-            # docs/SPEC-opencode-builder.md A3/A4: build and fix only, never a free-tier model.
-            if body.get("kind") == "map":
+            # Build and fix may write; map and audit are read-only and run with the plan agent.
+            if body.get("kind") in ("map", "audit"):
                 if mode != "read-only":
-                    raise HttpError(400, "map is read-only: use mode=read-only")
+                    raise HttpError(400, "%s is read-only: use mode=read-only" % body.get("kind"))
+                body["gate"] = None
+                body["gate_args"] = None
             elif mode not in ("auto-edit", "full"):
-                raise HttpError(400, "opencode is build/fix only: use auto-edit or full mode")
+                raise HttpError(400, "opencode is build/fix/map, plus read-only audit: use auto-edit or full mode")
             if isinstance(body.get("model"), str) and body["model"].lower().endswith("-free"):
                 raise HttpError(400, "free opencode models are refused")
             if body.get("kind") not in OPENCODE_KINDS:
-                raise HttpError(400, "opencode is build/fix only (plus read-only map): kind must be build, fix or map")
+                raise HttpError(400, "opencode is build/fix/map, plus read-only audit: kind must be build, fix, map or audit")
             cap = body.get("max_cost_usd")
             if cap is not None and (isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0):
                 raise HttpError(400, "max_cost_usd must be a positive number")
@@ -3906,18 +3908,18 @@ class JobManager:
             cmd += self._lean_args(job, requested)
             return cmd  # prompt arrives on stdin
         if agent == "opencode":
-            is_map = job.get("kind") == "map"
-            if is_map and mode != "read-only":  # also refused at submit; a map never runs with write access
-                raise RuntimeError("map is read-only")
-            if not is_map and mode not in ("auto-edit", "full"):  # also refused at submit
-                raise RuntimeError("opencode is build/fix only")
+            is_read_only = job.get("kind") in ("map", "audit")
+            if is_read_only and mode != "read-only":  # also refused at submit; these tasks never write
+                raise RuntimeError("%s is read-only" % job.get("kind"))
+            if not is_read_only and mode not in ("auto-edit", "full"):  # also refused at submit
+                raise RuntimeError("opencode is build/fix/map, plus read-only audit")
             prompt_file = self._job_dir(job) / ("prompt.%d.txt" % job["runs"])
             # Message first: `-f` takes a list and would swallow a positional that follows it. The brief itself
             # travels as a file so argv stays short. The repo's opencode.json carries the permission rules.
             cmd = [self.agents[agent], "run", "Carry out the task described in the attached file.",
                    "--format", "json", "--archived", "--standalone"]
-            # A map never gets `--auto` (no auto-approved permissions) and runs as the read-only agent.
-            cmd += ["--agent", OPENCODE_MAP_AGENT] if is_map else ["--auto"]
+            # A map or audit never gets `--auto` and runs as the read-only plan agent.
+            cmd += ["--agent", OPENCODE_MAP_AGENT] if is_read_only else ["--auto"]
             cmd += ["--model", opencode_model(job.get("model"))]
             if resume and job.get("session_id"):
                 cmd += ["--session", job["session_id"]]
@@ -3986,10 +3988,10 @@ class JobManager:
                 self.audit("opencode_project_config", "%s: %s" % (job.get("id"), error_line(problem)))
                 self._save(job)
                 return
-        if job["agent"] == "opencode" and job.get("kind") == "map":
+        if job["agent"] == "opencode" and job.get("kind") in ("map", "audit"):
             dirty = self._map_dirty(job)
             if dirty:  # fail closed before launch: a map's changes can't be told from a dirty worktree afterwards
-                message = "opencode_dirty_worktree: a map needs a clean worktree (%s)" % dirty
+                message = "opencode_dirty_worktree: a read-only opencode task needs a clean worktree (%s)" % dirty
                 job.update({"state": "exited", "exit_code": 126, "ended_at": now(), "config_refused": message,
                             "error": message, "result": trim(message), "usage": None})
                 self.audit("opencode_dirty_worktree", "%s: %s" % (job.get("id"), error_line(dirty)))
@@ -4001,7 +4003,7 @@ class JobManager:
         prompt_path = job_dir / ("prompt.%d.txt" % job["runs"])
         if job["agent"] == "opencode":
             if job.get("kind") not in OPENCODE_KINDS:
-                raise RuntimeError("opencode is build/fix only")
+                raise RuntimeError("opencode is build/fix/map, plus read-only audit")
             delivered = redact_text(delivered)  # the brief leaves the machine: strip anything key-like first
         fd = os.open(prompt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -4018,12 +4020,12 @@ class JobManager:
             job["cost_prior"] = job.get("cost_total") or 0.0  # spend of earlier runs of this task
             job["cost_cap_hit"] = False
             job["wrote_files"] = None
-            if job.get("kind") == "map":
+            if job.get("kind") in ("map", "audit"):
                 job["map_snapshot"] = self._map_snapshot(job)  # what a map must leave exactly as it found it
         raw = open(events_path, "ab", buffering=0)
         env = self.agent_env(job["agent"], os.environ.copy(), job.get("profile_id"))
         env["PATH"] = agent_search_path()
-        if job["agent"] == "opencode" and job.get("kind") == "map":
+        if job["agent"] == "opencode" and job.get("kind") in ("map", "audit"):
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps(OPENCODE_MAP_POLICY)
         if job["agent"] == "claude" and lean_profile_kind(job.get("kind")) and lean_enabled():
             env["FLEET_JOB_DIR"] = str(job_dir)  # quiet_bash saves full test output here

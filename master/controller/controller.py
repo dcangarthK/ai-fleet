@@ -69,6 +69,7 @@ RUNNER_SOURCE = Path(__file__).resolve().parents[2] / "nodes" / "runner.py"
 ENROLL_TTL = 30 * 60
 KEEP_WORKTREE_DAYS = int(os.environ.get("FLEET_KEEP_WORKTREE_DAYS", "7"))
 _enroll_failures: dict[str, list[float]] = {}
+_background_tasks: list[asyncio.Task] = []
 
 OLLAMA_PORT = 11434  # recorded for the node row only: the controller never connects to it (docs/SPEC-networking.md 4)
 
@@ -566,6 +567,7 @@ async def loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    global _background_tasks
     events.reset_shutdown()
     init_db()
     budget.seed_rules()
@@ -582,6 +584,7 @@ async def lifespan(_: FastAPI):
     if tasks.POLL_SECONDS > 0:  # FLEET_TASK_POLL_SECONDS=0 turns the task poll off; tests then drive ticks themselves
         background.append(asyncio.create_task(tasks.poll_loop(), name="tasks.poll_loop"))
         background.append(asyncio.create_task(leader.loop(), name="leader.loop"))
+    _background_tasks = background
     yield
     for t in background:
         t.cancel()
@@ -3047,7 +3050,8 @@ def serve() -> None:
 
             def force_exit() -> None:
                 time.sleep(max(deadline, 0))
-                running = sorted(task.get_name() for task in self.server_state.tasks if not task.done())
+                running = sorted({task.get_name() for task in _background_tasks if not task.done()} |
+                                 {task.get_name() for task in self.server_state.tasks if not task.done()})
                 print("shutdown deadline passed; forcing exit; "
                       f"tasks={','.join(running) or 'none'} connections={len(self.server_state.connections)}", flush=True)
                 os._exit(1)

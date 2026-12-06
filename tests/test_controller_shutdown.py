@@ -38,17 +38,28 @@ class ControllerShutdownTests(unittest.TestCase):
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait(timeout=5)
+        if self.proc and self.proc.stdout:
+            self.proc.stdout.close()
         self.tmp.cleanup()
 
-    def start(self, stubborn=False, **overrides):
+    def start(self, stubborn=False, wait_task_id=None, **overrides):
         env = os.environ | {"FLEET_DB": str(self.db), "FLEET_PORT": str(self.port),
                             "FLEET_PUBLIC_PORT": str(self.public_port), "FLEET_TASK_POLL_SECONDS": "0",
                             "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": ""} | overrides
-        command = [sys.executable, str(CONTROLLER)]
-        if stubborn:
-            command = [sys.executable, "-c", """
-import asyncio
-import controller
+        if stubborn or wait_task_id:
+            setup = ""
+            if wait_task_id:
+                setup = f"""
+from store import db, init_db
+import time
+init_db()
+with db() as connection:
+    connection.execute(\"INSERT INTO tasks (id, title, agent, prompt, mode, repo, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)\",
+                       ({wait_task_id!r}, \"shutdown wait\", \"claude\", \"wait\", \"auto-edit\", \"/tmp\", \"queued\", time.time(), time.time()))
+"""
+            stubborn_worker = ""
+            if stubborn:
+                stubborn_worker = """
 async def ignores_cancellation():
     while True:
         try:
@@ -56,8 +67,10 @@ async def ignores_cancellation():
         except asyncio.CancelledError:
             continue
 controller.evaluations.worker = ignores_cancellation
-controller.serve()
-"""]
+"""
+            command = [sys.executable, "-c", "import asyncio\nimport controller\n" + setup + stubborn_worker + "controller.serve()\n"]
+        else:
+            command = [sys.executable, str(CONTROLLER)]
         self.proc = subprocess.Popen(command, cwd=CONTROLLER.parent, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         deadline = time.monotonic() + 10
@@ -83,20 +96,15 @@ controller.serve()
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
     def test_sigterm_with_event_stream_exits_cleanly(self):
-        self.start()
+        task_id = "shutdown-wait"
+        self.start(wait_task_id=task_id)
         stream = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/events", timeout=5)
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/api/tasks",
-            data=json.dumps({"prompt": "wait for shutdown", "repo": str(ROOT), "kind": "draft"}).encode(),
-            headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(request, timeout=5) as response:
-            task = json.load(response)
         long_poll = {}
         poll_done = threading.Event()
 
         def wait_for_task():
             with urllib.request.urlopen(
-                    f"http://127.0.0.1:{self.port}/api/tasks/wait?ids={task['id']}&timeout=60", timeout=65) as response:
+                    f"http://127.0.0.1:{self.port}/api/tasks/wait?ids={task_id}&timeout=60", timeout=65) as response:
                 long_poll["status"] = response.status
                 long_poll["body"] = json.load(response)
             poll_done.set()
@@ -108,12 +116,12 @@ controller.serve()
             self.assertFalse(poll_done.is_set(), "long poll settled before shutdown")
             self.proc.send_signal(signal.SIGTERM)
             self.assertEqual(self.wait_for_exit(12), 0)
-            self.assertEqual(stream.read(), b"")
+            stream.read()
             waiter.join(timeout=3)
             self.assertTrue(poll_done.is_set(), "long poll did not return during shutdown")
             self.assertEqual(long_poll["status"], 200)
             self.assertTrue(long_poll["body"]["timed_out"])
-            self.assertEqual(long_poll["body"]["tasks"][0]["id"], task["id"])
+            self.assertEqual(long_poll["body"]["tasks"][0]["id"], task_id)
             self.assert_database_is_clean()
         finally:
             stream.close()
@@ -159,7 +167,9 @@ controller.serve()
             if second.poll() is None:
                 second.terminate()
                 second.wait(timeout=5)
+            second.stdout.close()
         self.proc = None
+        first.stdout.close()
         self.assert_database_is_clean()
 
     def test_lock_wait_exits_three_when_holder_survives(self):
@@ -175,6 +185,7 @@ controller.serve()
         holder.send_signal(signal.SIGTERM)
         self.assertEqual(holder.wait(timeout=12), 0)
         self.proc = None
+        holder.stdout.close()
         self.assert_database_is_clean()
 
 

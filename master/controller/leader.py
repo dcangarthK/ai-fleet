@@ -1,6 +1,7 @@
 """Durable, short-session controller leadership (Part G requirement 11)."""
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from pathlib import PurePosixPath, PureWindowsPath
@@ -19,6 +20,7 @@ router = APIRouter()
 MAX_PROMPT_BYTES = 4 * 1024
 ACTIVE_STATUSES = {"open"}
 STATUSES = ACTIVE_STATUSES | {"blocked", "pending_review", "review_queued", "done"}
+OWNER_WAIT = re.compile(r"\bowner\b|waiting on|awaiting|needs you", re.IGNORECASE)
 _lock = asyncio.Lock()
 
 
@@ -199,6 +201,13 @@ def plan_view() -> dict:
     return {"revision": revision, "items": _items()}
 
 
+def _owner_warnings(written: list[dict]) -> list[str]:
+    """S1.2: an item that waits on the owner must be stored blocked, or the leader may start a paid lead."""
+    return [f"{item['work_item']} is open but a next step names the owner; store it blocked or the leader may start a paid lead"
+            for item in written
+            if item["status"] == "open" and any(OWNER_WAIT.search(step) for step in item["next_steps"])]
+
+
 @router.get("/api/plan")
 def get_plan(_: Request) -> dict:
     return plan_view()
@@ -210,6 +219,7 @@ def put_plan(body: PlanIn, _: Request) -> dict:
     if len(body.items) > 100:
         raise HTTPException(400, "at most 100 plan items")
     seen = set()
+    written: list[dict] = []
     with db() as c:
         for item in body.items:
             work_item = item.work_item.strip()
@@ -227,9 +237,12 @@ def put_plan(body: PlanIn, _: Request) -> dict:
                       "updated_at=excluded.updated_at,revision=excluded.revision,"
                       "contract=COALESCE(excluded.contract,plan_items.contract)",
                       (work_item, json.dumps(item.next_steps), item.status, time.time(), revision, contract))
+            written.append({"work_item": work_item, "next_steps": item.next_steps, "status": item.status})
         if body.items:
             _bump(c)
-    return plan_view()
+    reply = plan_view()
+    reply["warnings"] = _owner_warnings(written)
+    return reply
 
 
 @router.put("/api/plan/{work_item}")
@@ -245,7 +258,10 @@ def update_plan_item(work_item: str, body: PlanItemUpdateIn, _: Request) -> dict
         if changed != 1:
             raise HTTPException(409, "plan item changed; GET /api/plan and retry with its revision")
         _bump(c)
-    return plan_view()
+    reply = plan_view()
+    reply["warnings"] = _owner_warnings([{"work_item": work_item, "next_steps": body.next_steps,
+                                          "status": body.status}])
+    return reply
 
 
 @router.get("/api/plan/{work_item}")
@@ -308,10 +324,28 @@ def _items_worked_by_others(names: list[str], now: float) -> set[str]:
     return {row["work_item"] for row in rows}
 
 
+def _items_held_by_recent_write(items: list[dict], now: float) -> set[str]:
+    """S1.1: an item written inside the quiet window stays with its writer. A lead's own write does not count:
+    while it ran, the item was already being led."""
+    recent = {i["work_item"]: i["updated_at"] for i in items
+              if i.get("updated_at") and i["updated_at"] > now - LEAD_QUIET_SECONDS}
+    if not recent:
+        return set()
+    names = list(recent)
+    marks = ",".join("?" * len(names))
+    with db() as c:
+        rows = c.execute(f"SELECT work_item,created_at,ended_at FROM tasks WHERE kind='lead' "
+                         f"AND work_item IN ({marks})", names).fetchall()
+    return {name for name, written_at in recent.items()
+            if not any(row["work_item"] == name and (row["created_at"] or 0) <= written_at
+                       and (row["ended_at"] is None or row["ended_at"] >= written_at) for row in rows)}
+
+
 def _next_item(items: list[dict], now: float | None = None) -> dict | None:
     now = time.time() if now is None else now
     candidates = [i for i in items if i["status"] in ACTIVE_STATUSES and i["next_steps"]]
-    busy = _items_worked_by_others([i["work_item"] for i in candidates], now)
+    busy = (_items_worked_by_others([i["work_item"] for i in candidates], now)
+            | _items_held_by_recent_write(candidates, now))
     return next((i for i in candidates if i["work_item"] not in busy), None)
 
 
@@ -571,6 +605,10 @@ async def tick(now: float | None = None) -> dict | None:
             return {"waiting_until": reset}
         slot = slots[0]
         repo, worktree = _lead_location(item["work_item"])
+        if not replace:  # S1: a plan PUT may have committed since the choice; re-read the item just before the create
+            fresh = [i for i in _items() if i["work_item"] == item["work_item"]]
+            if not _next_item(fresh, now):
+                return None
         task = await tasks.create_task(tasks.TaskIn(agent=slot["agent"], model=slot["concrete_model"], profile=slot["profile"],
                                                      node=slot["node"], kind="lead", effort="medium", mode="auto-edit",
                                                      repo=repo, worktree=worktree, title="Controller lead", prompt=prompt(item, plan["revision"]),

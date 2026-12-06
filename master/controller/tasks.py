@@ -732,11 +732,15 @@ def work_items(limit: int = 50, include_hidden: int = 0) -> list[dict]:
 @router.post("/api/tasks/{task_id}/cleanup")
 async def cleanup(task_id: str, force: bool = False) -> dict:
     """Remove the task's worktree. The branch is only deleted when merged into main; otherwise it is kept.
-    force=true keeps the old behaviour: no merge check and no branch deletion."""
+    force=true keeps the old behaviour: no merge check and no branch deletion. S4: a task whose worktree a
+    continuation took over is cleaned up through the newest task of its chain; both ids are reported."""
+    requested, task_id = task_id, task_run.chain_tip(task_id)
     async with task_state._locks[task_id]:
         task = task_state.get_task(task_id)
         if task["state"] in task_state.ACTIVE:
             raise HTTPException(409, "task is still active")
+        if task["state"] == "capped" and task.get("kind") in ("build", "fix") and task.get("worktree") and task.get("branch") and not task.get("resolution") and task.get("agent") != "opencode" and (task.get("ended_at") or task.get("updated_at") or 0) > time.time() - task_run.CONTINUE_SWEEP_AGE and task_run.continuation_depth(task) < int((budget.current_rules().get("limits") or {}).get("max_continuations", 3)):  # noqa: E501
+            raise HTTPException(409, "a continuation is pending for this capped task; it needs the worktree")  # mirrors auto_continue/sweep
         import merge_close
         merged_sha = None
         if task["state"] == "review" and not force:  # D4b: read the proof before the worktree and branch go
@@ -789,6 +793,7 @@ async def cleanup(task_id: str, force: bool = False) -> dict:
     view = dict(task_state.get_task(task_id))
     view["job"] = job
     view["cleaned_at_recorded"] = recorded
+    view["cleanup_of"] = {"requested": requested, "acted_on": task_id}
     view.update({k: out[k] for k in ("branch_kept", "reason") if k in out})
     return view
 

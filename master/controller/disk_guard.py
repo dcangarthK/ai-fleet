@@ -246,15 +246,17 @@ def backup_if_due(db_path, now: float | None = None) -> bool:
 
 async def loop() -> None:
     import store
+    import loopstats
     print(f"SQLite {sqlite3.sqlite_version} (python sqlite3 module)", flush=True)  # S5: logged at startup
     while True:
-        try:
-            await asyncio.to_thread(integrity_if_due, store.DB_PATH)  # off the loop; never raises
-        except Exception as exc:
-            print(f"integrity check failed: {exc!r}", file=sys.stderr)
-        try:
-            await asyncio.to_thread(check)
-            await asyncio.to_thread(backup_if_due, store.DB_PATH)
-        except Exception as exc:  # keep guarding whatever happens
-            print(f"disk guard failed: {exc!r}", file=sys.stderr)
+        with loopstats.measure("disk_guard", CHECK_SECONDS):
+            try:
+                await asyncio.to_thread(integrity_if_due, store.DB_PATH)  # off the loop; never raises
+            except Exception as exc:
+                print(f"integrity check failed: {exc!r}", file=sys.stderr)
+            try:
+                await asyncio.to_thread(check)
+                await asyncio.to_thread(backup_if_due, store.DB_PATH)
+            except Exception as exc:  # keep guarding whatever happens
+                print(f"disk guard failed: {exc!r}", file=sys.stderr)
         await asyncio.sleep(CHECK_SECONDS)

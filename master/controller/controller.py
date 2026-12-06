@@ -48,6 +48,7 @@ import handoff  # noqa: E402
 import live  # noqa: E402
 import leader  # noqa: E402
 import leftover  # noqa: E402
+import loopstats  # noqa: E402
 import loopheal  # noqa: E402
 import instructions as fleet_instructions  # noqa: E402
 import pipeline as pipeline_machine  # noqa: E402
@@ -557,10 +558,11 @@ async def tick() -> dict:
 
 async def loop() -> None:
     while True:
-        try:
-            await tick()
-        except Exception as e:  # one bad poll must not stop the controller
-            print(f"tick failed: {e!r}")
+        with loopstats.measure("controller", POLL_SECONDS):
+            try:
+                await tick()
+            except Exception as e:  # one bad poll must not stop the controller
+                print(f"tick failed: {e!r}")
         await asyncio.sleep(POLL_SECONDS)
 
 
@@ -604,6 +606,11 @@ app.include_router(__import__("ui_api").router)
 app.include_router(__import__("tokens").router)
 app.include_router(__import__("intel_routes").router)
 auth.presence_hook = live.note_presence
+
+
+@app.get("/api/loops")
+def loops() -> dict:
+    return loopstats.snapshot()
 
 
 class Assignment(BaseModel):
@@ -1249,10 +1256,11 @@ async def retention_once() -> dict:
 
 async def retention_loop() -> None:
     while True:
-        try:
-            await retention_once()
-        except Exception as exc:
-            print(f"retention failed: {exc!r}")
+        with loopstats.measure("retention", 86400):
+            try:
+                await retention_once()
+            except Exception as exc:
+                print(f"retention failed: {exc!r}")
         await asyncio.sleep(86400)
 
 
@@ -2254,19 +2262,20 @@ async def poll_pipeline(pipeline_id: str) -> None:
 
 async def pipeline_loop() -> None:
     while True:
-        try:
-            with db() as c:
-                ids = [row[0] for row in c.execute(
-                    "SELECT id FROM pipelines WHERE state IN ('building','reviewing','resolving','review_waiting') "
-                    "ORDER BY created_at, rowid")]
-        except Exception as exc:
-            print(f"pipeline poll failed: {exc!r}")
-            ids = []
-        for pipeline_id in ids:
+        with loopstats.measure("pipeline", POLL_SECONDS):
             try:
-                await poll_pipeline(pipeline_id)
+                with db() as c:
+                    ids = [row[0] for row in c.execute(
+                        "SELECT id FROM pipelines WHERE state IN ('building','reviewing','resolving','review_waiting') "
+                        "ORDER BY created_at, rowid")]
             except Exception as exc:
-                print(f"pipeline {pipeline_id} poll failed: {exc!r}")
+                print(f"pipeline poll failed: {exc!r}")
+                ids = []
+            for pipeline_id in ids:
+                try:
+                    await poll_pipeline(pipeline_id)
+                except Exception as exc:
+                    print(f"pipeline {pipeline_id} poll failed: {exc!r}")
         await asyncio.sleep(POLL_SECONDS)
 
 
@@ -2587,18 +2596,19 @@ async def batch_tick(batch_id: str) -> None:
 
 async def batch_loop() -> None:
     while True:
-        try:
-            _ensure_batches()
-            with db() as c:
-                ids = [row[0] for row in c.execute("SELECT id FROM batches WHERE state!='done' ORDER BY created_at")]
-        except Exception as exc:
-            print(f"batch poll failed: {exc!r}")
-            ids = []
-        for batch_id in ids:
+        with loopstats.measure("batch", POLL_SECONDS):
             try:
-                await batch_tick(batch_id)
+                _ensure_batches()
+                with db() as c:
+                    ids = [row[0] for row in c.execute("SELECT id FROM batches WHERE state!='done' ORDER BY created_at")]
             except Exception as exc:
-                print(f"batch {batch_id} poll failed: {exc!r}")
+                print(f"batch poll failed: {exc!r}")
+                ids = []
+            for batch_id in ids:
+                try:
+                    await batch_tick(batch_id)
+                except Exception as exc:
+                    print(f"batch {batch_id} poll failed: {exc!r}")
         await asyncio.sleep(POLL_SECONDS)
 
 

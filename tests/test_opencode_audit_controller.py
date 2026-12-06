@@ -138,6 +138,7 @@ class OpenCodeAuditAdmission(unittest.TestCase):
             body["models"]["opencode:*"]["kinds"] = ["build", "fix", "map"]
             body["models"]["opencode:*"]["max_cost_usd_by_kind"] = {"map": 0.5}
             with store.db() as connection:
+                budget.ensure_hold_column(connection)
                 connection.execute("INSERT INTO budget_rules (version, body, author, created_at, hold) VALUES (?,?,?,?,?)",
                                    (6, json.dumps(body), "migration:limit_scope", time.time(), json.dumps(["claude/spare"])))
                 connection.execute("INSERT INTO budget_rules (version, body, author, created_at, hold) VALUES (?,?,?,?,?)",
@@ -166,6 +167,7 @@ class OpenCodeAuditAdmission(unittest.TestCase):
             store.init_db()
             invalid = {"models": {"opencode:*": {"kinds": ["build", "fix", "map"]}}}
             with store.db() as connection:
+                budget.ensure_hold_column(connection)
                 connection.execute("INSERT INTO budget_rules (version, body, author, created_at, hold) VALUES (?,?,?,?,?)",
                                    (2, json.dumps(invalid), "migration:limit_scope", time.time(), json.dumps(["claude/spare"])))
                 connection.execute("INSERT INTO budget_rules (version, body, author, created_at, hold) VALUES (?,?,?,?,?)",
@@ -176,6 +178,19 @@ class OpenCodeAuditAdmission(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertEqual(json.loads(rows[-1]["body"]), invalid)
             self.assertEqual(rows[-1]["hold"], json.dumps(["claude/spare"]))
+        finally:
+            store.DB_PATH = original_path
+
+    def test_r5_seed_adds_hold_column_before_reading_it(self):
+        original_path = store.DB_PATH
+        temporary_path = Path(tempfile.mkdtemp()) / "no-hold.db"
+        try:
+            store.DB_PATH = temporary_path
+            store.init_db()
+            budget.seed_rules()
+            with store.db() as connection:
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(budget_rules)")}
+            self.assertIn("hold", columns)
         finally:
             store.DB_PATH = original_path
 

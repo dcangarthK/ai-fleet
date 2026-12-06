@@ -810,10 +810,6 @@ def seed_rules() -> None:
                 body = json.loads(latest["body"])
             except (ValueError, TypeError):
                 body = None
-            try:
-                validate_rules(body)
-            except (TypeError, ValueError):
-                body = None
             if isinstance(body, dict):
                 if body.get("limit_scope") == "model":
                     body = body | {"limit_scope": "auto"}

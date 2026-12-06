@@ -54,7 +54,7 @@ leaves every other rule as it is.
 - R2. An opencode audit never audits DeepSeek's own work: when `review_of` or `parent_id` points at a task built by
   opencode, it is refused (the "never reviewed by DeepSeek" rule).
 - R3. Diff reviews stay refused on opencode. `audit` is not a way to relabel a review: an audit spawn that carries
-  `review_of` a build task is refused on opencode with a message that names the routed reviewers.
+  `review_of` is refused on opencode with a message that names the routed reviewers.
 - R4. The private-repo gate (`opencode.zero_retention_confirmed`) and the free-model refusal apply unchanged.
 - R5. Cost cap per audit task: $0.50, the same as map (owner, section 7). Prompt size follows the existing audit limit;
   nothing new.
@@ -70,7 +70,7 @@ Tests first, one file per process:
 - T2. The same spawn with `auto-edit` or `full` is refused with a message that says audit is read-only.
 - T3. Opencode `review`, `re_review`, `final_review`, `security_review`, `test`, `merge` are still refused, with and
   without `budget_override`.
-- T4. R2 and R3: an opencode audit pointing at an opencode build, or carrying `review_of` a build, is refused.
+- T4. R2 and R3: an opencode audit pointing at an opencode build, or carrying `review_of`, is refused.
 - T5. Runner: an opencode audit job uses the plan agent with no auto-approve and runs no gate; a job that changes a
   file ends `wrote_files`.
 - T6. Existing opencode build, fix and map tests pass unchanged.

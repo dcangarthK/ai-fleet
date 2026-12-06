@@ -585,10 +585,10 @@ async def create_task(t: TaskIn, scope: str = "admin", *, forbidden: set | None 
         raise HTTPException(403, "budget_override is the owner's decision: it needs admin access")
     if t.review_of:
         with db() as c:
-            source = c.execute("SELECT node_id, cwd, kind FROM tasks WHERE id=?", (t.review_of,)).fetchone()
+            source = c.execute("SELECT node_id, cwd FROM tasks WHERE id=?", (t.review_of,)).fetchone()
         if not source:
             raise HTTPException(400, f"unknown task {t.review_of} to review")
-        if t.agent == "opencode" and kind == "audit" and source["kind"] in ("build", "fix"):
+        if t.agent == "opencode" and kind == "audit":
             raise HTTPException(400, OPENCODE_DIFF_REVIEW_REFUSAL)
         if t.mode != "read-only" or t.worktree:
             raise HTTPException(400, "reviewing another task's worktree is read-only and uses no worktree of its own")

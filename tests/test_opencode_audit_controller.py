@@ -130,7 +130,14 @@ class OpenCodeAuditAdmission(unittest.TestCase):
         with db() as connection:
             connection.execute("INSERT INTO tasks (id, agent, model, kind, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
                                ("codex-build", "codex", "gpt-5.6-terra", "build", "done", time.time(), time.time()))
+            connection.execute("INSERT INTO tasks (id, agent, model, kind, state, review_of, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                               ("codex-review", "claude", "claude-sonnet-5-5", "review", "done", "codex-build",
+                                time.time(), time.time()))
         response = self.post(parent_id="codex-build", link="review")
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("diff reviews do not run on opencode", str(response.json()))
+        self.assertIn("Codex or Claude", str(response.json()))
+        response = self.post(review_of="codex-review")
         self.assertEqual(response.status_code, 400, response.text)
         self.assertIn("diff reviews do not run on opencode", str(response.json()))
         self.assertIn("Codex or Claude", str(response.json()))

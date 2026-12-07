@@ -1032,6 +1032,25 @@ class AlertTests(LiveBase):
         with db() as c:  # leave no alert behind for the tests that count the open ones
             c.execute("DELETE FROM events WHERE type='fleet.backup_same_disk'")
 
+    # ---- MED (review t-ff14717a): a failed second backup shows as one open alert and clears on a later success ----
+
+    def test_a_failed_backup_alert_is_open(self):
+        self.event(None, "fleet.backup_failed", reason="missing", dir="/mnt/backup")
+        failed = [a for a in self.live()["alerts"] if a["type"] == "fleet.backup_failed"]
+        self.assertEqual([(a["state"], a["resolved_by"]) for a in failed], [("open", None)])
+        with db() as c:  # leave no alert behind for the tests that count the open ones
+            c.execute("DELETE FROM events WHERE type='fleet.backup_failed'")
+
+    def test_a_failed_backup_alert_clears_when_a_later_backup_succeeds(self):
+        self.event(None, "fleet.backup_failed", reason="missing", dir="/mnt/backup")
+        self.event(None, "fleet.backup_same_disk", state="cleared")
+        self.assertEqual([a for a in self.live()["alerts"] if a["type"] == "fleet.backup_failed"], [])
+        resolved = self.c.get("/api/live", params={"include_resolved": 1}).json()["alerts"]
+        got = [a for a in resolved if a["type"] == "fleet.backup_failed"]
+        self.assertEqual([(a["state"], a["resolved_by"]) for a in got], [("resolved", "backup_succeeded")])
+        with db() as c:  # leave no alert behind for the tests that count the open ones
+            c.execute("DELETE FROM events WHERE type IN ('fleet.backup_failed','fleet.backup_same_disk')")
+
     # ---- budget.rules_invalid: resolved once the stored rules validate again ----
 
     def store_rules(self, body):

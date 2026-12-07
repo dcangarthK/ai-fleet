@@ -76,6 +76,8 @@ keeps them here.
 - Never end a turn with work owed and a known reset time: schedule the wake-up and say when you will be back.
 - An item whose next step is an owner decision is stored with status `blocked`, never `open`: the leader starts a paid
   lead on any `open` item that nobody is working (docs/SPEC-leader-item-choice.md M4, 2026-12-05).
+- The leader takes only `open` items with `lead: true`: an orchestrator sets `lead: true` when it hands an item over or
+  stops at a limit, and an item without it is never led (docs/SPEC-session-audit-2026-12-05-fixes.md U3, 2026-12-07).
 - A task in `working` whose agent has exited and whose gate has shown no result for longer than the gate timeout is stuck:
   report it and verify the branch another way (one gate run on an integration branch).
 - A finished item is set to `done` in the same turn as its merge. Reason: merged items stayed open and were picked up

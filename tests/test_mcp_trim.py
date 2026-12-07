@@ -70,6 +70,20 @@ class PlanWrites(Stub):  # S2.1
         self.assertEqual(json.loads(server.update_plan_item("w3", [], "open", 2, full=True)), PLAN)
 
 
+class PlanLead(Stub):  # docs/SPEC-session-audit-2026-12-05-fixes.md U3: the lead flag reaches the controller
+    def test_put_plan_passes_an_item_lead_through(self):
+        self.reply(Reply(200, PLAN))
+        server.put_plan([{"work_item": "w1", "lead": True}])
+        self.assertIs(self.sent[-1][2]["items"][0]["lead"], True)
+
+    def test_update_plan_item_sends_lead_only_when_given(self):
+        self.reply(Reply(200, PLAN))
+        server.update_plan_item("w3", ["a"], "open", 2)
+        self.assertNotIn("lead", self.sent[-1][2])
+        server.update_plan_item("w3", ["a"], "open", 2, lead=True)
+        self.assertIs(self.sent[-1][2]["lead"], True)
+
+
 class WaitClamp(Stub):  # S2.2
     def test_timeout_clamped_to_1500(self):
         urls = []

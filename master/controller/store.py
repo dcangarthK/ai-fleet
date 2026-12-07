@@ -161,7 +161,9 @@ MIGRATIONS = {
     "pipelines": {"require_trusted": "INTEGER DEFAULT 1", "trusted_roles": "TEXT DEFAULT '[]'", "bypass": "INTEGER DEFAULT 0",
                   "budget": "TEXT DEFAULT '{}'"},
     # contract: JSON object (docs/SPEC-controller-intelligence.md C4); null when none was stored
-    "plan_items": {"revision": "INTEGER NOT NULL DEFAULT 1", "contract": "TEXT"},
+    # lead: 1 only when the orchestrator opted this item in to a leader (docs/SPEC-session-audit-2026-12-05-fixes.md U3)
+    "plan_items": {"revision": "INTEGER NOT NULL DEFAULT 1", "contract": "TEXT",
+                   "lead": "INTEGER NOT NULL DEFAULT 0"},
     "eval_runs": {"engine": "TEXT DEFAULT 'ollama'"},
     "leader": {"plan_revision": "INTEGER DEFAULT 0", "halted": "INTEGER NOT NULL DEFAULT 0",
                # docs/SPEC-leader-item-choice.md M2, M3: the item the last lead was started for and its revision,

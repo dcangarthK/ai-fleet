@@ -27,11 +27,12 @@ TASK_URL = "http://127.0.0.1:8700/api/tasks/"
 TASKS_URL = "http://127.0.0.1:8700/api/tasks"
 PLAN_URL = "http://127.0.0.1:8700/api/plan/"
 BRANCH_RE = re.compile(r"^(?:refs/heads/)?(fleet/(t-[A-Za-z0-9-]+))$")
-FALLBACK_RE = re.compile(r"\bgit\b(?:\s+[-\w=./]+)*\s+merge\s+.*?(fleet/(t-[A-Za-z0-9-]+))")
+FALLBACK_RE = re.compile(r"\bgit\b(?:(?!\bmerge-base\b).)*?\bmerge\b(?!-base).*?(fleet/(t-[A-Za-z0-9-]+))")
 CHAIN_RE = re.compile(r"&&|\|\||[;|\n]")
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 RELEASE_RE = re.compile(r"(?:^|\s)FLEET_CLAIM_RELEASE=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
 TASK_ID_RE = re.compile(r"t-[A-Za-z0-9-]+$")
+WORKTREE_PATH_RE = re.compile(r"(?P<path>(?:\$HOME|~|/[^\s;&|()'\"`]+)?/\.ai-fleet/worktrees/t-[A-Za-z0-9-]+)")
 
 
 def clock() -> float:
@@ -160,7 +161,7 @@ def builder_worktree(path, cwd: str | None = None) -> tuple[str, str] | None:
 
 def shell_segments(command: str) -> list[list[str]]:
     """Split shell input on unquoted command separators without running it."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+    lexer = shlex.shlex(command.replace("(", " ").replace(")", " "), posix=True, punctuation_chars=";&|")
     lexer.whitespace_split, lexer.commenters = True, ""
     segments, current = [], []
     for token in lexer:
@@ -187,22 +188,34 @@ def _git_operations(command: str, cwd: str | None, depth: int) -> list[tuple[str
     try:
         current_dir = cwd
         for tokens in shell_segments(command):
-            if len(tokens) > 1 and tokens[0] == "cd":
+            if len(tokens) > 1 and tokens[0] in {"cd", "pushd"}:
                 directory = os.path.expandvars(os.path.expanduser(tokens[1]))
                 current_dir = directory if os.path.isabs(directory) else os.path.join(current_dir or "", directory)
                 continue
-            if tokens and tokens[0] in {"sh", "bash"} and "-c" in tokens:
-                command_index = tokens.index("-c") + 1
-                if command_index < len(tokens):
+            if tokens and tokens[0] in {"sh", "bash", "zsh"}:
+                command_index = next((index + 1 for index, token in enumerate(tokens[1:], 1)
+                                      if token.startswith("-") and "c" in token), None)
+                if command_index is not None and command_index < len(tokens):
                     operations.extend(_git_operations(tokens[command_index], current_dir, depth + 1))
-                continue
+                    continue
             if tokens and tokens[0] == "eval":
                 operations.extend(_git_operations(" ".join(tokens[1:]), current_dir, depth + 1))
+                continue
+            if tokens and tokens[0] == "rm":
+                target = next((argument for argument in tokens[1:] if not argument.startswith("-")), current_dir)
+                expanded = os.path.expandvars(os.path.expanduser(target))
+                target_path = expanded if os.path.isabs(expanded) else os.path.join(current_dir or "", expanded)
+                operations.append(("rm", [], target_path if builder_worktree(target_path) else current_dir))
                 continue
             for start, token in enumerate(tokens):
                 if os.path.basename(token) != "git":
                     continue
-                index, workdir, git_dir = start + 1, current_dir, None
+                index, workdir, git_dir, env_worktree = start + 1, current_dir, None, None
+                for assignment in tokens[:start]:
+                    if assignment.startswith("GIT_WORK_TREE="):
+                        env_worktree = assignment.split("=", 1)[1]
+                    elif assignment.startswith("GIT_DIR="):
+                        git_dir = assignment.split("=", 1)[1]
                 while index < len(tokens) and tokens[index].startswith("-"):
                     option = tokens[index]
                     value = None
@@ -225,6 +238,12 @@ def _git_operations(command: str, cwd: str | None, depth: int) -> list[tuple[str
                         else:
                             workdir = candidate
                 if index < len(tokens):
+                    if env_worktree:
+                        expanded = os.path.expandvars(os.path.expanduser(env_worktree))
+                        workdir = expanded if os.path.isabs(expanded) else os.path.join(current_dir or "", expanded)
+                    elif isinstance(git_dir, str):
+                        expanded = os.path.expandvars(os.path.expanduser(git_dir))
+                        git_dir = expanded if os.path.isabs(expanded) else os.path.join(workdir or "", expanded)
                     operations.append((tokens[index], tokens[index + 1:], workdir if builder_worktree(workdir) else git_dir or workdir))
     except ValueError:
         return []
@@ -232,8 +251,8 @@ def _git_operations(command: str, cwd: str | None, depth: int) -> list[tuple[str
 
 
 def is_state_moving_stash(arguments: list[str]) -> bool:
-    """Match only the V2 stash forms whose movement of owner edits is prohibited."""
-    return not arguments or arguments[0] in {"push", "save", "-u"}
+    """Allow only inspection or restoration stash forms outside builder worktrees."""
+    return not arguments or arguments[0] not in {"list", "show", "pop", "apply", "branch"}
 
 
 def refuse_owner_stash(payload: dict) -> int | None:
@@ -250,7 +269,17 @@ def refuse_owner_stash(payload: dict) -> int | None:
 
 def is_protected_git_operation(subcommand: str, arguments: list[str]) -> bool:
     return subcommand in {"add", "am", "cherry-pick", "checkout", "clean", "commit", "merge", "rebase",
-                          "reset", "restore", "switch"}
+                          "reset", "restore", "switch", "stash", "apply", "pull", "rm"}
+
+
+def unparsed_builder_target(command: str, cwd: str | None) -> tuple[str, str] | None:
+    """Fail closed for malformed shell text that names a builder worktree and git state operation."""
+    if "git" not in command or not any(operation in command for operation in
+                                        ("add", "am", "apply", "checkout", "clean", "commit", "merge", "pull",
+                                         "rebase", "reset", "restore", "stash", "switch")):
+        return None
+    found = WORKTREE_PATH_RE.search(command)
+    return builder_worktree(found.group("path"), cwd) if found else None
 
 
 def owner_edit_target(payload: dict) -> tuple[str, str] | None:
@@ -270,7 +299,7 @@ def owner_edit_target(payload: dict) -> tuple[str, str] | None:
             target = builder_worktree(workdir, payload.get("cwd"))
             if target:
                 return target
-    return None
+    return unparsed_builder_target(command, payload.get("cwd"))
 
 
 def refuse_live_builder_edit(payload: dict) -> int | None:

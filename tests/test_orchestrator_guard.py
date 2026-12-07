@@ -53,8 +53,9 @@ class OrchestratorGuardTests(unittest.TestCase):
         code, output = self.spawn("s-1", "two")
         self.assertEqual((code, output), (0, ""))
 
-    def test_stash_refuses_only_the_forms_named_by_v2_outside_builder_worktrees(self):
-        for command in ("git stash", "git stash push", "git stash save", "git stash -u"):
+    def test_stash_refuses_state_moving_forms_outside_builder_worktrees(self):
+        for command in ("git stash", "git stash push", "git stash save", "git stash -u", "git stash -m wip",
+                        "git stash --include-untracked", "git stash -k", "git stash drop", "git stash clear"):
             code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                       "tool_input": {"command": command}, "cwd": "/owner/repo"})
             self.assertEqual(code, 2, command)
@@ -92,6 +93,7 @@ class OrchestratorGuardTests(unittest.TestCase):
         for payload in (
             {"tool_name": "Write", "tool_input": {"file_path": str(builder_file)}, "cwd": str(builder_file)},
             {"tool_name": "Bash", "tool_input": {"command": "git add file.py"}, "cwd": str(builder_file)},
+            {"tool_name": "Bash", "tool_input": {"command": "git stash"}, "cwd": str(builder_file)},
         ):
             self.assertEqual(self.hook({"session_id": "s-1", **payload}, task={"state": "working"}), (0, ""))
 
@@ -110,6 +112,40 @@ class OrchestratorGuardTests(unittest.TestCase):
             f"git --git-dir {builder_text}/.git add file.py",
             f"git -C {builder_text} cherry-pick deadbeef",
             f"git -C {builder_text} am patch.mbox",
+        )
+        for command in cases:
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                      "tool_input": {"command": command}, "cwd": "/owner/repo"},
+                                     task={"state": "working"})
+            self.assertEqual(code, 2, command)
+            self.assertIn("builder worktree t-1 is working; do not edit it", output)
+
+    def test_refuses_live_worktree_stash_and_shell_state_operations(self):
+        builder = self.home / ".ai-fleet" / "worktrees" / "t-1"
+        cases = (
+            "git -C ~/.ai-fleet/worktrees/t-1 stash",
+            "git -C ~/.ai-fleet/worktrees/t-1 stash pop",
+            f"cd {builder} && rm file.py",
+            f"git -C {builder} apply patch.diff",
+            f"git -C {builder} pull",
+        )
+        for command in cases:
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                      "tool_input": {"command": command}, "cwd": "/owner/repo"},
+                                     task={"state": "working"})
+            self.assertEqual(code, 2, command)
+            self.assertIn("builder worktree t-1 is working; do not edit it", output)
+
+    def test_refuses_parser_evasion_of_live_worktree_protection(self):
+        builder = self.home / ".ai-fleet" / "worktrees" / "t-1"
+        cases = (
+            f"(cd {builder} && git commit -am x)",
+            f"bash -lc 'git -C {builder} commit -am x'",
+            f"zsh -c 'git -C {builder} commit -am x'",
+            f"pushd {builder} && git commit -am x",
+            f"GIT_WORK_TREE={builder} git checkout -- .",
+            f"GIT_DIR={builder}/.git git commit -am x",
+            f"cd {builder} && git commit -am x #'",
         )
         for command in cases:
             code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
@@ -655,6 +691,18 @@ class OrchestratorGuardTests(unittest.TestCase):
             "command": "git merge-base --is-ancestor deadbeef fleet/t-1"}, "cwd": str(ROOT)},
                                  task={"gate_result": {"state": "failed"}})
         self.assertEqual((code, output), (0, ""))
+
+    def test_catches_unparsable_merge_but_not_merge_base(self):
+        merge = "git -C ~/repo merge --no-ff fleet/t-1 #'"
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": merge}, "cwd": str(ROOT)},
+                                 task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1"})
+        self.assertEqual(code, 2)
+        self.assertIn("gate did not pass for t-1", output)
+        merge_base = "git merge-base --is-ancestor deadbeef fleet/t-1 #'"
+        self.assertEqual(self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                    "tool_input": {"command": merge_base}, "cwd": str(ROOT)},
+                                   task={"gate_result": {"state": "failed"}}), (0, ""))
 
     def test_project_settings_register_all_guard_hooks(self):
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())

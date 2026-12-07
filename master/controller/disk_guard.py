@@ -24,7 +24,7 @@ _integrity_ok = True
 _last_integrity: float | None = None
 _backup_skip_noted = False
 _corrupt = False  # S5: a real not-ok result; a check that could not run does not stop backups
-_same_disk = False  # U4: the second backup destination is missing or on the system disk
+_off_disk_noted = False  # U4: this process already sent `cleared` for the same-disk alert
 
 
 def single_instance(db_path) -> None:
@@ -44,8 +44,8 @@ def single_instance(db_path) -> None:
 
 def reset() -> None:
     """Forget in-memory state (tests)."""
-    global _low, _last_backup, _integrity_ok, _last_integrity, _backup_skip_noted, _corrupt, _same_disk
-    _low, _last_backup, _corrupt, _same_disk = False, 0.0, False, False
+    global _low, _last_backup, _integrity_ok, _last_integrity, _backup_skip_noted, _corrupt, _off_disk_noted
+    _low, _last_backup, _corrupt, _off_disk_noted = False, 0.0, False, False
     _integrity_ok, _last_integrity, _backup_skip_noted = True, None, False
 
 
@@ -141,8 +141,8 @@ def _emit_backup_event(kind: str, data: dict) -> None:
 
 
 def _note_same_disk(reason: str) -> None:
-    global _same_disk
-    _same_disk = True
+    global _off_disk_noted
+    _off_disk_noted = False  # a newer started event needs its own cleared
     _emit_backup_event("fleet.backup_same_disk", {"state": "started", "reason": reason})
 
 
@@ -151,7 +151,7 @@ def _second_destination(db_path: Path, local_backup: Path) -> None:
 
     One `fleet.backup_same_disk` per day: this runs only on a due pass, and the local backup's mtime (written above)
     keeps the next pass 20 h away, also across a restart, so no extra timer is needed."""
-    global _same_disk
+    global _off_disk_noted
     raw = os.environ.get("FLEET_BACKUP_DIR", "").strip()
     if not raw:
         _note_same_disk("unset")
@@ -181,8 +181,8 @@ def _second_destination(db_path: Path, local_backup: Path) -> None:
             print(f"cannot remove {part}: {cleanup!r}", file=sys.stderr, flush=True)
         _emit_backup_event("fleet.backup_failed", {"reason": "unwritable", "dir": str(dest), "error": exc.strerror})
         return
-    if _same_disk:  # the destination is off-disk again: clear the alert instead of leaving it open
-        _same_disk = False
+    if not _off_disk_noted:  # clear even after a restart; the 20 h due gate bounds it to one per day
+        _off_disk_noted = True
         _emit_backup_event("fleet.backup_same_disk", {"state": "cleared"})
 
 

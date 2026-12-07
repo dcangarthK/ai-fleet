@@ -210,11 +210,41 @@ class SecondBackupTests(unittest.TestCase):
                 patch("disk_guard.shutil.disk_usage", usage(100)):
             disk_guard.backup_if_due(self.db, now=at(5, 3))
             disk_guard.backup_if_due(self.db, now=at(5, 9))  # not due: no second pass, no second event
+            disk_guard.reset()  # a restart inside the day must not repeat the event (today's mtime still bounds it)
+            disk_guard.backup_if_due(self.db, now=at(5, 12))
             disk_guard.backup_if_due(self.db, now=at(6, 3))
         got = self.events("fleet.backup_same_disk")
         self.assertEqual([e["reason"] for e in got], ["same_device", "same_device"])
         self.assertEqual(self.names(), ["fleet.db.backup-2026-12-05", "fleet.db.backup-2026-12-06"])
         self.assertEqual(self.names(second), [])
+
+    def test_off_disk_pass_clears_after_a_restart_and_only_once_per_process(self):
+        second = Path(tempfile.mkdtemp(dir=TMP))
+        with patch.dict(os.environ, {"FLEET_BACKUP_DIR": str(second)}), \
+                patch("disk_guard._st_dev", side_effect=self.st_dev_where(second, self.dir.stat().st_dev)), \
+                patch("disk_guard.shutil.disk_usage", usage(100)):
+            disk_guard.backup_if_due(self.db, now=at(5, 3))  # same device: one started event
+        self.assertEqual([e["state"] for e in self.events("fleet.backup_same_disk")], ["started"])
+        disk_guard.reset()  # a restart after FLEET_BACKUP_DIR was pointed off-disk
+        with patch.dict(os.environ, {"FLEET_BACKUP_DIR": str(second)}), \
+                patch("disk_guard._st_dev", side_effect=self.st_dev_where(second, 1234567)), \
+                patch("disk_guard.shutil.disk_usage", usage(100)):
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=at(6, 3)))
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=at(7, 3)))
+        states = [e["state"] for e in self.events("fleet.backup_same_disk")]
+        self.assertEqual(states, ["started", "cleared"])  # the second off-disk pass sends no second cleared
+
+    def test_off_disk_pass_clears_a_same_disk_alert_in_the_same_process(self):
+        second = Path(tempfile.mkdtemp(dir=TMP))
+        with patch.dict(os.environ, {"FLEET_BACKUP_DIR": str(second)}), \
+                patch("disk_guard._st_dev", side_effect=self.st_dev_where(second, self.dir.stat().st_dev)), \
+                patch("disk_guard.shutil.disk_usage", usage(100)):
+            disk_guard.backup_if_due(self.db, now=at(5, 3))  # same device: one started event
+        with patch.dict(os.environ, {"FLEET_BACKUP_DIR": str(second)}), \
+                patch("disk_guard._st_dev", side_effect=self.st_dev_where(second, 1234567)), \
+                patch("disk_guard.shutil.disk_usage", usage(100)):
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=at(6, 3)))
+        self.assertEqual([e["state"] for e in self.events("fleet.backup_same_disk")], ["started", "cleared"])
 
     def test_unset_destination_emits_one_event_per_daily_pass(self):
         with patch.dict(os.environ, {}, clear=False), \

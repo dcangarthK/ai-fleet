@@ -5,7 +5,10 @@ Each session's last known presence is also kept in fleet.db (table `presence`, d
 After a controller restart it is loaded back on first use with `restored` set: it shows as stale since its last_seen
 until a new request carrying X-Fleet-Session refreshes it. Waits are not persisted.
 WAITS: session id -> the task ids of its open GET /api/tasks/wait; LAST_WAIT: session id -> {ids, ended_at}.
+SPAWNED: a task-spawning bridge call's session and time (table `spawn_sessions`, docs/SPEC-audit-7e4448ff-fixes.md
+V6). It lets a work item be tied to the orchestrator session that created it without a change to the task row.
 """
+import os
 import re
 import time
 
@@ -16,6 +19,8 @@ MAX_SESSIONS = 20
 STALE_SECONDS = 15 * 60
 FORGET_SECONDS = 24 * 3600  # a saved session not seen for this long is dropped on load, not shown stale
 WRITE_EVERY = 60.0  # seconds: a plain refresh within this of the last saved one is not written again
+ORCH_STALE_MINUTES = 30  # V6: FLEET_ORCH_STALE_MINUTES overrides this
+SPAWN_SLACK = 5.0  # a spawn call is recorded just before the task row it creates
 
 SESSIONS: dict[str, dict] = {}
 WAITS: dict[str, list[str]] = {}
@@ -35,6 +40,8 @@ def reset() -> None:
     try:
         with db() as c:
             c.execute("DELETE FROM presence")
+            _ensure_spawn_table(c)
+            c.execute("DELETE FROM spawn_sessions")
     except Exception as exc:  # no database yet: nothing was saved
         print(f"presence reset: {exc!r}")
 
@@ -93,6 +100,65 @@ def _valid(value: str | None) -> str | None:
 
 def session_of(headers) -> str | None:
     return _valid(headers.get("x-fleet-session"))
+
+
+# ---------- which session spawned a work item (V6) ----------
+
+def _ensure_spawn_table(c) -> None:
+    c.execute("CREATE TABLE IF NOT EXISTS spawn_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+              "session TEXT NOT NULL, seen REAL NOT NULL)")
+    c.execute("CREATE INDEX IF NOT EXISTS spawn_sessions_seen ON spawn_sessions (seen)")
+
+
+def note_spawn(session: str | None, now: float | None = None) -> None:
+    """Record a bridge call that creates a task. The task row has no orchestrator session field, so the session is
+    kept here and an item is attributed to the spawn call at (or just before) its first task's creation (V6)."""
+    session = _valid(session)
+    if not session:
+        return
+    now = time.time() if now is None else now
+    try:
+        with db() as c:
+            _ensure_spawn_table(c)
+            c.execute("INSERT INTO spawn_sessions (session, seen) VALUES (?,?)", (session, now))
+            c.execute("DELETE FROM spawn_sessions WHERE seen < ?", (now - FORGET_SECONDS,))
+    except Exception as exc:  # presence is informational: it never fails a request
+        print(f"presence spawn save failed: {exc!r}")
+
+
+def session_for_spawn(created_at: float | None, now: float | None = None) -> str | None:
+    """The session whose spawn call is the latest one at or just before `created_at`; with no time, the latest."""
+    try:
+        with db() as c:
+            _ensure_spawn_table(c)
+            if created_at is None:
+                row = c.execute("SELECT session FROM spawn_sessions ORDER BY seen DESC LIMIT 1").fetchone()
+            else:
+                row = c.execute("SELECT session FROM spawn_sessions WHERE seen <= ? ORDER BY seen DESC LIMIT 1",
+                                (created_at + SPAWN_SLACK,)).fetchone()
+    except Exception as exc:
+        print(f"presence spawn read failed: {exc!r}")
+        return None
+    return row["session"] if row else None
+
+
+def seen_at(session: str | None) -> float | None:
+    """When this session was last seen, or None when it is not on record (forgotten, evicted or never seen)."""
+    if not session:
+        return None
+    _load()
+    entry = SESSIONS.get(session)
+    return entry["last_seen"] if entry else None
+
+
+def orch_stale_seconds() -> float:
+    """V6's threshold: FLEET_ORCH_STALE_MINUTES (default 30), read each call so tests can set it."""
+    raw = os.environ.get("FLEET_ORCH_STALE_MINUTES")
+    try:
+        minutes = float(raw) if raw is not None and raw.strip() else ORCH_STALE_MINUTES
+    except (TypeError, ValueError):
+        minutes = ORCH_STALE_MINUTES
+    return max(0.0, minutes) * 60
 
 
 def note(headers, scope: str, known_labels) -> None:

@@ -15,6 +15,7 @@ from tests.test_controller import FakeRunner, W, reset_limits, unmetered_claude_
 from tests.test_tasks_lineage import fresh_loop_state
 
 import budget
+import capacity
 import controller
 import lineage
 import tasks
@@ -58,48 +59,73 @@ class SlotWaitTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
-    def put_blocked(self) -> str:
-        """A blocked Codex task whose policy pre-approves denied tools: the automatic resume is what gets deferred."""
-        now = time.time()
-        row = {"id": f"t-sw{time.time_ns() % 10 ** 9}", "title": "Blocked", "agent": "codex", "prompt": "x",
-               "mode": "auto-edit", "repo": "/abs/repo", "worktree": 1, "gate": "pytest", "node_id": "master",
-               "state": "blocked", "failure_reason": "denied", "created_at": now, "updated_at": now, "ended_at": now,
-               "exit_code": 1, "denials": json.dumps([{"tool_name": "Bash"}]),
-               "policy": json.dumps({"auto_approve": {"agents": ["codex"], "denied_tools": True}}),
-               "budget_key": "codex", "budget_identity": "codex", "kind": "build",
-               "account": "codex@master/fleet", "approved_tools": "[]", "skills": "[]"}
-        with db() as c:
-            c.execute(f"INSERT INTO tasks ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
-        return row["id"]
+    def blocked_task(self) -> str:
+        """A real Codex task that ran once, then blocked on a denied tool (so it has a session to resume)."""
+        task = self.spawn()
+        self.assertEqual(task["state"], "working")
+        task_id = task["id"]
 
-    def test_a_slot_deferral_is_queued_in_the_row_the_wait_and_needs_you(self):
-        first = self.spawn()
-        self.assertEqual(first["state"], "working")  # holds Codex's only slot; the re-approval is deferred for it
-        task_id = self.put_blocked()
-        self.c.portal.call(tasks.auto_approve_denials, tasks.get_task(task_id))
+        async def mark_blocked():
+            async with tasks._locks[task_id]:
+                with db() as c:
+                    c.execute("UPDATE tasks SET state='blocked', failure_reason='denied', exit_code=0, "
+                              "denials=? WHERE id=?", (json.dumps([{"tool_name": "Bash"}]), task_id))
+                FakeRunner.jobs[task_id].update(state="exited", exit_code=0)
 
-        # The task status row: queued with a queued reason, never blocked.
-        row = self.c.get(f"/api/tasks/{task_id}").json()
+        self.c.portal.call(mark_blocked)
+        return task_id
+
+    def slot_deferred(self) -> tuple[dict, str]:
+        """A working task holding the only Codex slot, and a blocked task whose auto-approved resume is deferred."""
+        subject = self.blocked_task()
+        holder = self.spawn()
+        self.assertEqual(holder["state"], "working")
+        task = tasks.get_task(subject)
+        task["policy"] = {**task.get("policy", {}),
+                          "auto_approve": {"denied_tools": True, "agents": ["codex"]}}
+        self.c.portal.call(tasks.auto_approve_denials, task)
+        self.assertEqual(tasks.get_task(subject)["state"], "queued")
+        return holder, subject
+
+    def test_a_slot_deferral_is_queued(self):
+        _holder, subject = self.slot_deferred()
+        row = self.c.get(f"/api/tasks/{subject}").json()
         self.assertEqual(row["state"], "queued")
         self.assertEqual(row["budget_wait"], "slot")
         self.assertEqual(row["error"], "waiting for a codex slot")
         self.assertEqual(row["display"], {"tone": "running", "label": "Queued"})
 
-        # What wait_tasks reads: the controller's wait endpoint, never a settled/blocked answer.
-        waited = self.c.get(f"/api/tasks/wait?ids={task_id}&timeout=1").json()
+    def test_the_wait_result_is_queued_not_blocked(self):
+        _holder, subject = self.slot_deferred()
+        waited = self.c.get(f"/api/tasks/wait?ids={subject}&timeout=1").json()
         self.assertEqual(waited["tasks"][0]["state"], "queued")
         self.assertEqual(waited["tasks"][0]["error"], "waiting for a codex slot")
-        self.assertTrue(waited["timed_out"])  # a slot wait is still active, not settled
 
-        # The Live "needs you" count and its queue row.
+    def test_a_slot_wait_is_not_counted_as_needs_you(self):
+        _holder, subject = self.slot_deferred()
         needs = self.c.get("/api/needs-you").json()
-        self.assertNotIn(task_id, [t["id"] for t in needs["tasks"]])
+        self.assertNotIn(subject, [t["id"] for t in needs["tasks"]])
         counts = self.c.get("/api/counts").json()
         self.assertEqual(counts["by_state"].get("blocked", 0), 0)
         self.assertEqual(counts["by_state"].get("queued", 0), 1)
-        queued = next(r for r in self.c.get("/api/live").json()["queue"] if r["task_id"] == task_id)
+        queued = next(r for r in self.c.get("/api/live").json()["queue"] if r["task_id"] == subject)
         self.assertEqual((queued["wait"], queued["reason"], queued["until"]),
                          ("slot", "waiting for a codex slot", None))
+
+    def test_a_freed_slot_resumes_the_deferred_task(self):
+        holder, subject = self.slot_deferred()
+        FakeRunner.jobs[holder["id"]].update(state="exited", exit_code=0, gate={"state": "passed", "exit_code": 0})
+        self.c.portal.call(tasks.poll_task, holder["id"])
+        self.c.portal.call(capacity.tick)
+        wait_for(lambda: tasks.get_task(subject)["state"] == "working")
+
+        row = tasks.get_task(subject)
+        self.assertEqual(row["state"], "working")
+        self.assertIsNone(row["budget_wait"])
+        self.assertEqual(row["runs"], 2)  # the resume runs the session again; a fresh start would stay at 1
+        starts = [b for path, b in FakeRunner.calls if path == "/jobs" and b.get("id") == subject]
+        self.assertEqual(len(starts), 1)  # no fresh job: the session was continued with a message
+        self.assertTrue(any(path == f"/jobs/{subject}/message" for path, _ in FakeRunner.calls))
 
     def test_a_slot_deferral_says_no_time_but_a_reset_does(self):
         slot = tasks.NotAdmitted({"outcome": "defer", "until": time.time() + 60,

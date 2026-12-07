@@ -180,8 +180,10 @@ async def try_start(task: dict) -> bool:
             task_state.update(task["id"], **fields)
         _busy.pop(task["id"], None)  # held for another reason: an older 429 no longer counts
         return False
-    if held_until and (task.get("runs") or 0) >= 1:
-        _busy.pop(task["id"], None)  # a re-queued limit failure continues its own session
+    if (held_until or task.get("budget_wait") == "slot") and (task.get("runs") or 0) >= 1:
+        # A re-queued limit failure or a continuation that waited for a slot continues its own session; a fresh
+        # start would lose the session and its pre-approved tools (V4 HIGH).
+        _busy.pop(task["id"], None)
         import capacity
         return await capacity.restart_requeued(task)
     # The lease: claimed only on the node this check was for; a re-placement in between wins (12.5).

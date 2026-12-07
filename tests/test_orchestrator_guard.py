@@ -72,7 +72,7 @@ class OrchestratorGuardTests(unittest.TestCase):
 
     def test_refuses_owner_edits_for_live_builder_worktrees(self):
         builder_file = self.home / ".ai-fleet" / "worktrees" / "t-1" / "file.py"
-        for state in ("working", "queued"):
+        for state in ("working", "queued", "starting"):
             task = {"state": state}
             for payload in (
                 {"tool_name": "Write", "tool_input": {"file_path": str(builder_file)}},
@@ -703,6 +703,33 @@ class OrchestratorGuardTests(unittest.TestCase):
         self.assertEqual(self.hook({"session_id": "s-1", "tool_name": "Bash",
                                     "tool_input": {"command": merge_base}, "cwd": str(ROOT)},
                                    task={"gate_result": {"state": "failed"}}), (0, ""))
+
+    def test_refuses_indirect_fleet_merge_without_a_parsed_target(self):
+        for command, ref in (("g=git; $g merge fleet/t-abc", "fleet/t-abc"),
+                             ("git_cmd=git; ${git_cmd} merge --no-ff fleet/t-xyz", "fleet/t-xyz")):
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                      "tool_input": {"command": command}, "cwd": str(ROOT)},
+                                     task={"gate_result": {"state": "passed"}, "branch": ref})
+            self.assertEqual(code, 2, command)
+            self.assertIn(f"git merge --no-ff {ref}", output)
+
+    def test_allows_parsed_merge_and_merge_listings(self):
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": "git merge --no-ff fleet/t-1"}, "cwd": str(ROOT)},
+                                 task={"gate_result": {"state": "failed"}, "branch": "fleet/t-1"})
+        self.assertEqual(code, 2)
+        self.assertIn("gate did not pass for t-1", output)
+        listing = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                             "tool_input": {"command": "git log --merges fleet/t-x"}, "cwd": str(ROOT)},
+                            task={"gate_result": {"state": "failed"}})
+        self.assertEqual(listing, (0, ""))
+
+    def test_allows_quoted_commit_message_that_mentions_a_merge(self):
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": 'git commit -m "merge fleet/t-x"'},
+                                  "cwd": str(ROOT)},
+                                 task={"gate_result": {"state": "failed"}})
+        self.assertEqual((code, output), (0, ""))
 
     def test_project_settings_register_all_guard_hooks(self):
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())

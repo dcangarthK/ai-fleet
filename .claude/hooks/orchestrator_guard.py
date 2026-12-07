@@ -29,6 +29,10 @@ PLAN_URL = "http://127.0.0.1:8700/api/plan/"
 BRANCH_RE = re.compile(r"^(?:refs/heads/)?(fleet/(t-[A-Za-z0-9-]+))$")
 FALLBACK_RE = re.compile(r"\bgit\b(?:(?!\bmerge-base\b).)*?\bmerge\b(?!-base).*?(fleet/(t-[A-Za-z0-9-]+))")
 CHAIN_RE = re.compile(r"&&|\|\||[;|\n]")
+QUOTED_SPAN_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+SHELL_COMMENT_RE = re.compile(r"(?:^|\s)#[^\n]*")
+UNPARSED_MERGE_WORD_RE = re.compile(r"(?<![\w-])merge(?![\w-])")
+FLEET_REF_RE = re.compile(r"\bfleet/(t-[A-Za-z0-9-]+)\b")
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 RELEASE_RE = re.compile(r"(?:^|\s)FLEET_CLAIM_RELEASE=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
 TASK_ID_RE = re.compile(r"t-[A-Za-z0-9-]+$")
@@ -315,7 +319,7 @@ def refuse_live_builder_edit(payload: dict) -> int | None:
     except (OSError, URLError, ValueError, json.JSONDecodeError) as exc:
         log(f"controller unavailable while checking builder worktree {task_id}: {exc}")
         return message(f"cannot verify builder worktree {task_id}; refusing owner edit", 2)
-    if task.get("state") in {"working", "queued"}:
+    if task.get("state") in {"starting", "working", "queued"}:
         return message(f"builder worktree {task_id} is {task['state']}; do not edit it", 2)
     return None
 
@@ -564,6 +568,30 @@ def merge_task(command: str) -> tuple[str, str] | None:
         return (found.group(1), found.group(2)) if found else None
 
 
+def unparsed_merge_ref(command: str) -> str | None:
+    """Return the fleet ref of an indirect merge the parser could not target, or None.
+
+    A quoted commit message or a read-only listing such as ``git log --merges`` names no
+    standalone ``merge`` token, so it is not refused by this fail-closed rule.
+    """
+    for segment in CHAIN_RE.split(command):
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            continue
+        if "merge" not in tokens:
+            continue
+        for token in tokens:
+            found = FLEET_REF_RE.search(token)
+            if found:
+                return f"fleet/{found.group(1)}"
+    unquoted = SHELL_COMMENT_RE.sub(" ", QUOTED_SPAN_RE.sub(" ", command))
+    found = FLEET_REF_RE.search(unquoted)
+    if found and UNPARSED_MERGE_WORD_RE.search(unquoted):
+        return f"fleet/{found.group(1)}"
+    return None
+
+
 def read_task(task_id: str) -> dict:
     with urlopen(TASK_URL + quote(task_id, safe=""), timeout=1.0) as response:
         value = json.loads(response.read().decode("utf-8"))
@@ -642,6 +670,10 @@ def handle_merge(payload: dict, sid: str) -> int:
         return 0
     target = merge_task(command)
     if not target:
+        unparsed = unparsed_merge_ref(command)
+        if unparsed:
+            return message(f"cannot verify merge of {unparsed}: run a plain git merge --no-ff {unparsed} "
+                           f"so the gate and review checks apply", 2)
         return 0
     branch, task_id = target
     repo = normalize_repo(payload.get("cwd"))

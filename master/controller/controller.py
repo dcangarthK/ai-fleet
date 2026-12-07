@@ -586,6 +586,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="fleet", lifespan=lifespan)
 app.middleware("http")(auth.access_control)
+app.middleware("http")(live.record_spawn_session)  # V6: after an accepted bridge spawn, tie it to its session
 app.include_router(tasks.router)
 app.include_router(handoff.router)
 app.include_router(live.router)
@@ -2821,7 +2822,8 @@ def fleet_state() -> dict:
         role["routed"] = None if role["routed"] is None else bool(role["routed"])
     return {"nodes": nodes, "assignments": roles, "roles": role_info,
             "max_fails": MAX_FAILS, "modes": tasks.MODES, "budget": budget.status(),
-            "leftover_worktrees": leftover.scan()}
+            "leftover_worktrees": leftover.scan(),
+            "orchestrator_stale": live.open_orchestrator_stale()}  # V6: the same open alert Live shows
 
 
 @app.get("/api/fleet")

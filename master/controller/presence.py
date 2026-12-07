@@ -5,8 +5,9 @@ Each session's last known presence is also kept in fleet.db (table `presence`, d
 After a controller restart it is loaded back on first use with `restored` set: it shows as stale since its last_seen
 until a new request carrying X-Fleet-Session refreshes it. Waits are not persisted.
 WAITS: session id -> the task ids of its open GET /api/tasks/wait; LAST_WAIT: session id -> {ids, ended_at}.
-SPAWNED: a task-spawning bridge call's session and time (table `spawn_sessions`, docs/SPEC-audit-7e4448ff-fixes.md
-V6). It lets a work item be tied to the orchestrator session that created it without a change to the task row.
+SPAWNED: task id -> the bridge session whose POST /api/tasks created it (table `spawn_tasks`, V6). An item is
+attributed only to a spawn that created one of its tasks; tasks the controller creates itself (leader, pipeline,
+fix rounds, handoffs) have no row and are never tied to an unrelated session.
 """
 import os
 import re
@@ -20,7 +21,7 @@ STALE_SECONDS = 15 * 60
 FORGET_SECONDS = 24 * 3600  # a saved session not seen for this long is dropped on load, not shown stale
 WRITE_EVERY = 60.0  # seconds: a plain refresh within this of the last saved one is not written again
 ORCH_STALE_MINUTES = 30  # V6: FLEET_ORCH_STALE_MINUTES overrides this
-SPAWN_SLACK = 5.0  # a spawn call is recorded just before the task row it creates
+_spawn_table_ready = False
 
 SESSIONS: dict[str, dict] = {}
 WAITS: dict[str, list[str]] = {}
@@ -41,7 +42,7 @@ def reset() -> None:
         with db() as c:
             c.execute("DELETE FROM presence")
             _ensure_spawn_table(c)
-            c.execute("DELETE FROM spawn_sessions")
+            c.execute("DELETE FROM spawn_tasks")
     except Exception as exc:  # no database yet: nothing was saved
         print(f"presence reset: {exc!r}")
 
@@ -105,37 +106,44 @@ def session_of(headers) -> str | None:
 # ---------- which session spawned a work item (V6) ----------
 
 def _ensure_spawn_table(c) -> None:
-    c.execute("CREATE TABLE IF NOT EXISTS spawn_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-              "session TEXT NOT NULL, seen REAL NOT NULL)")
-    c.execute("CREATE INDEX IF NOT EXISTS spawn_sessions_seen ON spawn_sessions (seen)")
+    """Create the spawn table once per process: schema work, not per request or per sweep."""
+    global _spawn_table_ready
+    if _spawn_table_ready:
+        return
+    c.execute("CREATE TABLE IF NOT EXISTS spawn_tasks (task_id TEXT PRIMARY KEY, session TEXT NOT NULL, "
+              "work_item TEXT, seen REAL NOT NULL)")
+    c.execute("CREATE INDEX IF NOT EXISTS spawn_tasks_item ON spawn_tasks (work_item)")
+    _spawn_table_ready = True
 
 
-def note_spawn(session: str | None, now: float | None = None) -> None:
-    """Record a bridge call that creates a task. The task row has no orchestrator session field, so the session is
-    kept here and an item is attributed to the spawn call at (or just before) its first task's creation (V6)."""
+def note_spawn(session: str | None, task_id: str | None, work_item: str | None = None,
+               now: float | None = None) -> None:
+    """Record the session whose bridge POST /api/tasks created this task. Called only after the spawn is accepted
+    (HTTP 200 with a task id, never a dry run), so a refused or dry-run POST records nothing (V6)."""
     session = _valid(session)
-    if not session:
+    if not session or not isinstance(task_id, str) or not task_id:
         return
     now = time.time() if now is None else now
     try:
         with db() as c:
             _ensure_spawn_table(c)
-            c.execute("INSERT INTO spawn_sessions (session, seen) VALUES (?,?)", (session, now))
-            c.execute("DELETE FROM spawn_sessions WHERE seen < ?", (now - FORGET_SECONDS,))
+            c.execute("INSERT OR REPLACE INTO spawn_tasks (task_id, session, work_item, seen) VALUES (?,?,?,?)",
+                      (task_id, session, work_item if isinstance(work_item, str) and work_item else None, now))
+            c.execute("DELETE FROM spawn_tasks WHERE seen < ?", (now - FORGET_SECONDS,))
     except Exception as exc:  # presence is informational: it never fails a request
         print(f"presence spawn save failed: {exc!r}")
 
 
-def session_for_spawn(created_at: float | None, now: float | None = None) -> str | None:
-    """The session whose spawn call is the latest one at or just before `created_at`; with no time, the latest."""
+def session_for_item(item: str | None) -> str | None:
+    """The session that spawned a task of this work item (the item root, or the work item it names); None when the
+    controller created the item itself and no bridge POST did."""
+    if not isinstance(item, str) or not item:
+        return None
     try:
         with db() as c:
             _ensure_spawn_table(c)
-            if created_at is None:
-                row = c.execute("SELECT session FROM spawn_sessions ORDER BY seen DESC LIMIT 1").fetchone()
-            else:
-                row = c.execute("SELECT session FROM spawn_sessions WHERE seen <= ? ORDER BY seen DESC LIMIT 1",
-                                (created_at + SPAWN_SLACK,)).fetchone()
+            row = c.execute("SELECT session FROM spawn_tasks WHERE work_item=? OR task_id=? "
+                            "ORDER BY seen DESC LIMIT 1", (item, item)).fetchone()
     except Exception as exc:
         print(f"presence spawn read failed: {exc!r}")
         return None

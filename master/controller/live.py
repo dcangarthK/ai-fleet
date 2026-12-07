@@ -946,9 +946,11 @@ def replace(task: dict, now: float) -> bool:
 
 
 async def sweep_loop() -> None:
+    import loopstats
     while True:
-        try:
-            await sweep_once()
-        except Exception as exc:  # keep sweeping whatever happens
-            print(f"live sweep failed: {exc!r}")
+        with loopstats.measure("live", SWEEP_SECONDS):
+            try:
+                await sweep_once()
+            except Exception as exc:  # keep sweeping whatever happens
+                print(f"live sweep failed: {exc!r}")
         await asyncio.sleep(SWEEP_SECONDS)

@@ -657,25 +657,27 @@ async def auto_approve_denials(task: dict) -> None:
 
 
 async def poll_loop() -> None:
+    import loopstats
     recovering: asyncio.Task | None = None
     while True:
-        try:
-            # Recovery retries can wait on unreachable runners; run them beside polling, one round at a time.
-            if recovering is None or recovering.done():
-                recovering = asyncio.create_task(recover())
-            with db() as c:
-                ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE state='working'")]
-                finished = {r[0] for r in c.execute("SELECT id FROM tasks WHERE state IN ('done','cancelled')")}
-            await asyncio.gather(*(poll_task(i) for i in ids), return_exceptions=True)
-            import capacity
-            await capacity.tick()
-            await continuation_sweep()  # Part H 3.3: a capped build whose continuation was missed or refused
-            import loopheal
-            loopheal.kick()  # background: a restart can take a minute and must not hold up polling
-            for task_id in [i for i in list(task_state._locks) if i in finished and not task_state._locks[i].locked()]:
-                task_state._locks.pop(task_id, None)
-        except Exception as e:  # keep polling whatever happens
-            print(f"task poll failed: {e!r}")
+        with loopstats.measure("poll", task_state.POLL_SECONDS):
+            try:
+                # Recovery retries can wait on unreachable runners; run them beside polling, one round at a time.
+                if recovering is None or recovering.done():
+                    recovering = asyncio.create_task(recover())
+                with db() as c:
+                    ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE state='working'")]
+                    finished = {r[0] for r in c.execute("SELECT id FROM tasks WHERE state IN ('done','cancelled')")}
+                await asyncio.gather(*(poll_task(i) for i in ids), return_exceptions=True)
+                import capacity
+                await capacity.tick()
+                await continuation_sweep()  # Part H 3.3: a capped build whose continuation was missed or refused
+                import loopheal
+                loopheal.kick()  # background: a restart can take a minute and must not hold up polling
+                for task_id in [i for i in list(task_state._locks) if i in finished and not task_state._locks[i].locked()]:
+                    task_state._locks.pop(task_id, None)
+            except Exception as e:  # keep polling whatever happens
+                print(f"task poll failed: {e!r}")
         await asyncio.sleep(task_state.POLL_SECONDS)
 
 

@@ -840,9 +840,11 @@ async def tick(now: float | None = None) -> dict | None:
 
 
 async def loop() -> None:
+    import loopstats
     while True:
-        try:
-            await tick()
-        except Exception as exc:
-            print(f"leader tick failed: {exc!r}")
+        with loopstats.measure("leader", 3):
+            try:
+                await tick()
+            except Exception as exc:
+                print(f"leader tick failed: {exc!r}")
         await asyncio.sleep(3)

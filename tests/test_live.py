@@ -1017,6 +1017,21 @@ class AlertTests(LiveBase):
         got = [a for a in self.all_alerts(tid) if a["type"] == "budget.limit"]
         self.assertEqual([(a["state"], a["resolved_by"]) for a in got], [("resolved", "limit_reset")])
 
+    # ---- U4: no off-disk backup shows as one open alert and clears when the destination is fixed ----
+
+    def test_a_same_disk_backup_alert_is_open_and_clears_when_off_disk(self):
+        self.event(None, "fleet.backup_same_disk", state="started", reason="unset")
+        self.event(None, "fleet.backup_same_disk", state="started", reason="same_device")
+        same_disk = [a for a in self.live()["alerts"] if a["type"] == "fleet.backup_same_disk"]
+        self.assertEqual([(a["state"], a["resolved_by"]) for a in same_disk], [("open", None)])
+        self.event(None, "fleet.backup_same_disk", state="cleared")
+        self.assertEqual([a for a in self.live()["alerts"] if a["type"] == "fleet.backup_same_disk"], [])
+        resolved = self.c.get("/api/live", params={"include_resolved": 1}).json()["alerts"]
+        got = [a for a in resolved if a["type"] == "fleet.backup_same_disk"]
+        self.assertEqual([(a["state"], a["resolved_by"]) for a in got], [("resolved", "backup_off_disk")])
+        with db() as c:  # leave no alert behind for the tests that count the open ones
+            c.execute("DELETE FROM events WHERE type='fleet.backup_same_disk'")
+
     # ---- budget.rules_invalid: resolved once the stored rules validate again ----
 
     def store_rules(self, body):

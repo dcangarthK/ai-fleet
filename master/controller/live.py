@@ -552,7 +552,7 @@ ALERT_TYPES = ("task.awaiting_approval", "task.blocked", "task.failed", "budget.
                "budget.limit_unrecognised", "node.swap_high", "node.disk_low", "node.runner_offline",
                "task.escalated", "task.overrun", "task.stall_alert",
                "service.alert", "service.restart_failed",
-               "fleet.disk_low", "fleet.db_integrity", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt
+               "fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt; U4: no off-disk backup
 
 
 TASK_ALERT_STATE = {"task.failed": "failed", "task.blocked": "blocked", "task.awaiting_approval": "awaiting_approval",
@@ -655,12 +655,13 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                 halt = (leader.record() or {}).get("breaker_until")
                 if not isinstance(until, (int, float)) or now > until or not halt or halt <= now:
                     by = "breaker_expired"
-            elif r["type"] in ("fleet.disk_low", "fleet.db_integrity"):  # T3/S5: open until the guard reports it cleared
+            elif r["type"] in ("fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk"):  # T3/S5/U4: open until the guard reports it cleared
                 if (r["type"],) in seen:
                     continue
                 seen.add((r["type"],))
                 if data.get("state") == "cleared":
-                    by = "disk_recovered" if r["type"] == "fleet.disk_low" else "integrity_ok"
+                    by = {"fleet.disk_low": "disk_recovered", "fleet.db_integrity": "integrity_ok",
+                          "fleet.backup_same_disk": "backup_off_disk"}[r["type"]]
             elif r["type"].startswith("node."):
                 node = data.get("node") if isinstance(data.get("node"), str) else None
                 if (r["type"], node) in seen:

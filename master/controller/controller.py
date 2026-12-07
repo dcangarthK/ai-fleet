@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 import inspect
+import itertools
 import secrets
 import threading
 from contextlib import asynccontextmanager
@@ -3037,6 +3038,7 @@ def serve() -> None:
         shutdown_deadline = max(0, float(os.environ.get("FLEET_SHUTDOWN_DEADLINE_SECONDS", "20")))
     except ValueError:
         shutdown_deadline = 20
+    shutdown_signals = itertools.count()
     disk_guard.single_instance(DB_PATH)  # T3: exits 3 before the DB is opened if another controller holds it
     sockets = []
     for port in (int(os.environ.get("FLEET_PORT", "8700")), auth.PUBLIC_PORT):
@@ -3046,8 +3048,9 @@ def serve() -> None:
         sockets.append(s)
     class ShutdownServer(uvicorn.Server):
         def handle_exit(self, sig, frame) -> None:
-            if not events.begin_shutdown():
+            if next(shutdown_signals):
                 os._exit(1)
+            events.begin_shutdown()
             super().handle_exit(sig, frame)
             self._captured_signals.clear()
 

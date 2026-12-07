@@ -151,10 +151,11 @@ class OrchestratorStale(unittest.TestCase):
         presence.reset()
         live.reset_state()
 
-    def add_task(self, task_id=ROOT, state="working", created_at=1000.0):
+    def add_task(self, task_id=ROOT, state="working", created_at=1000.0, parent_id=None, work_item=None):
         with db() as c:
-            c.execute("INSERT OR REPLACE INTO tasks (id,state,created_at,updated_at,hidden) VALUES (?,?,?,?,0)",
-                      (task_id, state, created_at, created_at))
+            c.execute("INSERT OR REPLACE INTO tasks (id,parent_id,work_item,state,created_at,updated_at,hidden) "
+                      "VALUES (?,?,?,?,?,?,0)",
+                      (task_id, parent_id, work_item, state, created_at, created_at))
 
     def add_resume(self, task_id=ROOT):
         with db() as c:
@@ -258,6 +259,20 @@ class OrchestratorStale(unittest.TestCase):
         self.seen("s1", now - 31 * 60)
         self.assertEqual(live.orchestrator_stale(now), {})
 
+    def test_a_child_spawned_by_a_fresh_session_takes_over_attribution(self):
+        now = 1000.0
+        self.add_task(self.ROOT, created_at=now - 600, work_item="audit-item")  # label, not the root id
+        child = "t-5a1e0002"
+        self.add_task(child, created_at=now - 500, parent_id=self.ROOT)
+        presence.note_spawn("sA", self.ROOT, root_id=self.ROOT, work_item="audit-item", now=now - 600)
+        presence.note_spawn("sB", child, root_id=self.ROOT, now=now - 60)
+        self.seen("sA", now - 31 * 60)  # the original session is silent
+        self.seen("sB", now - 60)  # the session that now drives the item is active
+        view = live.orchestrator_stale(now)
+        self.assertEqual(view[self.ROOT]["session"], "sB")
+        self.assertFalse(view[self.ROOT]["stale"])
+        self.assertEqual(events_of("fleet.orchestrator_stale"), [])
+
     def test_the_api_fleet_payload_carries_the_open_alert(self):
         now = 1000.0
         self.add_task(created_at=now - 600)
@@ -331,6 +346,12 @@ class SpawnAttribution(unittest.TestCase):
         with mock.patch.object(controller.budget, "status", return_value={}):
             payload = self.c.get("/api/fleet", headers=W).json()
         self.assertIn(task_id, [a["work_item"] for a in payload["orchestrator_stale"]])
+
+    def test_an_accepted_spawn_response_keeps_its_json_content_type(self):
+        response = self.post(agent="claude", model="claude-sonnet-5-5", kind="review")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.headers.get("content-type", "").startswith("application/json"),
+                        response.headers.get("content-type"))
 
     def test_a_refused_post_records_no_spawn(self):
         response = self.post(agent="gemini", kind="review")

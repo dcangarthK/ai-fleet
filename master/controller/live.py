@@ -102,7 +102,7 @@ async def record_spawn_session(request: Request, call_next):
         return response
     body = b"".join([chunk async for chunk in body_iterator])
     headers = {name: value for name, value in response.headers.items()
-               if name.lower() not in ("content-length", "content-type")}
+               if name.lower() != "content-length"}
     rebuilt = Response(content=body, status_code=response.status_code, headers=headers,
                        media_type=response.media_type)
     try:
@@ -110,8 +110,11 @@ async def record_spawn_session(request: Request, call_next):
     except (TypeError, ValueError):
         return rebuilt
     if isinstance(created, dict) and isinstance(created.get("id"), str) and not created.get("dry_run"):
-        item = created.get("work_item") or created.get("root_id")
-        presence.note_spawn(session, created["id"], item if isinstance(item, str) else None)
+        root_id = created.get("root_id")
+        work_item = created.get("work_item")
+        presence.note_spawn(session, created["id"],
+                            root_id=root_id if isinstance(root_id, str) else None,
+                            work_item=work_item if isinstance(work_item, str) else None)
     return rebuilt
 
 
@@ -607,8 +610,10 @@ def _last_orchestrator_events() -> dict[str, dict]:
     """The latest `fleet.orchestrator_stale` event per work item, from the event store so a controller restart
     neither repeats an open `started` nor loses a `cleared` (V6 review)."""
     with db() as c:
-        rows = c.execute("SELECT ts, data FROM events WHERE type='fleet.orchestrator_stale' "
-                         "ORDER BY id DESC").fetchall()
+        rows = c.execute(
+            "SELECT e.ts, e.data FROM events e JOIN (SELECT MAX(id) AS id FROM events "
+            "WHERE type='fleet.orchestrator_stale' GROUP BY json_extract(data,'$.work_item')) newest "
+            "ON newest.id=e.id").fetchall()
     out: dict[str, dict] = {}
     for row in rows:
         data = _json(row["data"]) or {}

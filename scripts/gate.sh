@@ -44,6 +44,7 @@ uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m un
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_audit_t5_mcp.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_mcp_trim.py tests/test_mcp_stale.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_disk_guard.py
+uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_controller_shutdown.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_db_integrity.py
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest tests/test_leftover_worktrees.py
 python3 -m unittest tests/test_worker_bash_t4.py

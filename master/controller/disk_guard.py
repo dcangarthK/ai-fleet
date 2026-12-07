@@ -27,17 +27,29 @@ _corrupt = False  # S5: a real not-ok result; a check that could not run does no
 
 
 def single_instance(db_path) -> None:
-    """Take an exclusive non-blocking flock on <db_path>.lock; exit 3 if another controller holds it."""
+    """Take an exclusive flock on <db_path>.lock, waiting briefly for a prior controller to stop."""
     global _lock_file
     path = Path(f"{db_path}.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(path, "a+")
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        handle.close()
-        print(f"another controller holds {db_path}; exiting", flush=True)
-        raise SystemExit(3)
+        wait_seconds = max(0, float(os.environ.get("FLEET_LOCK_WAIT_SECONDS", "25")))
+    except ValueError:
+        wait_seconds = 25
+    deadline, waiting = time.monotonic() + wait_seconds, False
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if not waiting:
+                print("waiting for the previous controller to exit", flush=True)
+                waiting = True
+            if time.monotonic() >= deadline:
+                handle.close()
+                print(f"another controller holds {db_path}; exiting", flush=True)
+                raise SystemExit(3)
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
     _lock_file = handle
 
 

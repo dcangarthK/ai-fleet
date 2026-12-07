@@ -25,7 +25,9 @@ import subprocess
 import sys
 import time
 import inspect
+import itertools
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -68,6 +70,7 @@ RUNNER_SOURCE = Path(__file__).resolve().parents[2] / "nodes" / "runner.py"
 ENROLL_TTL = 30 * 60
 KEEP_WORKTREE_DAYS = int(os.environ.get("FLEET_KEEP_WORKTREE_DAYS", "7"))
 _enroll_failures: dict[str, list[float]] = {}
+_background_tasks: list[asyncio.Task] = []
 
 OLLAMA_PORT = 11434  # recorded for the node row only: the controller never connects to it (docs/SPEC-networking.md 4)
 
@@ -565,23 +568,30 @@ async def loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    global _background_tasks
     init_db()
     budget.seed_rules()
     fleet_skills.import_repo()
     fleet_instructions.import_repo()
     events.bind_loop(asyncio.get_running_loop())
-    background = [asyncio.create_task(loop()),
-                  asyncio.create_task(evaluations.worker()), asyncio.create_task(pipeline_loop()), asyncio.create_task(batch_loop()),
-                  asyncio.create_task(retention_loop()), asyncio.create_task(handoff.resume_loop()),
-                  asyncio.create_task(live.sweep_loop())]
+    background = [asyncio.create_task(loop(), name="controller.loop"),
+                  asyncio.create_task(evaluations.worker(), name="evaluations.worker"),
+                  asyncio.create_task(pipeline_loop(), name="pipeline.loop"), asyncio.create_task(batch_loop(), name="batch.loop"),
+                  asyncio.create_task(retention_loop(), name="retention.loop"), asyncio.create_task(handoff.resume_loop(), name="handoff.resume_loop"),
+                  asyncio.create_task(live.sweep_loop(), name="live.sweep_loop")]
     import disk_guard  # T3
-    background.append(asyncio.create_task(disk_guard.loop()))
+    background.append(asyncio.create_task(disk_guard.loop(), name="disk_guard.loop"))
     if tasks.POLL_SECONDS > 0:  # FLEET_TASK_POLL_SECONDS=0 turns the task poll off; tests then drive ticks themselves
-        background.append(asyncio.create_task(tasks.poll_loop()))
-        background.append(asyncio.create_task(leader.loop()))
+        background.append(asyncio.create_task(tasks.poll_loop(), name="tasks.poll_loop"))
+        background.append(asyncio.create_task(leader.loop(), name="leader.loop"))
+    _background_tasks = background
     yield
     for t in background:
         t.cancel()
+    _, unfinished_tasks = await asyncio.wait(background, timeout=5)
+    if unfinished_tasks:
+        unfinished = sorted(t.get_name() for t in unfinished_tasks)
+        print(f"background tasks did not stop: {', '.join(unfinished)}", flush=True)
 
 
 app = FastAPI(title="fleet", lifespan=lifespan)
@@ -2405,7 +2415,7 @@ async def wait_batch(batch_id: str, timeout: float = 1800) -> dict:
     while True:
         since = events.snapshot()
         b = get_batch(batch_id)
-        if b["state"] == "done" or time.monotonic() >= deadline:
+        if b["state"] == "done" or events.shutting_down() or time.monotonic() >= deadline:
             return {"timed_out": b["state"] != "done"} | batch_machine.summary(b)
         await events.changed(since, min(30, deadline - time.monotonic()))
 
@@ -3023,6 +3033,12 @@ def serve() -> None:
     import uvicorn
     import disk_guard
     from store import DB_PATH
+    events.reset_shutdown()
+    try:
+        shutdown_deadline = max(0, float(os.environ.get("FLEET_SHUTDOWN_DEADLINE_SECONDS", "20")))
+    except ValueError:
+        shutdown_deadline = 20
+    shutdown_signals = itertools.count()
     disk_guard.single_instance(DB_PATH)  # T3: exits 3 before the DB is opened if another controller holds it
     sockets = []
     for port in (int(os.environ.get("FLEET_PORT", "8700")), auth.PUBLIC_PORT):
@@ -3030,7 +3046,30 @@ def serve() -> None:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", port))
         sockets.append(s)
-    uvicorn.Server(uvicorn.Config(app)).run(sockets=sockets)
+    class ShutdownServer(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            if next(shutdown_signals):
+                os._exit(1)
+            events.begin_shutdown()
+            super().handle_exit(sig, frame)
+            self._captured_signals.clear()
+
+            def force_exit() -> None:
+                try:
+                    time.sleep(shutdown_deadline)
+                    background, request_tasks = list(_background_tasks), list(self.server_state.tasks)
+                    connections = list(self.server_state.connections)
+                    running = sorted({task.get_name() for task in background if not task.done()} |
+                                     {task.get_name() for task in request_tasks if not task.done()})
+                    print("shutdown deadline passed; forcing exit; "
+                          f"tasks={','.join(running) or 'none'} connections={len(connections)}", flush=True)
+                finally:
+                    os._exit(1)
+
+            threading.Thread(target=force_exit, name="shutdown-watchdog", daemon=True).start()
+
+    graceful_timeout = float(os.environ.get("FLEET_SHUTDOWN_SECONDS", "10"))
+    ShutdownServer(uvicorn.Config(app, timeout_graceful_shutdown=graceful_timeout)).run(sockets=sockets)
 
 
 if __name__ == "__main__":

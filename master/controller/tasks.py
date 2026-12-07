@@ -28,7 +28,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from events import changed, emit, events_after, events_newest, last_event_id, snapshot
+from events import changed, emit, events_after, events_newest, last_event_id, shutting_down, snapshot
 import budget
 import decisions
 import loopheal
@@ -428,7 +428,7 @@ async def _wait(wanted: list[str], timeout: float, mode: str) -> dict:
         tasks = [task_state.get_task(i) for i in wanted]
         n_settled = sum(t["state"] not in task_state.ACTIVE for t in tasks)
         done = n_settled > 0 if mode == "any" else n_settled == len(tasks)
-        if done or time.monotonic() >= deadline:
+        if done or shutting_down() or time.monotonic() >= deadline:
             return {"timed_out": not done,
                     "tasks": [{k: t[k] for k in ("id", "title", "state", "agent", "node_id", "exit_code", "error")}
                               | {"result": (t["result"] or "")[:2000]} for t in tasks]}
@@ -886,12 +886,14 @@ async def event_stream(request: Request, after: int | None = None) -> StreamingR
     async def gen():
         nonlocal cursor
         yield "retry: 3000\n\n"
-        while not await request.is_disconnected():
+        while not shutting_down() and not await request.is_disconnected():
             since = snapshot()
             for e in events_after(cursor):
                 cursor = e["id"]
                 yield f"id: {e['id']}\ndata: {json.dumps(e)}\n\n"
             await changed(since, 15)
+            if shutting_down():
+                break
             yield ": keepalive\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")

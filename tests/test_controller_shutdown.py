@@ -2,7 +2,6 @@
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest -v tests/test_controller_shutdown.py
 """
 import os
-import select
 import signal
 import socket
 import sqlite3
@@ -35,19 +34,41 @@ class ControllerShutdownTests(unittest.TestCase):
         self.port, self.public_port = free_port(), free_port()
         self.proc = None
         self.outputs = {}
+        self.output_locks = {}
+        self.output_readers = {}
 
     def tearDown(self):
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait(timeout=5)
-        if self.proc and self.proc.stdout:
-            self.proc.stdout.close()
+        if self.proc:
+            self.close_output(self.proc)
         self.tmp.cleanup()
+
+    def watch_output(self, process):
+        lock = threading.Lock()
+        self.output_locks[process.pid] = lock
+
+        def drain():
+            for line in process.stdout:
+                with lock:
+                    self.outputs[process.pid] = self.outputs.get(process.pid, "") + line
+
+        reader = threading.Thread(target=drain, daemon=True)
+        self.output_readers[process.pid] = reader
+        reader.start()
+
+    def close_output(self, process):
+        reader = self.output_readers.get(process.pid)
+        if reader:
+            reader.join(timeout=1)
+        if process.stdout:
+            process.stdout.close()
 
     def start(self, stubborn=False, wait_task_id=None, **overrides):
         env = os.environ | {"FLEET_DB": str(self.db), "FLEET_PORT": str(self.port),
                             "FLEET_PUBLIC_PORT": str(self.public_port), "FLEET_TASK_POLL_SECONDS": "0",
-                            "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": ""} | overrides
+                            "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": "", "PYTHONUNBUFFERED": "1"} | overrides
         if stubborn or wait_task_id:
             setup = ""
             if wait_task_id:
@@ -75,6 +96,7 @@ controller.evaluations.worker = ignores_cancellation
             command = [sys.executable, str(CONTROLLER)]
         self.proc = subprocess.Popen(command, cwd=CONTROLLER.parent, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.watch_output(self.proc)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             try:
@@ -93,23 +115,21 @@ controller.evaluations.worker = ignores_cancellation
     def wait_for_output(self, process, text, seconds=5):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            readable, _, _ = select.select([process.stdout], [], [], 0.1)
-            if readable:
-                self.outputs[process.pid] = self.outputs.get(process.pid, "") + process.stdout.readline()
-                output = self.outputs[process.pid]
-                if text in output:
-                    return output
-        self.fail(f"did not see {text!r} in controller output: {self.outputs.get(process.pid, '')}")
+            with self.output_locks[process.pid]:
+                output = self.outputs.get(process.pid, "")
+            if text in output:
+                return output
+            time.sleep(0.05)
+        self.fail(f"did not see {text!r} in controller output: {self.captured_output(process)}")
 
     def captured_output(self, *processes):
         output = []
         for process in processes:
-            while True:
-                readable, _, _ = select.select([process.stdout], [], [], 0)
-                if not readable:
-                    break
-                self.outputs[process.pid] = self.outputs.get(process.pid, "") + process.stdout.readline()
-            output.append(f"pid {process.pid}: {self.outputs.get(process.pid, '')}")
+            reader = self.output_readers.get(process.pid)
+            if reader and process.poll() is not None:
+                reader.join(timeout=1)
+            with self.output_locks[process.pid]:
+                output.append(f"pid {process.pid}: {self.outputs.get(process.pid, '')}")
         return "\n".join(output)
 
     def assert_database_is_clean(self):
@@ -154,7 +174,7 @@ controller.evaluations.worker = ignores_cancellation
         self.start(stubborn=True, FLEET_SHUTDOWN_DEADLINE_SECONDS="1")
         self.proc.send_signal(signal.SIGTERM)
         self.assertEqual(self.wait_for_exit(4), 1)
-        output = self.proc.stdout.read()
+        output = self.captured_output(self.proc)
         self.assertIn("shutdown deadline passed; forcing exit", output)
         self.assertIn("evaluations.worker", output)
         self.assertIn("connections=", output)
@@ -164,9 +184,8 @@ controller.evaluations.worker = ignores_cancellation
         self.start(stubborn=True, FLEET_SHUTDOWN_DEADLINE_SECONDS="8")
         self.proc.send_signal(signal.SIGTERM)
         self.assertEqual(self.wait_for_exit(11), 1)
-        output = self.proc.stdout.read()
-        self.assertIn("background tasks did not stop", output)
-        self.assertIn("evaluations.worker", output)
+        output = self.captured_output(self.proc)
+        self.assertIn("background tasks did not stop: evaluations.worker", output)
         self.assert_database_is_clean()
 
     def test_second_signal_exits_at_once(self):
@@ -182,9 +201,11 @@ controller.evaluations.worker = ignores_cancellation
         second_port = free_port()
         env = os.environ | {"FLEET_DB": str(self.db), "FLEET_PORT": str(second_port),
                             "FLEET_PUBLIC_PORT": str(free_port()), "FLEET_TASK_POLL_SECONDS": "0",
-                            "FLEET_LOCK_WAIT_SECONDS": "15", "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": ""}
+                            "FLEET_LOCK_WAIT_SECONDS": "15", "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": "",
+                            "PYTHONUNBUFFERED": "1"}
         second = subprocess.Popen([sys.executable, str(CONTROLLER)], cwd=CONTROLLER.parent, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.watch_output(second)
         try:
             try:
                 self.wait_for_output(second, "waiting for the previous controller to exit")
@@ -205,9 +226,9 @@ controller.evaluations.worker = ignores_cancellation
             if second.poll() is None:
                 second.terminate()
                 second.wait(timeout=5)
-            second.stdout.close()
+            self.close_output(second)
         self.proc = None
-        first.stdout.close()
+        self.close_output(first)
         self.assert_database_is_clean()
 
     def test_lock_wait_exits_three_when_holder_survives(self):
@@ -226,7 +247,7 @@ controller.evaluations.worker = ignores_cancellation
         holder.send_signal(signal.SIGTERM)
         self.assertEqual(holder.wait(timeout=12), 0)
         self.proc = None
-        holder.stdout.close()
+        self.close_output(holder)
         self.assert_database_is_clean()
 
 

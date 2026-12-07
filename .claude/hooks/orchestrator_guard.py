@@ -390,20 +390,59 @@ def claimant_message(item: str, repo: str, sid: str, record: dict, now: float) -
     return message(f"work item {item} in {repo} is driven by session {sid} (last seen {age} min ago)", 2)
 
 
-def fencing_message(item: str, sid: str, since) -> int:
+def fencing_message(item: str, sid: str | None, since) -> int:
+    if sid is None:
+        return message(f"work item {item} was claimed again after this session's claim and released at {since}; "
+                       "re-read main and the plan before merging", 2)
     return message(f"work item {item} was taken over by session {sid} at {since}; "
                    "re-read main and the plan before merging", 2)
 
 
-def newer_item_claim(state: dict, sid: str, record: dict) -> tuple[str, str, object] | None:
-    """Find a later local claim for this session's item when controller metadata is unavailable."""
+def newer_item_claim(state: dict, sid: str, record: dict) -> tuple[str, str | None, object] | None:
+    """Find a later local claim token for this session's item, including a released claim."""
     repo, item, token = record.get("repo"), record.get("work_item"), record.get("token")
     if not isinstance(repo, str) or not isinstance(item, str) or not isinstance(token, int):
         return None
-    claim = item_claimant(state, repo, item)
-    if claim and claim[0] != sid and isinstance(claim[2].get("token"), int) and claim[2]["token"] > token:
-        return item, claim[0], claim[2].get("since")
-    return None
+    claim = state["items"].get(item_key(repo, item))
+    if not isinstance(claim, dict):
+        claim = item_claimant(state, repo, item)
+        if claim and claim[0] != sid and isinstance(claim[2].get("token"), int) and claim[2]["token"] > token:
+            return item, claim[0], claim[2].get("since")
+        return None
+    if not isinstance(claim.get("token"), int) or claim["token"] <= token:
+        return None
+    holder = claim.get("session")
+    if isinstance(holder, str) and holder == sid:
+        return None
+    return item, holder if isinstance(holder, str) else None, claim.get("since")
+
+
+def item_token_fence(state: dict, sid: str, record: dict, repo: str | None,
+                     item: str | None) -> tuple[str, str | None, object] | None:
+    """Fence a session whose token for the merged item is older than the stored one."""
+    if not repo or not item:
+        return newer_item_claim(state, sid, record)
+    key = item_key(repo, item)
+    claim = state["items"].get(key)
+    if not isinstance(claim, dict):
+        return newer_item_claim(state, sid, record)
+    stored = claim.get("token")
+    if not isinstance(stored, int):
+        return None
+    holder = claim.get("session")
+    if isinstance(holder, str) and holder == sid:
+        return None
+    tokens = record.get("tokens")
+    token = tokens.get(key) if isinstance(tokens, dict) else None
+    if not isinstance(token, int):
+        if record.get("repo") != repo or record.get("work_item") != item:
+            return None
+        token = record.get("token")
+        if not isinstance(token, int):
+            return None
+    if token >= stored:
+        return None
+    return item, holder if isinstance(holder, str) else None, claim.get("since")
 
 
 def refresh(state: dict, sid: str, now: float) -> dict:
@@ -480,13 +519,22 @@ def handle_spawn(payload: dict, sid: str) -> int:
             age = max(0, int((now - current_claim[1].get("last_seen", now)) / 60))
             return message(f"work item {item} in {repo} is driven by session {claimant} (last seen {age} min ago)", 2)
         if repo:
+            prior_record_item, prior_record_token = record.get("work_item"), record.get("token")
+            prior_repo = record.get("repo")
             claim = state["items"].get(item_key(repo, item))
-            prior_token = claim.get("token", 0) if isinstance(claim, dict) else 0
-            token = max(int(prior_token) if isinstance(prior_token, int) else 0,
+            claim_token = claim.get("token", 0) if isinstance(claim, dict) else 0
+            token = max(int(claim_token) if isinstance(claim_token, int) else 0,
                         int(record.get("token", 0)) if isinstance(record.get("token", 0), int) else 0) + 1
             state["items"][item_key(repo, item)] = {"session": sid, "token": token, "since": now}
             record["repo"] = repo
             record["token"] = token
+            tokens = record.get("tokens")
+            if not isinstance(tokens, dict):
+                tokens = {}
+                record["tokens"] = tokens
+            if isinstance(prior_record_item, str) and prior_repo == repo and isinstance(prior_record_token, int):
+                tokens.setdefault(item_key(repo, prior_record_item), prior_record_token)
+            tokens[item_key(repo, item)] = token
         record["work_item"] = item
         record["last_seen"] = now
         if second_item_notice:
@@ -736,7 +784,7 @@ def handle_merge(payload: dict, sid: str) -> int:
         record = state["sessions"].get(sid)
         record = record if isinstance(record, dict) else {}
         current_claim = item_claimant(state, repo, item) if repo and item else None
-        local_fence = newer_item_claim(state, sid, record)
+        local_fence = item_token_fence(state, sid, record, repo, item)
     if local_fence:
         return fencing_message(*local_fence)
     if current_claim and current_claim[0] != sid and record.get("repo") == repo and record.get("work_item") == item \
@@ -771,7 +819,7 @@ def handle_merge(payload: dict, sid: str) -> int:
         state, now = load_state(), clock()
         record = state["sessions"].get(sid)
         record = record if isinstance(record, dict) else {}
-        local_fence = newer_item_claim(state, sid, record)
+        local_fence = item_token_fence(state, sid, record, repo, item)
         if local_fence:
             return fencing_message(*local_fence)
         current_claim = item_claimant(state, repo, item) if repo and item else None

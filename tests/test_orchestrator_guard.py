@@ -330,6 +330,80 @@ class OrchestratorGuardTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("work item X was taken over by session s-b", output)
 
+    def test_released_claim_still_fences_a_superseded_holder(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.now += 40 * 60
+        self.assertEqual(self.spawn("s-b", "X")[0], 0)
+        self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                    "tool_input": {"command": "FLEET_CLAIM_RELEASE=X true"}})[0], 0)
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="reason" git merge fleet/t-x'}, "cwd": "/repo"},
+                                 task={"work_item": "X", "gate_result": {"state": "failed"}})
+        self.assertEqual(code, 2)
+        self.assertIn("work item X was claimed again after this session's claim and released at", output)
+        self.assertIn("re-read main and the plan before merging", output)
+
+    def test_superseded_holder_cannot_merge_another_item_to_bypass_the_fence(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.now += 40 * 60
+        self.assertEqual(self.spawn("s-b", "X")[0], 0)
+        self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                    "tool_input": {"command": "FLEET_CLAIM_RELEASE=X true"}})[0], 0)
+        self.assertEqual(self.spawn("s-a", "Y")[0], 0)
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="reason" FLEET_REVIEW_WAIVER="fixture" git merge fleet/t-x'},
+            "cwd": "/repo"}, task={"work_item": "X", "gate_result": {"state": "failed"}})
+        self.assertEqual(code, 2)
+        self.assertIn("work item X was claimed again after this session's claim and released at", output)
+
+    def test_session_that_reclaims_after_release_is_not_fenced(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.now += 40 * 60
+        self.assertEqual(self.spawn("s-b", "X")[0], 0)
+        self.assertEqual(self.hook({"session_id": "s-b", "tool_name": "Bash",
+                                    "tool_input": {"command": "FLEET_CLAIM_RELEASE=X true"}})[0], 0)
+        self.assertEqual(self.spawn("s-a", "Y")[0], 0)
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="reason" FLEET_REVIEW_WAIVER="fixture" git merge fleet/t-x'},
+            "cwd": "/repo"}, task={"work_item": "X", "gate_result": {"state": "failed"}})
+        self.assertEqual(code, 0)
+        self.assertEqual(output.strip(), "gate and review waivers recorded")
+
+    def test_non_integer_item_token_does_not_fence_or_raise(self):
+        state = self.home / ".ai-fleet" / "orchestrator-sessions.json"
+        state.parent.mkdir()
+        state.write_text(json.dumps({"sessions": {"s-a": {"repo": "/repo", "work_item": "X", "token": 1,
+                                                         "last_seen": self.now}},
+                                     "items": {"/repo\nX": {"session": None, "token": "2", "since": self.now}},
+                                     "repos": {}}))
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="reason" FLEET_REVIEW_WAIVER="fixture" git merge fleet/t-x'},
+            "cwd": "/repo"}, task={"work_item": "X", "gate_result": {"state": "failed"}})
+        self.assertEqual(code, 0)
+        self.assertEqual(output.strip(), "gate and review waivers recorded")
+
+    def test_state_without_items_entry_allows_own_item_as_before(self):
+        state = self.home / ".ai-fleet" / "orchestrator-sessions.json"
+        state.parent.mkdir()
+        state.write_text(json.dumps({"sessions": {"s-a": {"repo": "/repo", "work_item": "X", "token": 1,
+                                                         "last_seen": self.now}}}))
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="reason" FLEET_REVIEW_WAIVER="fixture" git merge fleet/t-x'},
+            "cwd": "/repo"}, task={"work_item": "X", "gate_result": {"state": "failed"}})
+        self.assertEqual(code, 0)
+        self.assertEqual(output.strip(), "gate and review waivers recorded")
+
+    def test_session_that_released_its_own_claim_with_equal_token_is_not_fenced(self):
+        self.assertEqual(self.spawn("s-a", "X")[0], 0)
+        self.assertEqual(self.hook({"session_id": "s-a", "tool_name": "Bash",
+                                    "tool_input": {"command": "FLEET_CLAIM_RELEASE=X true"}})[0], 0)
+        code, output = self.hook({"session_id": "s-a", "tool_name": "Bash", "tool_input": {
+            "command": 'FLEET_GATE_WAIVER="reason" FLEET_REVIEW_WAIVER="fixture" git merge fleet/t-x'},
+            "cwd": "/repo"}, task={"work_item": "X", "gate_result": {"state": "failed"}})
+        self.assertEqual(code, 0)
+        self.assertEqual(output.strip(), "gate and review waivers recorded")
+
     def test_acceptance_8_refused_attempts_do_not_renew_claims(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
         for minutes in (5, 10, 20):

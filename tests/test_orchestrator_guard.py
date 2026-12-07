@@ -713,6 +713,33 @@ class OrchestratorGuardTests(unittest.TestCase):
             self.assertEqual(code, 2, command)
             self.assertIn(f"git merge --no-ff {ref}", output)
 
+    def test_treats_quoted_shell_evaluators_as_merges(self):
+        for command in ('eval "git merge fleet/t-x"',
+                        "bash -c 'git merge fleet/t-x'",
+                        "sh -c 'git merge fleet/t-x'",
+                        "zsh -c 'git merge fleet/t-x'",
+                        "bash -c 'sh -c \"git merge fleet/t-x\"'"):
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                      "tool_input": {"command": command}, "cwd": str(ROOT)},
+                                     task={"gate_result": {"state": "failed"}, "branch": "fleet/t-x"})
+            self.assertEqual(code, 2, command)
+            self.assertIn("gate did not pass for t-x", output)
+
+    def test_allows_read_only_merge_mentions(self):
+        for command in ("echo merge fleet/t-x", "grep merge fleet/t-x",
+                        "gh pr view --json mergeable fleet/t-x", "git log --merges fleet/t-x"):
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                      "tool_input": {"command": command}, "cwd": str(ROOT)},
+                                     task={"gate_result": {"state": "failed"}})
+            self.assertEqual((code, output), (0, ""), command)
+
+    def test_read_only_skip_is_per_shell_segment(self):
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_input": {"command": "echo hi; $g merge fleet/t-x"}, "cwd": str(ROOT)},
+                                 task={"gate_result": {"state": "failed"}, "branch": "fleet/t-x"})
+        self.assertEqual(code, 2)
+        self.assertIn("git merge --no-ff fleet/t-x", output)
+
     def test_allows_parsed_merge_and_merge_listings(self):
         code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                   "tool_input": {"command": "git merge --no-ff fleet/t-1"}, "cwd": str(ROOT)},

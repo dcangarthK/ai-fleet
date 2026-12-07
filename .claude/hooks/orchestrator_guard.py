@@ -33,6 +33,9 @@ QUOTED_SPAN_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
 SHELL_COMMENT_RE = re.compile(r"(?:^|\s)#[^\n]*")
 UNPARSED_MERGE_WORD_RE = re.compile(r"(?<![\w-])merge(?![\w-])")
 FLEET_REF_RE = re.compile(r"\bfleet/(t-[A-Za-z0-9-]+)\b")
+WRAPPER_MAX_DEPTH = 3
+READ_ONLY_COMMANDS = {"echo", "printf", "grep", "rg", "cat", "ls", "gh"}
+READ_ONLY_GIT_SUBCOMMANDS = {"log", "branch", "show", "diff", "status", "rev-parse", "merge-base"}
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 RELEASE_RE = re.compile(r"(?:^|\s)FLEET_CLAIM_RELEASE=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
 TASK_ID_RE = re.compile(r"t-[A-Za-z0-9-]+$")
@@ -556,39 +559,78 @@ def _merge_in_tokens(tokens: list[str]) -> tuple[str, str] | None:
     return None
 
 
-def merge_task(command: str) -> tuple[str, str] | None:
+def merge_task(command: str, _depth: int = 0) -> tuple[str, str] | None:
     try:
         for segment in CHAIN_RE.split(command):
-            found = _merge_in_tokens(shlex.split(segment))
+            tokens = shlex.split(segment)
+            found = _merge_in_tokens(tokens)
             if found:
                 return found
+            inner = wrapper_command(tokens) if _depth < WRAPPER_MAX_DEPTH else None
+            if inner:
+                found = merge_task(inner, _depth + 1)
+                if found:
+                    return found
         return None
     except ValueError:  # Unparseable: fail closed into the checks.
         found = FALLBACK_RE.search(command)
         return (found.group(1), found.group(2)) if found else None
 
 
-def unparsed_merge_ref(command: str) -> str | None:
+def wrapper_command(tokens: list[str]) -> str | None:
+    """Return the inner command string of a quoted shell evaluator, or None."""
+    if tokens and tokens[0] == "eval":
+        return " ".join(tokens[1:]) or None
+    if len(tokens) > 2 and os.path.basename(tokens[0]) in {"bash", "sh", "zsh"}:
+        for index, token in enumerate(tokens[1:], 1):
+            if token == "-c" or (token.startswith("-") and not token.startswith("--") and "c" in token[1:]):
+                return " ".join(tokens[index + 1:]) or None
+    return None
+
+
+def read_only_mention(tokens: list[str]) -> bool:
+    """True when a segment only reads or prints its arguments; a merge word there is a mention."""
+    if not tokens:
+        return False
+    if tokens[0] in READ_ONLY_COMMANDS:
+        return True
+    if tokens[0] != "git":
+        return False
+    index = 1
+    while index < len(tokens) and tokens[index].startswith("-"):
+        index += 2 if tokens[index] in GIT_OPTS_WITH_VALUE else 1
+    return index < len(tokens) and tokens[index] in READ_ONLY_GIT_SUBCOMMANDS
+
+
+def unparsed_merge_ref(command: str, _depth: int = 0) -> str | None:
     """Return the fleet ref of an indirect merge the parser could not target, or None.
 
-    A quoted commit message or a read-only listing such as ``git log --merges`` names no
-    standalone ``merge`` token, so it is not refused by this fail-closed rule.
+    Quoted evaluators are searched recursively at their inner command.  A read-only
+    segment such as ``echo merge fleet/t-x`` or ``git log --merges fleet/t-x`` only
+    mentions the words, so it is allowed; that skip is decided per shell segment.
     """
     for segment in CHAIN_RE.split(command):
         try:
             tokens = shlex.split(segment)
         except ValueError:
             continue
-        if "merge" not in tokens:
-            continue
-        for token in tokens:
-            found = FLEET_REF_RE.search(token)
-            if found:
-                return f"fleet/{found.group(1)}"
+        if _depth < WRAPPER_MAX_DEPTH:
+            inner = wrapper_command(tokens)
+            if inner:
+                found = unparsed_merge_ref(inner, _depth + 1)
+                if found:
+                    return found
     unquoted = SHELL_COMMENT_RE.sub(" ", QUOTED_SPAN_RE.sub(" ", command))
-    found = FLEET_REF_RE.search(unquoted)
-    if found and UNPARSED_MERGE_WORD_RE.search(unquoted):
-        return f"fleet/{found.group(1)}"
+    for segment in CHAIN_RE.split(unquoted):
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            tokens = []
+        if read_only_mention(tokens):
+            continue
+        found = FLEET_REF_RE.search(segment)
+        if found and UNPARSED_MERGE_WORD_RE.search(segment):
+            return f"fleet/{found.group(1)}"
     return None
 
 

@@ -383,20 +383,31 @@ def claimant_message(item: str, repo: str, sid: str, record: dict, now: float) -
     return message(f"work item {item} in {repo} is driven by session {sid} (last seen {age} min ago)", 2)
 
 
-def fencing_message(item: str, sid: str, since) -> int:
+def fencing_message(item: str, sid: str | None, since) -> int:
+    if sid is None:
+        return message(f"work item {item} was claimed again after this session's claim and released at {since}; "
+                       "re-read main and the plan before merging", 2)
     return message(f"work item {item} was taken over by session {sid} at {since}; "
                    "re-read main and the plan before merging", 2)
 
 
-def newer_item_claim(state: dict, sid: str, record: dict) -> tuple[str, str, object] | None:
-    """Find a later local claim for this session's item when controller metadata is unavailable."""
+def newer_item_claim(state: dict, sid: str, record: dict) -> tuple[str, str | None, object] | None:
+    """Find a later local claim token for this session's item, including a released claim."""
     repo, item, token = record.get("repo"), record.get("work_item"), record.get("token")
     if not isinstance(repo, str) or not isinstance(item, str) or not isinstance(token, int):
         return None
-    claim = item_claimant(state, repo, item)
-    if claim and claim[0] != sid and isinstance(claim[2].get("token"), int) and claim[2]["token"] > token:
-        return item, claim[0], claim[2].get("since")
-    return None
+    claim = state["items"].get(item_key(repo, item))
+    if not isinstance(claim, dict):
+        claim = item_claimant(state, repo, item)
+        if claim and claim[0] != sid and isinstance(claim[2].get("token"), int) and claim[2]["token"] > token:
+            return item, claim[0], claim[2].get("since")
+        return None
+    if not isinstance(claim.get("token"), int) or claim["token"] <= token:
+        return None
+    holder = claim.get("session")
+    if isinstance(holder, str) and holder == sid:
+        return None
+    return item, holder if isinstance(holder, str) else None, claim.get("since")
 
 
 def refresh(state: dict, sid: str, now: float) -> dict:

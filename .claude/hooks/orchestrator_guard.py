@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Project hooks that keep orchestrator sessions and merges safely scoped.
 
-All unexpected failures deliberately fail open.  A hook must never prevent work
-because its local state or the fleet controller is unavailable.
+Legacy session and merge coordination fails open for local hook faults.  V2
+builder-worktree protection fails closed when its controller check is unavailable.
 """
 import contextlib
 import fcntl
@@ -27,10 +27,12 @@ TASK_URL = "http://127.0.0.1:8700/api/tasks/"
 TASKS_URL = "http://127.0.0.1:8700/api/tasks"
 PLAN_URL = "http://127.0.0.1:8700/api/plan/"
 BRANCH_RE = re.compile(r"^(?:refs/heads/)?(fleet/(t-[A-Za-z0-9-]+))$")
-FALLBACK_RE = re.compile(r"\bmerge\b.*?(fleet/(t-[A-Za-z0-9-]+))")
+FALLBACK_RE = re.compile(r"\bgit\b(?:(?!\bmerge-base\b).)*?\bmerge\b(?!-base).*?(fleet/(t-[A-Za-z0-9-]+))")
 CHAIN_RE = re.compile(r"&&|\|\||[;|\n]")
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 RELEASE_RE = re.compile(r"(?:^|\s)FLEET_CLAIM_RELEASE=(?:\"([^\"]{1,500})\"|'([^']{1,500})'|([^\s]{1,500}))")
+TASK_ID_RE = re.compile(r"t-[A-Za-z0-9-]+$")
+WORKTREE_PATH_RE = re.compile(r"(?P<path>(?:\$HOME|~|/[^\s;&|()'\"`]+)?/\.ai-fleet/worktrees/t-[A-Za-z0-9-]+)")
 
 
 def clock() -> float:
@@ -140,6 +142,184 @@ def normalize_repo(value) -> str | None:
     return os.path.realpath(value)
 
 
+def builder_worktree(path, cwd: str | None = None) -> tuple[str, str] | None:
+    """Return the task id and normalized path when path is inside a builder worktree."""
+    if not isinstance(path, str) or not path or len(path) > 4096:
+        return None
+    expanded = os.path.expandvars(os.path.expanduser(path))
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(cwd or "", expanded)
+    root = os.path.realpath(str(fleet_dir() / "worktrees"))
+    target = os.path.realpath(expanded)
+    root_key, target_key = os.path.normcase(root).casefold(), os.path.normcase(target).casefold()
+    if os.path.commonpath((root_key, target_key)) != root_key:
+        return None
+    relative = target[len(root):].lstrip(os.sep).split(os.sep)
+    task_id = relative[0].casefold() if relative else ""
+    return (task_id, target) if TASK_ID_RE.fullmatch(task_id) else None
+
+
+def shell_segments(command: str) -> list[list[str]]:
+    """Split shell input on unquoted command separators without running it."""
+    lexer = shlex.shlex(command.replace("(", " ").replace(")", " "), posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split, lexer.commenters = True, ""
+    segments, current = [], []
+    for token in lexer:
+        if token and all(character in ";&|" for character in token):
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append(token)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def git_operations(command: str, cwd: str | None) -> list[tuple[str, list[str], str | None]]:
+    """Extract bounded shell-wrapped git subcommands and their working directories."""
+    return _git_operations(command, cwd, 0)
+
+
+def _git_operations(command: str, cwd: str | None, depth: int) -> list[tuple[str, list[str], str | None]]:
+    operations = []
+    if depth > 3:
+        return operations
+    try:
+        current_dir = cwd
+        for tokens in shell_segments(command):
+            if len(tokens) > 1 and tokens[0] in {"cd", "pushd"}:
+                directory = os.path.expandvars(os.path.expanduser(tokens[1]))
+                current_dir = directory if os.path.isabs(directory) else os.path.join(current_dir or "", directory)
+                continue
+            if tokens and tokens[0] in {"sh", "bash", "zsh"}:
+                command_index = next((index + 1 for index, token in enumerate(tokens[1:], 1)
+                                      if token.startswith("-") and "c" in token), None)
+                if command_index is not None and command_index < len(tokens):
+                    operations.extend(_git_operations(tokens[command_index], current_dir, depth + 1))
+                    continue
+            if tokens and tokens[0] == "eval":
+                operations.extend(_git_operations(" ".join(tokens[1:]), current_dir, depth + 1))
+                continue
+            if tokens and tokens[0] == "rm":
+                target = next((argument for argument in tokens[1:] if not argument.startswith("-")), current_dir)
+                expanded = os.path.expandvars(os.path.expanduser(target))
+                target_path = expanded if os.path.isabs(expanded) else os.path.join(current_dir or "", expanded)
+                operations.append(("rm", [], target_path if builder_worktree(target_path) else current_dir))
+                continue
+            for start, token in enumerate(tokens):
+                if os.path.basename(token) != "git":
+                    continue
+                index, workdir, git_dir, env_worktree = start + 1, current_dir, None, None
+                for assignment in tokens[:start]:
+                    if assignment.startswith("GIT_WORK_TREE="):
+                        env_worktree = assignment.split("=", 1)[1]
+                    elif assignment.startswith("GIT_DIR="):
+                        git_dir = assignment.split("=", 1)[1]
+                while index < len(tokens) and tokens[index].startswith("-"):
+                    option = tokens[index]
+                    value = None
+                    if option in GIT_OPTS_WITH_VALUE and index + 1 < len(tokens):
+                        value = tokens[index + 1]
+                        index += 2
+                    elif option.startswith("-C") and len(option) > 2:
+                        value, option, index = option[2:], "-C", index + 1
+                    elif option.startswith("--work-tree="):
+                        value, option, index = option.split("=", 1)[1], "--work-tree", index + 1
+                    elif option.startswith("--git-dir="):
+                        value, option, index = option.split("=", 1)[1], "--git-dir", index + 1
+                    else:
+                        index += 1
+                    if value is not None and option in {"-C", "--work-tree", "--git-dir"}:
+                        expanded = os.path.expandvars(os.path.expanduser(value))
+                        candidate = expanded if os.path.isabs(expanded) else os.path.join(workdir or "", expanded)
+                        if option == "--git-dir":
+                            git_dir = candidate
+                        else:
+                            workdir = candidate
+                if index < len(tokens):
+                    if env_worktree:
+                        expanded = os.path.expandvars(os.path.expanduser(env_worktree))
+                        workdir = expanded if os.path.isabs(expanded) else os.path.join(current_dir or "", expanded)
+                    elif isinstance(git_dir, str):
+                        expanded = os.path.expandvars(os.path.expanduser(git_dir))
+                        git_dir = expanded if os.path.isabs(expanded) else os.path.join(workdir or "", expanded)
+                    operations.append((tokens[index], tokens[index + 1:], workdir if builder_worktree(workdir) else git_dir or workdir))
+    except ValueError:
+        return []
+    return operations
+
+
+def is_state_moving_stash(arguments: list[str]) -> bool:
+    """Allow only inspection or restoration stash forms outside builder worktrees."""
+    return not arguments or arguments[0] not in {"list", "show", "pop", "apply", "branch"}
+
+
+def refuse_owner_stash(payload: dict) -> int | None:
+    tool_input = payload.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str):
+        return None
+    for subcommand, arguments, workdir in git_operations(command, payload.get("cwd")):
+        if subcommand == "stash" and is_state_moving_stash(arguments) and not builder_worktree(workdir):
+            return message("refusing git stash outside a builder worktree: commit to a branch or use a worktree; "
+                           "the owner's edits are not moved", 2)
+    return None
+
+
+def is_protected_git_operation(subcommand: str, arguments: list[str]) -> bool:
+    return subcommand in {"add", "am", "cherry-pick", "checkout", "clean", "commit", "merge", "rebase",
+                          "reset", "restore", "switch", "stash", "apply", "pull", "rm"}
+
+
+def unparsed_builder_target(command: str, cwd: str | None) -> tuple[str, str] | None:
+    """Fail closed for malformed shell text that names a builder worktree and git state operation."""
+    if "git" not in command or not any(operation in command for operation in
+                                        ("add", "am", "apply", "checkout", "clean", "commit", "merge", "pull",
+                                         "rebase", "reset", "restore", "stash", "switch")):
+        return None
+    found = WORKTREE_PATH_RE.search(command)
+    return builder_worktree(found.group("path"), cwd) if found else None
+
+
+def owner_edit_target(payload: dict) -> tuple[str, str] | None:
+    """Find the live builder worktree targeted by a protected owner operation."""
+    tool_name = payload.get("tool_name")
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if tool_name in {"Write", "Edit"}:
+        return builder_worktree(tool_input.get("file_path"), payload.get("cwd"))
+    if tool_name != "Bash":
+        return None
+    command = tool_input.get("command")
+    if not isinstance(command, str):
+        return None
+    for subcommand, arguments, workdir in git_operations(command, payload.get("cwd")):
+        if is_protected_git_operation(subcommand, arguments):
+            target = builder_worktree(workdir, payload.get("cwd"))
+            if target:
+                return target
+    return unparsed_builder_target(command, payload.get("cwd"))
+
+
+def refuse_live_builder_edit(payload: dict) -> int | None:
+    target = owner_edit_target(payload)
+    if not target:
+        return None
+    task_id, _path = target
+    session_target = builder_worktree(payload.get("cwd"))
+    if session_target and session_target[0] == task_id:
+        return None
+    try:
+        task = read_task(task_id)
+    except (OSError, URLError, ValueError, json.JSONDecodeError) as exc:
+        log(f"controller unavailable while checking builder worktree {task_id}: {exc}")
+        return message(f"cannot verify builder worktree {task_id}; refusing owner edit", 2)
+    if task.get("state") in {"working", "queued"}:
+        return message(f"builder worktree {task_id} is {task['state']}; do not edit it", 2)
+    return None
+
+
 def item_key(repo: str, item: str) -> str:
     return f"{repo}\n{item}"
 
@@ -241,6 +421,9 @@ def handle_compaction(payload: dict, state: dict, sid: str, now: float) -> int:
     record = refresh(state, sid, now)
     record["compactions"] = compactions
     save_state(state)
+    if compactions == 1:
+        return message("one more compaction ends spawning; put_plan at the next batch boundary and start a fresh "
+                       "session", context_event="SessionStart")
     if compactions >= 2:
         return message("put_plan and hand off to a fresh session before more spawns", context_event="SessionStart")
     return 0
@@ -254,6 +437,7 @@ def handle_spawn(payload: dict, sid: str) -> int:
         return message("name work_item", 2)
     item = item.strip()
     repo = normalize_repo(tool_input.get("repo"))
+    second_item_notice = False
     with state_lock() as locked:
         if not locked:
             return 0
@@ -261,11 +445,11 @@ def handle_spawn(payload: dict, sid: str) -> int:
         record = state["sessions"].get(sid)
         record = record if isinstance(record, dict) else {}
         existing = record.get("work_item")
-        if isinstance(existing, str) and existing != item:
-            return message(f"this session already drives {existing}; put_plan, then start a fresh session for {item}", 2)
+        current_claim = item_claimant(state, repo, item) if repo else None
+        if isinstance(existing, str) and existing != item and not (current_claim and current_claim[0] != sid):
+            second_item_notice = not record.get("second_item_notice")
         if int(record.get("compactions", 0)) >= 2:
             return message(f"this session already drives {existing or item}; put_plan, then start a fresh session for {item}", 2)
-        current_claim = item_claimant(state, repo, item) if repo else None
     original_claimant = current_claim[0] if current_claim else None
     claim_live = bool(current_claim and current_claim[0] != sid and claim_is_live(current_claim[1], item, now))
     if claim_live:
@@ -279,11 +463,11 @@ def handle_spawn(payload: dict, sid: str) -> int:
         record = state["sessions"].get(sid)
         record = record if isinstance(record, dict) else {}
         existing = record.get("work_item")
-        if isinstance(existing, str) and existing != item:
-            return message(f"this session already drives {existing}; put_plan, then start a fresh session for {item}", 2)
+        current_claim = item_claimant(state, repo, item) if repo else None
+        if isinstance(existing, str) and existing != item and not (current_claim and current_claim[0] != sid):
+            second_item_notice = second_item_notice or not record.get("second_item_notice")
         if int(record.get("compactions", 0)) >= 2:
             return message(f"this session already drives {existing or item}; put_plan, then start a fresh session for {item}", 2)
-        current_claim = item_claimant(state, repo, item) if repo else None
         if current_claim and current_claim[0] != sid and current_claim[0] != original_claimant:
             claimant = current_claim[0]
             age = max(0, int((now - current_claim[1].get("last_seen", now)) / 60))
@@ -298,8 +482,13 @@ def handle_spawn(payload: dict, sid: str) -> int:
             record["token"] = token
         record["work_item"] = item
         record["last_seen"] = now
+        if second_item_notice:
+            record["second_item_notice"] = True
         state["sessions"][sid] = record
         save_state(state)
+    if second_item_notice:
+        return message("one more compaction ends spawning; put_plan at the next batch boundary and start a fresh "
+                       "session", context_event="PreToolUse")
     return 0
 
 
@@ -580,6 +769,12 @@ def main(_argv: list[str]) -> int:
 def dispatch(payload: dict, sid: str) -> int:
     """Route the event. The state lock is held only around load/check/update/save, never across I/O calls."""
     if payload.get("tool_name") == "Bash":
+        stash_refusal = refuse_owner_stash(payload)
+        if stash_refusal is not None:
+            return stash_refusal
+        edit_refusal = refuse_live_builder_edit(payload)
+        if edit_refusal is not None:
+            return edit_refusal
         tool_input = payload.get("tool_input")
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
         released = release_item(command) if isinstance(command, str) else None
@@ -588,6 +783,11 @@ def dispatch(payload: dict, sid: str) -> int:
         return handle_merge(payload, sid)  # Takes the lock itself, for the claim only.
     if payload.get("tool_name") == "mcp__local-llm__spawn_task":
         return handle_spawn(payload, sid)
+    if payload.get("tool_name") in {"Write", "Edit"}:
+        edit_refusal = refuse_live_builder_edit(payload)
+        if edit_refusal is not None:
+            return edit_refusal
+        return 0
     with state_lock() as locked:
         if not locked:
             return 0

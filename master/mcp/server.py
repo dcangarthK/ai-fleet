@@ -447,6 +447,8 @@ def fleet_status(full: bool = False) -> str:
     assignments, and `budget.models` — each paid model's budget status (ok / limited (limited_until) / soft at
     its soft daily budget), running vs max_concurrent and today's fleet tokens. `leftover_worktrees` is the count
     and first ten ids of worktrees whose task is done or cancelled, or has no task row (read-only).
+    `orchestrator_stale` lists the open alerts for a live work item whose spawning orchestrator session has not
+    been seen for FLEET_ORCH_STALE_MINUTES (default 30).
 
     `mcp` says whether this running bridge is older than master/mcp/server.py on disk (`stale`), so a tool that
     lacks a parameter the rules name is reported, not worked around (docs/SPEC-session-audit-2026-12-05-fixes.md U6).
@@ -476,6 +478,7 @@ def fleet_status(full: bool = False) -> str:
                    for a in (state.get("assignments") or []) if a.get("routed")]
     return json.dumps({"nodes": nodes, "assignments": assignments, "budget": state.get("budget"), "mcp": info,
                        "leftover_worktrees": state.get("leftover_worktrees"),
+                       "orchestrator_stale": state.get("orchestrator_stale"),
                        "trimmed": "node inventory, model lists and unrouted roles omitted; full=True for all"},
                       separators=(",", ":"))
 

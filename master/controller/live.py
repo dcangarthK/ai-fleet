@@ -16,6 +16,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.responses import Response
 
 import budget
 import handoff
@@ -86,6 +87,35 @@ def note_presence(request: Request) -> None:
     """auth's presence hook: bridge headers from local or operate+ callers (2.4)."""
     if "x-fleet-session" in request.headers:
         presence.note(request.headers, getattr(request.state, "scope", "view"), known_labels)
+
+
+async def record_spawn_session(request: Request, call_next):
+    """After a bridge POST /api/tasks is accepted, tie the created task to the session that spawned it (V6). A
+    refused POST has a non-200 status and a dry run has no task id, so neither records anything. Other paths and
+    the authenticated request itself are untouched."""
+    response = await call_next(request)
+    if request.method != "POST" or request.url.path != "/api/tasks" or response.status_code != 200:
+        return response
+    session = presence.session_of(request.headers)
+    body_iterator = getattr(response, "body_iterator", None)
+    if not session or body_iterator is None:
+        return response
+    body = b"".join([chunk async for chunk in body_iterator])
+    headers = {name: value for name, value in response.headers.items()
+               if name.lower() != "content-length"}
+    rebuilt = Response(content=body, status_code=response.status_code, headers=headers,
+                       media_type=response.media_type)
+    try:
+        created = json.loads(body)
+    except (TypeError, ValueError):
+        return rebuilt
+    if isinstance(created, dict) and isinstance(created.get("id"), str) and not created.get("dry_run"):
+        root_id = created.get("root_id")
+        work_item = created.get("work_item")
+        presence.note_spawn(session, created["id"],
+                            root_id=root_id if isinstance(root_id, str) else None,
+                            work_item=work_item if isinstance(work_item, str) else None)
+    return rebuilt
 
 
 # ---------- §2.3 self-reported activity ----------
@@ -552,7 +582,93 @@ ALERT_TYPES = ("task.awaiting_approval", "task.blocked", "task.failed", "budget.
                "budget.limit_unrecognised", "node.swap_high", "node.disk_low", "node.runner_offline",
                "task.escalated", "task.overrun", "task.stall_alert",
                "service.alert", "service.restart_failed",
-               "fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt; U4: no off-disk backup
+               "fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk", "fleet.orchestrator_stale", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt; U4: no off-disk backup; V6: the orchestrator that spawned a live item is gone
+
+
+def _live_roots() -> list:
+    """The work-item roots that have live work, and those items' live/resume flags. Starts from the live tasks, not
+    the whole task table (V6 review)."""
+    with db() as c:
+        live_ids = [r["id"] for r in c.execute(
+            "SELECT t.id FROM tasks t LEFT JOIN resume_schedule rs ON rs.task_id=t.id "
+            "WHERE t.state IN ('queued','working','review') OR rs.state='scheduled'")]
+        roots = sorted({task_root(c, task_id) for task_id in live_ids})
+        if not roots:
+            return []
+        marks = ",".join("?" * len(roots))
+        return c.execute(
+            f"WITH RECURSIVE tree(id, root) AS (SELECT id, id FROM tasks WHERE id IN ({marks}) "
+            "UNION ALL SELECT t.id, tree.root FROM tasks t JOIN tree ON t.parent_id = tree.id) "
+            "SELECT tree.root AS root, "
+            "MAX(CASE WHEN t.state IN ('queued','working','review') THEN 1 ELSE 0 END) AS live, "
+            "MAX(CASE WHEN rs.state='scheduled' THEN 1 ELSE 0 END) AS resumed "
+            "FROM tree JOIN tasks t ON t.id=tree.id LEFT JOIN resume_schedule rs ON rs.task_id=t.id "
+            "GROUP BY tree.root", roots).fetchall()
+
+
+def _last_orchestrator_events() -> dict[str, dict]:
+    """The latest `fleet.orchestrator_stale` event per work item, from the event store so a controller restart
+    neither repeats an open `started` nor loses a `cleared` (V6 review)."""
+    with db() as c:
+        rows = c.execute(
+            "SELECT e.ts, e.data FROM events e JOIN (SELECT MAX(id) AS id FROM events "
+            "WHERE type='fleet.orchestrator_stale' GROUP BY json_extract(data,'$.work_item')) newest "
+            "ON newest.id=e.id").fetchall()
+    out: dict[str, dict] = {}
+    for row in rows:
+        data = _json(row["data"]) or {}
+        item = data.get("work_item")
+        if isinstance(item, str) and item not in out:
+            out[item] = {**data, "ts": row["ts"]}
+    return out
+
+
+def open_orchestrator_stale() -> list[dict]:
+    """The open stale-orchestrator alerts, for `/api/fleet` (V6: Live's alert and fleet_status agree)."""
+    return [{"type": "fleet.orchestrator_stale", "work_item": item, "session": data.get("session"),
+             "last_seen": data.get("last_seen"), "ts": data.get("ts"), "state": "open"}
+            for item, data in _last_orchestrator_events().items() if data.get("state") == "started"]
+
+
+def orchestrator_stale(now: float | None = None, *, emit_events: bool = True) -> dict:
+    """V6: every work item with live work (a queued, working or review task, or a scheduled resume) whose spawning
+    orchestrator session has not been seen for FLEET_ORCH_STALE_MINUTES (default 30).
+
+    An item's session is the one whose bridge POST /api/tasks created one of its tasks (presence.session_for_item).
+    A task the controller creates itself (leader, pipeline, fix round, handoff) has no such record, so its item is
+    never tied to an unrelated session; with no recorded spawner there is no judgement. The previous state comes
+    from the latest `fleet.orchestrator_stale` event per item, so a restart neither duplicates `started` nor loses
+    `cleared`. One event per state change: `started` when it goes stale, `cleared` when the session is seen again or
+    the item has no live work. The returned dict is the current view (root -> {session, last_seen, stale})."""
+    now = time.time() if now is None else now
+    limit = presence.orch_stale_seconds()
+    current: dict[str, dict] = {}
+    for r in _live_roots():
+        if not (r["live"] or r["resumed"]):
+            continue
+        session = presence.session_for_item(r["root"])
+        if not session:
+            continue  # no recorded spawner: nothing to judge
+        last = presence.seen_at(session)
+        current[r["root"]] = {"session": session, "last_seen": last,
+                              "stale": last is None or now - last > limit}
+    previous = _last_orchestrator_events()
+    for root, found in current.items():
+        was = previous.get(root, {}).get("state") == "started"
+        if not emit_events:
+            continue
+        if found["stale"] and not was:
+            emit(None, "fleet.orchestrator_stale", {"work_item": root, "session": found["session"],
+                                                    "state": "started", "last_seen": found["last_seen"],
+                                                    "minutes": round(limit / 60)})
+        elif not found["stale"] and was:
+            emit(None, "fleet.orchestrator_stale", {"work_item": root, "session": found["session"],
+                                                    "state": "cleared", "reason": "orchestrator_seen"})
+    for root, data in previous.items():
+        if root not in current and data.get("state") == "started" and emit_events:
+            emit(None, "fleet.orchestrator_stale", {"work_item": root, "state": "cleared",
+                                                    "reason": "no_live_work"})
+    return current
 
 
 TASK_ALERT_STATE = {"task.failed": "failed", "task.blocked": "blocked", "task.awaiting_approval": "awaiting_approval",
@@ -655,6 +771,14 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                 halt = (leader.record() or {}).get("breaker_until")
                 if not isinstance(until, (int, float)) or now > until or not halt or halt <= now:
                     by = "breaker_expired"
+            elif r["type"] == "fleet.orchestrator_stale":  # V6: open until the spawner is seen or the item has no live work
+                item = data.get("work_item") if isinstance(data.get("work_item"), str) else None
+                if not item or ("orchestrator", item) in seen:
+                    continue
+                seen.add(("orchestrator", item))
+                if data.get("state") == "cleared":
+                    by = data.get("reason") if data.get("reason") in ("orchestrator_seen", "no_live_work") \
+                        else "orchestrator_seen"
             elif r["type"] in ("fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk"):  # T3/S5/U4: open until the guard reports it cleared
                 if (r["type"],) in seen:
                     continue
@@ -681,6 +805,7 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
             out.append({"id": r["id"], "ts": r["ts"], "task_id": r["task_id"], "type": r["type"],
                         "title": data.get("title") if isinstance(data.get("title"), str) else None,
                         "node": data.get("node") if isinstance(data.get("node"), str) else None,
+                        "work_item": data.get("work_item") if isinstance(data.get("work_item"), str) else None,
                         "event_state": data.get("state") if isinstance(data.get("state"), str) else None,
                         "state": "resolved" if by else "open", "resolved_by": by})
     return out
@@ -855,6 +980,10 @@ async def sweep_once(now: float | None = None) -> None:
     for source in [s for s, bucket in HEARTBEAT_FAILURES.items()
                    if not bucket or bucket[-1] <= now - HEARTBEAT_FAIL_WINDOW]:
         del HEARTBEAT_FAILURES[source]  # an idle source's bucket is dropped, so the map can't grow without bound
+    try:
+        orchestrator_stale(now)  # V6: an alert when the orchestrator that spawned live work has gone quiet
+    except Exception as exc:  # the liveness pass below must still run
+        print(f"orchestrator staleness pass failed: {exc!r}")
     nodes = tasks.node_rows()
     for node in nodes:
         if node["status"] != "approved":

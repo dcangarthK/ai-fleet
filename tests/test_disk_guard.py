@@ -246,6 +246,23 @@ class SecondBackupTests(unittest.TestCase):
             self.assertTrue(disk_guard.backup_if_due(self.db, now=at(6, 3)))
         self.assertEqual([e["state"] for e in self.events("fleet.backup_same_disk")], ["started", "cleared"])
 
+    def test_a_success_after_a_failure_emits_a_second_cleared(self):
+        second = Path(tempfile.mkdtemp(dir=TMP))
+        missing = Path(tempfile.mkdtemp(dir=TMP)) / "gone"  # a path that is never created: a missing mount
+        with patch.dict(os.environ, {"FLEET_BACKUP_DIR": str(second)}), \
+                patch("disk_guard._st_dev", side_effect=self.st_dev_where(second, 1234567)), \
+                patch("disk_guard.shutil.disk_usage", usage(100)):
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=at(5)))  # success: cleared, flag set
+            os.environ["FLEET_BACKUP_DIR"] = str(missing)  # the mount disappears before the next due pass
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=at(6)))  # missing mount: fleet.backup_failed
+            os.environ["FLEET_BACKUP_DIR"] = str(second)  # the destination is fixed before the next due pass
+            self.assertTrue(disk_guard.backup_if_due(self.db, now=at(7)))  # success must clear the failure again
+        with store.db() as c:
+            got = [(r["type"], json.loads(r["data"]).get("state")) for r in c.execute(
+                "SELECT type, data FROM events WHERE type IN ('fleet.backup_same_disk','fleet.backup_failed') ORDER BY id")]
+        self.assertEqual(got, [("fleet.backup_same_disk", "cleared"), ("fleet.backup_failed", None),
+                               ("fleet.backup_same_disk", "cleared")])
+
     def test_unset_destination_emits_one_event_per_daily_pass(self):
         with patch.dict(os.environ, {}, clear=False), \
                 patch("disk_guard.shutil.disk_usage", usage(100)):

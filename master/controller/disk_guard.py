@@ -170,11 +170,13 @@ def _second_destination(db_path: Path, local_backup: Path) -> None:
         return
     dest = Path(raw).expanduser()
     if not dest.is_dir():  # a missing mount point is never replaced by a folder on the system disk
+        _off_disk_noted = False  # a later successful copy must send its own cleared for this failure
         _emit_backup_event("fleet.backup_failed", {"reason": "missing", "dir": str(dest)})
         return
     try:
         same_device = _st_dev(dest) == _st_dev(db_path.parent)
     except OSError as exc:
+        _off_disk_noted = False
         _emit_backup_event("fleet.backup_failed", {"reason": "unreadable", "dir": str(dest), "error": exc.strerror})
         return
     if same_device:
@@ -191,6 +193,7 @@ def _second_destination(db_path: Path, local_backup: Path) -> None:
             part.unlink(missing_ok=True)
         except OSError as cleanup:  # a read-only directory can refuse the cleanup too; the event still goes out
             print(f"cannot remove {part}: {cleanup!r}", file=sys.stderr, flush=True)
+        _off_disk_noted = False  # the next successful copy must send cleared again
         _emit_backup_event("fleet.backup_failed", {"reason": "unwritable", "dir": str(dest), "error": exc.strerror})
         return
     if not _off_disk_noted:  # clear even after a restart; the 20 h due gate bounds it to one per day

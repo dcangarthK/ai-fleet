@@ -582,7 +582,7 @@ ALERT_TYPES = ("task.awaiting_approval", "task.blocked", "task.failed", "budget.
                "budget.limit_unrecognised", "node.swap_high", "node.disk_low", "node.runner_offline",
                "task.escalated", "task.overrun", "task.stall_alert",
                "service.alert", "service.restart_failed",
-               "fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk", "fleet.orchestrator_stale", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt; U4: no off-disk backup; V6: the orchestrator that spawned a live item is gone
+               "fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk", "fleet.backup_failed", "fleet.orchestrator_stale", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt; U4: no off-disk backup; MED (review t-ff14717a): the second backup failed; V6: the orchestrator that spawned a live item is gone
 
 
 def _live_roots() -> list:
@@ -725,8 +725,11 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
         for r in c.execute("SELECT id, data FROM events WHERE type IN ('service.restarted','service.recovered') ORDER BY id"):
             d = _json(r["data"]) or {}
             restarted[(d.get("node"), d.get("service"))] = r["id"]
+        backup_ok_id = 0  # id of the newest fleet.backup_same_disk cleared event: a backup that succeeded
         for r in rows:
             data = _json(r["data"]) or {}
+            if r["type"] == "fleet.backup_same_disk" and data.get("state") == "cleared":
+                backup_ok_id = r["id"]
             by = None
             if r["type"] in TASK_ALERT_STATE:
                 if r["task_id"] in seen:
@@ -786,6 +789,12 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                 if data.get("state") == "cleared":
                     by = {"fleet.disk_low": "disk_recovered", "fleet.db_integrity": "integrity_ok",
                           "fleet.backup_same_disk": "backup_off_disk"}[r["type"]]
+            elif r["type"] == "fleet.backup_failed":  # MED (t-ff14717a): open until a later backup succeeds
+                if (r["type"],) in seen:
+                    continue
+                seen.add((r["type"],))
+                if backup_ok_id > r["id"]:  # the guard clears this with a later fleet.backup_same_disk cleared
+                    by = "backup_succeeded"
             elif r["type"].startswith("node."):
                 node = data.get("node") if isinstance(data.get("node"), str) else None
                 if (r["type"], node) in seen:

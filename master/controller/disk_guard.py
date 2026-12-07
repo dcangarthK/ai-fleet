@@ -24,6 +24,7 @@ _integrity_ok = True
 _last_integrity: float | None = None
 _backup_skip_noted = False
 _corrupt = False  # S5: a real not-ok result; a check that could not run does not stop backups
+_same_disk = False  # U4: the second backup destination is missing or on the system disk
 
 
 def single_instance(db_path) -> None:
@@ -43,8 +44,8 @@ def single_instance(db_path) -> None:
 
 def reset() -> None:
     """Forget in-memory state (tests)."""
-    global _low, _last_backup, _integrity_ok, _last_integrity, _backup_skip_noted, _corrupt
-    _low, _last_backup, _corrupt = False, 0.0, False
+    global _low, _last_backup, _integrity_ok, _last_integrity, _backup_skip_noted, _corrupt, _same_disk
+    _low, _last_backup, _corrupt, _same_disk = False, 0.0, False, False
     _integrity_ok, _last_integrity, _backup_skip_noted = True, None, False
 
 
@@ -125,6 +126,66 @@ def admission_check(kind: str = "build") -> None:
         raise HTTPException(409, f"disk nearly full ({free:.1f} GB free); free space first (refused kinds: {', '.join(sorted(DISK_KINDS))})")
 
 
+def _st_dev(path) -> int:
+    """The filesystem id of a path (one call, so tests can stub it)."""
+    return os.stat(path).st_dev
+
+
+def _emit_backup_event(kind: str, data: dict) -> None:
+    """Emit a backup event; a DB that refuses the event must not stop the backup or the loop."""
+    try:
+        import events
+        events.emit(None, kind, data)
+    except Exception as exc:
+        print(f"{kind} event failed: {exc!r}", file=sys.stderr, flush=True)
+
+
+def _note_same_disk(reason: str) -> None:
+    global _same_disk
+    _same_disk = True
+    _emit_backup_event("fleet.backup_same_disk", {"state": "started", "reason": reason})
+
+
+def _second_destination(db_path: Path, local_backup: Path) -> None:
+    """Mirror today's backup into FLEET_BACKUP_DIR, same name and rotation of KEEP_BACKUPS (U4). Never raises.
+
+    One `fleet.backup_same_disk` per day: this runs only on a due pass, and the local backup's mtime (written above)
+    keeps the next pass 20 h away, also across a restart, so no extra timer is needed."""
+    global _same_disk
+    raw = os.environ.get("FLEET_BACKUP_DIR", "").strip()
+    if not raw:
+        _note_same_disk("unset")
+        return
+    dest = Path(raw).expanduser()
+    if not dest.is_dir():  # a missing mount point is never replaced by a folder on the system disk
+        _emit_backup_event("fleet.backup_failed", {"reason": "missing", "dir": str(dest)})
+        return
+    try:
+        same_device = _st_dev(dest) == _st_dev(db_path.parent)
+    except OSError as exc:
+        _emit_backup_event("fleet.backup_failed", {"reason": "unreadable", "dir": str(dest), "error": exc.strerror})
+        return
+    if same_device:
+        _note_same_disk("same_device")
+        return
+    part = dest / (local_backup.name + ".part")
+    try:  # .part + os.replace: a failed copy never touches the local backup or the existing second copies
+        shutil.copyfile(local_backup, part)
+        os.replace(part, dest / local_backup.name)
+        for old in sorted(dest.glob(f"{db_path.name}.backup-????-??-??"))[:-KEEP_BACKUPS]:
+            old.unlink()
+    except OSError as exc:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError as cleanup:  # a read-only directory can refuse the cleanup too; the event still goes out
+            print(f"cannot remove {part}: {cleanup!r}", file=sys.stderr, flush=True)
+        _emit_backup_event("fleet.backup_failed", {"reason": "unwritable", "dir": str(dest), "error": exc.strerror})
+        return
+    if _same_disk:  # the destination is off-disk again: clear the alert instead of leaving it open
+        _same_disk = False
+        _emit_backup_event("fleet.backup_same_disk", {"state": "cleared"})
+
+
 def backup_if_due(db_path, now: float | None = None) -> bool:
     """Write <db_path>.backup-<date> via sqlite backup() if over 20 h since the last; keep the newest 3."""
     global _last_backup
@@ -164,6 +225,10 @@ def backup_if_due(db_path, now: float | None = None) -> bool:
     _last_backup = now
     for old in sorted(db_path.parent.glob(f"{db_path.name}.backup-????-??-??"))[:-KEEP_BACKUPS]:
         old.unlink()
+    try:  # U4: a second copy must never change the local backup's result or raise out of here
+        _second_destination(db_path, target)
+    except Exception as exc:
+        print(f"second backup copy failed: {exc!r}", file=sys.stderr, flush=True)
     return True
 
 

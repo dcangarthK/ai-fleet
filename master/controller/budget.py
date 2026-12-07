@@ -13,6 +13,7 @@ import re
 import time
 
 from store import db
+from lineage import clock as _clock_text
 import usage
 
 # "test" (docs/SPEC-live-monitor.md 6): a test pass on someone else's build; never seeded for Fable (CLAUDE.md rule 0)
@@ -678,9 +679,9 @@ def limited_for(state: dict, agent: str, ident: str, rules: dict | None = None,
     return (until, f"{subject} limited until {clock(until)}") if until else (None, None)
 
 
-def clock(ts: float) -> str:
-    moment = datetime.datetime.fromtimestamp(ts).astimezone()
-    return f"{moment.hour % 12 or 12}:{moment.minute:02d} {'AM' if moment.hour < 12 else 'PM'}"
+def clock(ts: float, tz: datetime.tzinfo | None = None, now: float | None = None) -> str:
+    """Reset time in the one shared format (V4.3): lineage.clock, zone always and the date when not today."""
+    return _clock_text(ts, tz, now)
 
 
 def local_midnight(now: float) -> float:

@@ -504,7 +504,7 @@ class BudgetApiTests(unittest.TestCase):
         self.limited_codex()
         t = self.ok(agent="codex", kind="build", gate="pytest")
         self.assertEqual(t["state"], "queued")
-        self.assertRegex(t["error"], r"codex limited until \d{1,2}:\d\d [AP]M")
+        self.assertRegex(t["error"], r"codex limited until (?:\d{1,2} [A-Z][a-z]{2} )?\d{1,2}:\d\d [AP]M \S+")
         self.assertNotIn(t["id"], FakeRunner.jobs)
         self.c.portal.call(tasks.recover)
         self.assertEqual(self.c.get(f"/api/tasks/{t['id']}").json()["state"], "queued")
@@ -714,7 +714,7 @@ class BudgetApiTests(unittest.TestCase):
         self.limited_codex(agent="claude", model=None)  # a Claude task with no model hit its limit
         t = self.ok(agent="claude", gate="pytest")  # no kind: the model-less routing
         self.assertEqual(t["state"], "queued")
-        self.assertRegex(t["error"], r"claude (account )?limited until \d{1,2}:\d\d [AP]M")
+        self.assertRegex(t["error"], r"claude (account )?limited until (?:\d{1,2} [A-Z][a-z]{2} )?\d{1,2}:\d\d [AP]M \S+")
         self.assertNotIn(t["id"], FakeRunner.jobs)
         self.assertEqual(t["budget_key"], "claude:*")
 

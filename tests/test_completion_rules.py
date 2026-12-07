@@ -41,6 +41,8 @@ class Base(unittest.TestCase):
                 "prompt": "p", "mode": "auto-edit", "node_id": "master", "state": "failed", "failure_reason": "error",
                 "created_at": now + self.n * 0.01, "updated_at": now, "ended_at": now, "exit_code": 1}
         base |= {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in kw.items()}
+        if base["state"] in ("queued", "working"):
+            base["not_before"] = now + 3600
         with db() as c:
             c.execute(f"INSERT INTO tasks ({','.join(base)}) VALUES ({','.join('?' * len(base))})", tuple(base.values()))
         return base["id"]

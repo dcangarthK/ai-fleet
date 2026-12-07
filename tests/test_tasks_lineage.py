@@ -192,13 +192,13 @@ class DisplayStatusTests(unittest.TestCase):
 
     def test_limit_pause(self):
         got = self.ds(failure_reason="limit", resets_at=epoch(2026, 11, 11, 14, 30))
-        self.assertEqual(got, {"tone": "paused", "label": "Paused: limit, resets 2:30 PM"})
+        self.assertEqual(got, {"tone": "paused", "label": "Paused: limit, resets 2:30 PM SAST"})
         self.assertEqual(self.ds(failure_reason="limit"), {"tone": "paused", "label": "Paused: usage limit"})
 
     def test_limit_pause_expires_once_the_reset_time_passes(self):
         reset = epoch(2026, 11, 11, 14, 30)
         before = self.ds(failure_reason="limit", resets_at=reset, now=reset - 60)
-        self.assertEqual(before, {"tone": "paused", "label": "Paused: limit, resets 2:30 PM"})
+        self.assertEqual(before, {"tone": "paused", "label": "Paused: limit, resets 2:30 PM SAST"})
         for now in (reset, reset + 3600):
             self.assertEqual(self.ds(failure_reason="limit", resets_at=reset, now=now),
                              {"tone": "attention", "label": "Limit cleared: resume or hand off"})

@@ -1252,9 +1252,11 @@ async def hand_off_now(task_id: str, body: HandoffIn) -> dict:
 
 
 async def resume_loop(seconds: float = 30) -> None:
+    import loopstats
     while True:
-        try:
-            await run_due()
-        except Exception as exc:  # keep going whatever happens
-            print(f"scheduled resumes failed: {exc!r}")
+        with loopstats.measure("resume", seconds):
+            try:
+                await run_due()
+            except Exception as exc:  # keep going whatever happens
+                print(f"scheduled resumes failed: {exc!r}")
         await asyncio.sleep(seconds)

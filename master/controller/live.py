@@ -582,7 +582,7 @@ ALERT_TYPES = ("task.awaiting_approval", "task.blocked", "task.failed", "budget.
                "budget.limit_unrecognised", "node.swap_high", "node.disk_low", "node.runner_offline",
                "task.escalated", "task.overrun", "task.stall_alert",
                "service.alert", "service.restart_failed",
-               "fleet.disk_low", "fleet.db_integrity", "fleet.orchestrator_stale", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt; V6: the orchestrator that spawned a live item is gone
+               "fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk", "fleet.orchestrator_stale", "leader.breaker")  # S5 db_integrity; T3 (docs/SPEC-tandem-audit-fixes-2026-12-05.md); Part E: a stall left for the owner; a run past 80% of its time; U1.3: the leader halt; U4: no off-disk backup; V6: the orchestrator that spawned a live item is gone
 
 
 def _live_roots() -> list:
@@ -779,12 +779,13 @@ def alerts(include_resolved: bool = False, ctx: "tasks.DisplayContext | None" = 
                 if data.get("state") == "cleared":
                     by = data.get("reason") if data.get("reason") in ("orchestrator_seen", "no_live_work") \
                         else "orchestrator_seen"
-            elif r["type"] in ("fleet.disk_low", "fleet.db_integrity"):  # T3/S5: open until the guard reports it cleared
+            elif r["type"] in ("fleet.disk_low", "fleet.db_integrity", "fleet.backup_same_disk"):  # T3/S5/U4: open until the guard reports it cleared
                 if (r["type"],) in seen:
                     continue
                 seen.add((r["type"],))
                 if data.get("state") == "cleared":
-                    by = "disk_recovered" if r["type"] == "fleet.disk_low" else "integrity_ok"
+                    by = {"fleet.disk_low": "disk_recovered", "fleet.db_integrity": "integrity_ok",
+                          "fleet.backup_same_disk": "backup_off_disk"}[r["type"]]
             elif r["type"].startswith("node."):
                 node = data.get("node") if isinstance(data.get("node"), str) else None
                 if (r["type"], node) in seen:
@@ -1074,9 +1075,11 @@ def replace(task: dict, now: float) -> bool:
 
 
 async def sweep_loop() -> None:
+    import loopstats
     while True:
-        try:
-            await sweep_once()
-        except Exception as exc:  # keep sweeping whatever happens
-            print(f"live sweep failed: {exc!r}")
+        with loopstats.measure("live", SWEEP_SECONDS):
+            try:
+                await sweep_once()
+            except Exception as exc:  # keep sweeping whatever happens
+                print(f"live sweep failed: {exc!r}")
         await asyncio.sleep(SWEEP_SECONDS)

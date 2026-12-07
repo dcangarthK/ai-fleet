@@ -1,5 +1,5 @@
-"""A usage limit hit while auto-approving denied tools holds the task queued until the reset; any other
-NotAdmitted reason leaves it blocked. Run:
+"""A usage limit or a full slot hit while auto-approving denied tools holds the task queued, not blocked; a
+refusal leaves it blocked. Run:
 uv run -q --with fastapi --with uvicorn --with httpx --with 'mcp<2' python -m unittest -v tests/test_admission_limit.py
 """
 import asyncio
@@ -50,11 +50,17 @@ class AdmissionLimitTests(unittest.TestCase):
         self.assertEqual(fields["not_before"], until)
         self.assertEqual(fields["approved_tools"], '["Read", "Bash"]')
 
-    def test_other_reasons_stay_blocked(self):
-        for verdict in ({"outcome": "defer", "until": time.time() + 60, "reason": "slots full", "wait": "slot"},
-                        {"outcome": "refuse", "until": None, "reason": "nope", "wait": None}):
-            calls = run_denial(verdict)
-            self.assertNotIn("transition", calls)
+    def test_a_slot_deferral_is_queued_not_blocked(self):
+        calls = run_denial({"outcome": "defer", "until": time.time() + 60, "reason": "waiting for a codex slot",
+                            "wait": "slot"})
+        state, fields = calls["transition"]
+        self.assertEqual(state, "queued")
+        self.assertEqual(fields["budget_wait"], "slot")
+        self.assertIsNone(fields["not_before"])  # a slot wait carries no time (V4.2)
+
+    def test_a_refusal_stays_blocked(self):
+        calls = run_denial({"outcome": "refuse", "until": None, "reason": "nope", "wait": None})
+        self.assertNotIn("transition", calls)
 
 
 class RequeuedResumeTests(unittest.TestCase):

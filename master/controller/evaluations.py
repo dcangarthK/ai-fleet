@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import events
+import loopstats
 import tasks
 from store import db
 
@@ -192,18 +193,29 @@ def enqueue(model: str, node: str, roles: list[str], engine: str = "ollama") -> 
     return run_view(row)
 
 
-def _claim():
-    with db() as c:
-        c.execute("BEGIN IMMEDIATE")
+def _claim(c=None):
+    """Claim one queued evaluation, optionally using the worker's persistent connection."""
+    if c is None:
+        with db() as connection:
+            return _claim(connection)
+    c.execute("BEGIN IMMEDIATE")
+    try:
         if c.execute("SELECT 1 FROM eval_runs WHERE state='running'").fetchone():
+            c.commit()
             return None
         row = c.execute("SELECT * FROM eval_runs WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
         if not row:
+            c.commit()
             return None
         started = time.time()
         c.execute("UPDATE eval_runs SET state='running',started_at=? WHERE id=? AND state='queued'",
                   (started, row["id"]))
-        return run_view(c.execute("SELECT * FROM eval_runs WHERE id=?", (row["id"],)).fetchone())
+        claimed = run_view(c.execute("SELECT * FROM eval_runs WHERE id=?", (row["id"],)).fetchone())
+        c.commit()
+        return claimed
+    except Exception:
+        c.rollback()
+        raise
 
 
 def _matching_result(model: str, started: float) -> dict | None:
@@ -276,13 +288,15 @@ async def worker() -> None:
     # A running subprocess cannot survive a controller restart; retry its durable row.
     with db() as c:
         c.execute("UPDATE eval_runs SET state='queued',started_at=NULL WHERE state='running'")
-    while True:
-        run = _claim()
-        if run:
-            events.emit(None, "eval.running", {"id": run["id"], "model": run["model"], "node": run["node"]})
-            await _run(run)
-        else:
-            await asyncio.sleep(0.2)
+    with db() as connection:
+        while True:
+            with loopstats.measure("evaluations", 0.2):
+                run = _claim(connection)
+            if run:
+                events.emit(None, "eval.running", {"id": run["id"], "model": run["model"], "node": run["node"]})
+                await _run(run)
+            if not run:
+                await asyncio.sleep(0.2)
 
 
 def recommendations() -> list[dict]:

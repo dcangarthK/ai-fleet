@@ -213,8 +213,9 @@ def plan_view() -> dict:
 
 
 def _owner_warnings(written: list[dict]) -> list[str]:
-    """S1.2: an item that waits on the owner must be stored blocked, or the leader may start a paid lead."""
-    return [f"{item['work_item']} is open but a next step names the owner; store it blocked or the leader may start a paid lead"
+    """S1.2: an item that waits on the owner must be stored blocked; it is led only if it is set to lead."""
+    return [f"{item['work_item']} is open but a next step names the owner; store it blocked; the leader may start a "
+            "paid lead only if it is also set to lead"
             for item in written
             if item["status"] == "open" and any(OWNER_WAIT.search(step) for step in item["next_steps"])]
 

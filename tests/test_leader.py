@@ -546,7 +546,8 @@ class LeaderItemChoiceTests(LeaderBase):
 class PlanWarningTests(LeaderBase):
     """S1.2: warn when an item that names the owner is stored open."""
     H = {"X-Fleet": "1", "X-Fleet-Scope": "operate"}
-    WARNING = ("w-1 is open but a next step names the owner; store it blocked or the leader may start a paid lead")
+    WARNING = ("w-1 is open but a next step names the owner; store it blocked; the leader may start a paid lead only "
+               "if it is also set to lead")
 
     def write(self, steps, status="open"):
         body = {"items": [{"work_item": "w-1", "next_steps": steps, "status": status}]}
@@ -1136,6 +1137,14 @@ class LeaderOptInTests(LeaderBase):
                               headers=self.H)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIs(response.json()["items"][0]["lead"], True)
+
+    def test_put_plan_with_explicit_lead_false_clears_the_stored_true(self):
+        written = self.write(lead=True)
+        body = {"items": [{"work_item": "w-1", "next_steps": ["next"], "status": "open", "lead": False,
+                           "revision": written["items"][0]["revision"]}]}
+        response = self.c.put("/api/plan", json=body, headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIs(response.json()["items"][0]["lead"], False)
 
     def test_update_plan_item_can_clear_the_flag(self):
         written = self.write(lead=True)

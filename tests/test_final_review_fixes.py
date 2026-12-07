@@ -119,7 +119,7 @@ class LeaderTests(HandoffBase):
         super().tearDown()
 
     def plan(self):
-        body = {"items": [{"work_item": "w-1", "next_steps": ["go"], "status": "open"}]}
+        body = {"items": [{"work_item": "w-1", "next_steps": ["go"], "status": "open", "lead": True}]}
         r = self.c.put("/api/plan", json=body, headers={"X-Fleet": "1", "X-Fleet-Scope": "operate"})
         self.assertEqual(r.status_code, 200, r.text)
 

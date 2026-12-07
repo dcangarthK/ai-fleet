@@ -524,7 +524,8 @@ def _plan_written(out: str, written: list[str], full: bool) -> str:
 
 @mcp.tool()
 def put_plan(items: list[dict], full: bool = False) -> str:
-    """Upsert durable plan items. Existing items require their current revision from get_plan.
+    """Upsert durable plan items. Existing items require their current revision from get_plan; an item's `lead: true`
+    opts it in to a controller lead and an omitted `lead` keeps the stored value.
     Returns the written items (work_item, status, revision), the plan revision and any warnings;
     full=True returns the whole plan."""
     out = _controller("PUT", "/api/plan", {"items": items}, scope="operate")
@@ -533,11 +534,15 @@ def put_plan(items: list[dict], full: bool = False) -> str:
 
 
 @mcp.tool()
-def update_plan_item(work_item: str, next_steps: list[str], status: str, revision: int, full: bool = False) -> str:
+def update_plan_item(work_item: str, next_steps: list[str], status: str, revision: int, full: bool = False,
+                     lead: bool | None = None) -> str:
     """Revision-checked update of one durable plan item; use this from a lead session after its one step.
+    lead=True opts the item in to the leader and an omitted lead keeps the stored value.
     Returns that item (work_item, status, revision), the plan revision and any warnings; full=True: the whole plan."""
-    out = _controller("PUT", f"/api/plan/{_q(work_item)}",
-                      {"next_steps": next_steps, "status": status, "revision": revision}, scope="operate")
+    body = {"next_steps": next_steps, "status": status, "revision": revision}
+    if lead is not None:
+        body["lead"] = lead
+    out = _controller("PUT", f"/api/plan/{_q(work_item)}", body, scope="operate")
     return _plan_written(out, [work_item.strip()], full)
 
 

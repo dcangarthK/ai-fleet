@@ -32,6 +32,7 @@ class PlanItemIn(BaseModel):
     status: str = "open"
     revision: int | None = None
     contract: Any = None  # omitted or null keeps the stored contract; an object replaces it (C4)
+    lead: bool | None = None  # U3: omitted keeps the stored flag; a new item defaults to false
 
 
 class PlanIn(BaseModel):
@@ -43,6 +44,7 @@ class PlanItemUpdateIn(BaseModel):
     status: str
     revision: int
     contract: Any = None
+    lead: bool | None = None  # U3: omitted keeps the stored flag
 
 
 class DecisionIn(BaseModel):
@@ -146,7 +148,8 @@ def _bump(c) -> int:
 
 def _items() -> list[dict]:
     with db() as c:
-        rows = c.execute("SELECT work_item,next_steps,status,updated_at,revision,contract FROM plan_items ORDER BY rowid").fetchall()
+        rows = c.execute("SELECT work_item,next_steps,status,updated_at,revision,contract,lead FROM plan_items "
+                         "ORDER BY rowid").fetchall()
     out = []
     for row in rows:
         try:
@@ -155,7 +158,7 @@ def _items() -> list[dict]:
             steps = []
         out.append({"work_item": row["work_item"], "next_steps": steps if isinstance(steps, list) else [],
                     "status": row["status"], "updated_at": row["updated_at"], "revision": row["revision"],
-                    "contract": _load_contract(row["contract"])})
+                    "contract": _load_contract(row["contract"]), "lead": bool(row["lead"])})
     return out
 
 
@@ -210,8 +213,9 @@ def plan_view() -> dict:
 
 
 def _owner_warnings(written: list[dict]) -> list[str]:
-    """S1.2: an item that waits on the owner must be stored blocked, or the leader may start a paid lead."""
-    return [f"{item['work_item']} is open but a next step names the owner; store it blocked or the leader may start a paid lead"
+    """S1.2: an item that waits on the owner must be stored blocked; it is led only if it is set to lead."""
+    return [f"{item['work_item']} is open but a next step names the owner; store it blocked; the leader may start a "
+            "paid lead only if it is also set to lead"
             for item in written
             if item["status"] == "open" and any(OWNER_WAIT.search(step) for step in item["next_steps"])]
 
@@ -240,11 +244,14 @@ def put_plan(body: PlanIn, _: Request) -> dict:
             if old and item.revision != old["revision"]:
                 raise HTTPException(409, "plan item changed; GET /api/plan and retry with its revision")
             revision = (old["revision"] + 1) if old else 1
-            c.execute("INSERT INTO plan_items (work_item,next_steps,status,updated_at,revision,contract) VALUES (?,?,?,?,?,?) "
+            lead = None if item.lead is None else int(item.lead)
+            c.execute("INSERT INTO plan_items (work_item,next_steps,status,updated_at,revision,contract,lead) "
+                      "VALUES (?,?,?,?,?,?,COALESCE(?,0)) "
                       "ON CONFLICT(work_item) DO UPDATE SET next_steps=excluded.next_steps,status=excluded.status,"
                       "updated_at=excluded.updated_at,revision=excluded.revision,"
-                      "contract=COALESCE(excluded.contract,plan_items.contract)",
-                      (work_item, json.dumps(item.next_steps), item.status, time.time(), revision, contract))
+                      "contract=COALESCE(excluded.contract,plan_items.contract),"
+                      "lead=COALESCE(?,plan_items.lead)",
+                      (work_item, json.dumps(item.next_steps), item.status, time.time(), revision, contract, lead, lead))
             written.append({"work_item": work_item, "next_steps": item.next_steps, "status": item.status})
         if body.items:
             _bump(c)
@@ -258,10 +265,11 @@ def update_plan_item(work_item: str, body: PlanItemUpdateIn, _: Request) -> dict
     work_item = work_item.strip()
     _check_item(body, work_item)
     contract = _contract_json(body)
+    lead = None if body.lead is None else int(body.lead)
     with db() as c:
         changed = c.execute("UPDATE plan_items SET next_steps=?,status=?,updated_at=?,revision=revision+1,"
-                            "contract=COALESCE(?,contract) WHERE work_item=? AND revision=?",
-                            (json.dumps(body.next_steps), body.status, time.time(), contract, work_item,
+                            "contract=COALESCE(?,contract),lead=COALESCE(?,lead) WHERE work_item=? AND revision=?",
+                            (json.dumps(body.next_steps), body.status, time.time(), contract, lead, work_item,
                              body.revision)).rowcount
         if changed != 1:
             raise HTTPException(409, "plan item changed; GET /api/plan and retry with its revision")
@@ -450,7 +458,7 @@ def _items_held_by_recent_write(items: list[dict], now: float) -> set[str]:
 
 def _next_item(items: list[dict], now: float | None = None) -> dict | None:
     now = time.time() if now is None else now
-    candidates = [i for i in items if i["status"] in ACTIVE_STATUSES and i["next_steps"]]
+    candidates = [i for i in items if i["status"] in ACTIVE_STATUSES and i["next_steps"] and i["lead"]]
     busy = (_items_worked_by_others([i["work_item"] for i in candidates], now)
             | _items_held_by_recent_write(candidates, now))
     return next((i for i in candidates if i["work_item"] not in busy), None)

@@ -67,7 +67,8 @@ class LeaderBase(HandoffBase):
                       (time.time() - leader.LEAD_QUIET_SECONDS - 1,))
 
     def plan(self, steps=None):
-        body = {"items": [{"work_item": "w-1", "next_steps": steps or ["delegate build"], "status": "open"}]}
+        body = {"items": [{"work_item": "w-1", "next_steps": steps or ["delegate build"], "status": "open",
+                           "lead": True}]}
         response = self.c.put("/api/plan", json=body, headers={"X-Fleet": "1", "X-Fleet-Scope": "operate"})
         self.assertEqual(response.status_code, 200, response.text)
         self.age_plan_writes()
@@ -185,7 +186,7 @@ class LeaderTests(LeaderBase):
         with db() as c:
             c.execute("UPDATE tasks SET state='done' WHERE id=?", (build["id"],))
         body = {"items": [{"work_item": build["id"], "next_steps": [], "status": "pending_review"},
-                          {"work_item": "w-1", "next_steps": ["delegate build"], "status": "open"}]}
+                          {"work_item": "w-1", "next_steps": ["delegate build"], "status": "open", "lead": True}]}
         self.assertEqual(self.c.put("/api/plan", json=body, headers={"X-Fleet": "1", "X-Fleet-Scope": "operate"}).status_code, 200)
         self.age_plan_writes()
         leader.handoff.resources = lambda **_: [slot("claude", SONNET), slot("codex", "gpt-5.6-terra")]
@@ -294,7 +295,8 @@ class LeaderItemChoiceTests(LeaderBase):
 
     def put_items(self, items):
         current = {i["work_item"]: i["revision"] for i in self.c.get("/api/plan", headers=self.H).json()["items"]}
-        body = {"items": [{"work_item": n, "next_steps": steps, "status": status, "revision": current.get(n)}
+        body = {"items": [{"work_item": n, "next_steps": steps, "status": status, "revision": current.get(n),
+                           "lead": True}
                           for n, steps, status in items]}
         response = self.c.put("/api/plan", json=body, headers=self.H)
         self.assertEqual(response.status_code, 200, response.text)
@@ -544,7 +546,8 @@ class LeaderItemChoiceTests(LeaderBase):
 class PlanWarningTests(LeaderBase):
     """S1.2: warn when an item that names the owner is stored open."""
     H = {"X-Fleet": "1", "X-Fleet-Scope": "operate"}
-    WARNING = ("w-1 is open but a next step names the owner; store it blocked or the leader may start a paid lead")
+    WARNING = ("w-1 is open but a next step names the owner; store it blocked; the leader may start a paid lead only "
+               "if it is also set to lead")
 
     def write(self, steps, status="open"):
         body = {"items": [{"work_item": "w-1", "next_steps": steps, "status": status}]}
@@ -610,7 +613,8 @@ class BreakerBase(LeaderBase):
 
     def put_items(self, items):
         current = {i["work_item"]: i["revision"] for i in self.c.get("/api/plan", headers=self.H).json()["items"]}
-        body = {"items": [{"work_item": n, "next_steps": steps, "status": status, "revision": current.get(n)}
+        body = {"items": [{"work_item": n, "next_steps": steps, "status": status, "revision": current.get(n),
+                           "lead": True}
                           for n, steps, status in items]}
         response = self.c.put("/api/plan", json=body, headers=self.H)
         self.assertEqual(response.status_code, 200, response.text)
@@ -1057,6 +1061,99 @@ class LeaderHoldTests(BreakerBase):
         with db() as c:
             c.execute("UPDATE leader SET hold_until=? WHERE id=1", (time.time() - 1,))
         self.assertIsNone(self.c.get("/api/live").json()["leader"]["hold"])
+
+
+class LeaderOptInTests(LeaderBase):
+    """docs/SPEC-session-audit-2026-12-05-fixes.md U3 option A: leading is opt-in per plan item (2026-12-07)."""
+    H = {"X-Fleet": "1", "X-Fleet-Scope": "operate"}
+
+    def setUp(self):
+        super().setUp()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        self.real_tick = leader.tick
+
+        async def idle(now=None):
+            return None
+        leader.tick = idle  # only this test's ticks run (see LeaderItemChoiceTests.setUp)
+        self.base = self.lead_count()
+
+    def tearDown(self):
+        leader.tick = self.real_tick
+        with db() as c:  # tasks on these items would keep the leader off them in the next test
+            c.execute("DELETE FROM tasks WHERE work_item IN ('w-1','w-old')")
+        super().tearDown()
+
+    def at(self, now):
+        return self.c.portal.call(self.real_tick, now)
+
+    def write(self, lead=None):
+        """One open item with next steps; `lead` is omitted from the body unless a test asks for it."""
+        item = {"work_item": "w-1", "next_steps": ["delegate build"], "status": "open"}
+        if lead is not None:
+            item["lead"] = lead
+        response = self.c.put("/api/plan", json={"items": [item]}, headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.age_plan_writes()
+        return response.json()
+
+    def test_open_item_with_lead_unset_gets_no_lead_in_twenty_ticks(self):
+        written = self.write()
+        self.assertIs(written["items"][0]["lead"], False)
+        now = time.time()
+        for n in range(20):
+            self.assertIsNone(self.at(now + n * 3))
+        self.assertEqual(self.lead_count(), self.base)
+
+    def test_open_item_with_lead_true_gets_a_lead_on_the_next_tick(self):
+        written = self.write(lead=True)
+        self.assertIs(written["items"][0]["lead"], True)
+        current = self.at(time.time())
+        self.assertIn("session_task_id", current)
+        self.assertEqual(leader.record()["lead_item"], "w-1")
+        self.assertEqual(self.lead_count(), self.base + 1)
+
+    def test_a_row_written_before_the_column_reads_as_false(self):
+        with db() as c:  # the pre-U3 column set: no `lead`, so the ALTERed default applies
+            c.execute("INSERT INTO plan_items (work_item,next_steps,status,updated_at,revision) VALUES (?,?,?,?,?)",
+                      ("w-old", json.dumps(["delegate build"]), "open",
+                       time.time() - leader.LEAD_QUIET_SECONDS - 1, 1))
+        item = next(i for i in leader._items() if i["work_item"] == "w-old")
+        self.assertIs(item["lead"], False)
+        self.assertIsNone(self.at(time.time()))
+        self.assertEqual(self.lead_count(), self.base)
+
+    def test_put_plan_without_lead_keeps_the_stored_true(self):
+        written = self.write(lead=True)
+        body = {"items": [{"work_item": "w-1", "next_steps": ["next"], "status": "open",
+                           "revision": written["items"][0]["revision"]}]}
+        response = self.c.put("/api/plan", json=body, headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIs(response.json()["items"][0]["lead"], True)
+
+    def test_update_plan_item_without_lead_keeps_the_stored_true(self):
+        written = self.write(lead=True)
+        response = self.c.put("/api/plan/w-1", json={"next_steps": ["next"], "status": "open",
+                                                      "revision": written["items"][0]["revision"]},
+                              headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIs(response.json()["items"][0]["lead"], True)
+
+    def test_put_plan_with_explicit_lead_false_clears_the_stored_true(self):
+        written = self.write(lead=True)
+        body = {"items": [{"work_item": "w-1", "next_steps": ["next"], "status": "open", "lead": False,
+                           "revision": written["items"][0]["revision"]}]}
+        response = self.c.put("/api/plan", json=body, headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIs(response.json()["items"][0]["lead"], False)
+
+    def test_update_plan_item_can_clear_the_flag(self):
+        written = self.write(lead=True)
+        response = self.c.put("/api/plan/w-1", json={"next_steps": ["next"], "status": "open", "lead": False,
+                                                      "revision": written["items"][0]["revision"]},
+                              headers=self.H)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIs(response.json()["items"][0]["lead"], False)
+        self.assertIsNone(self.at(time.time()))
 
 
 def json_len(raw):

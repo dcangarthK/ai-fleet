@@ -346,7 +346,7 @@ LEAD_LOG_MAX = 50
 
 # docs/SPEC-session-audit-2026-12-05-fixes.md U1: one account's breaker and the whole leader's halt.
 BREAKER_WINDOW = 10 * 60  # creations inside this window count toward one account's breaker
-BREAKER_CHURN = 3  # creations on one account, with no plan progress in between, open its breaker
+BREAKER_CHURN = 3  # creations on one account since its count was last reset, whatever the item, open its breaker
 BREAKER_BASE = 15 * 60  # first wait; each reopening doubles it
 BREAKER_MAX = 4 * 3600
 BREAKER_LOG_MAX = 200
@@ -514,19 +514,27 @@ def _counted_leads(old: dict | None, work_item: str, now: float, replaced: str |
 def _adopt_successor(old: dict | None, old_task: dict, work_item: str, now: float,
                      breakers: dict | None = None) -> dict | None:
     """M5: a lead that a handoff already made for the limited one is the leader; a second would double the spend.
-    It is logged once against the item, so its own outcome counts toward the cap like a lead the tick made."""
+    It is logged once against the item, so its own outcome counts toward the cap like a lead the tick made, and once
+    in the breaker's creation log, so closing the item cannot drop it from the account and whole-leader windows (U1)."""
     marks = ",".join("?" * len(tasks.ACTIVE))
     with db() as c:
         row = c.execute(f"SELECT id,account,model FROM tasks WHERE kind='lead' AND parent_id=? AND state IN ({marks}) "
                         "ORDER BY created_at LIMIT 1", (old_task["id"], *tasks.ACTIVE)).fetchone()
         if row:
+            item = (old or {}).get("lead_item") or work_item
             log = [e for e in _load_log((old or {}).get("lead_log")) if e["at"] > now - LEAD_CAP_WINDOW]
             if all(e["id"] != row["id"] for e in log):
-                log = (log + [{"id": row["id"], "item": (old or {}).get("lead_item") or work_item, "at": now,
+                log = (log + [{"id": row["id"], "item": item, "at": now,
                                "account": row["account"] or "unknown", "reason": "account_limited",
                                "adopted": True}])[-LEAD_LOG_MAX:]
+            creations = [e for e in _load_creations(old) if e["at"] > now - LEADER_BREAKER_WINDOW]
+            if all(e["id"] != row["id"] for e in creations):
+                creations = (creations + [{"id": row["id"], "account": row["account"] or "unknown", "at": now,
+                                           "item": item,
+                                           "revision": (old or {}).get("lead_item_revision")}])[-BREAKER_LOG_MAX:]
             fields = {"session_task_id": row["id"], "account": row["account"], "model": row["model"],
-                      "not_before": None, "halted": 0, "lead_log": json.dumps(log)}
+                      "not_before": None, "halted": 0, "lead_log": json.dumps(log),
+                      "lead_creations": json.dumps(creations)}
             if breakers is not None:
                 fields["breakers"] = json.dumps(breakers)
             _write_record(fields)

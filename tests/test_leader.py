@@ -748,6 +748,22 @@ class LeaderBreakerTests(BreakerBase):
         old = [e for e in json.loads(leader.record()["lead_log"]) if e["id"] == "t-old"][0]
         self.assertEqual((old["account"], old["reason"]), ("unknown", "unknown"))
 
+    def test_u1_old_format_log_entries_count_toward_the_hourly_halt(self):
+        self.plan()
+        self.put_items([("w-1", ["lead this"], "open"), ("w-2", ["not yet"], "open")])
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        old = [{"id": f"t-old{n}", "item": "w-2", "at": now - 60 * (n + 1)} for n in range(9)]
+        with db() as c:  # rows written before the breaker carry no account and no reason
+            c.execute("INSERT INTO leader (id,plan_revision,halted,lead_log) VALUES (1,0,0,?)",
+                      (json.dumps(old),))
+        before = len(events_of("leader.breaker"))
+        tenth = self.at(now)
+        self.assertIn("session_task_id", tenth)
+        breaker = events_of("leader.breaker")
+        self.assertEqual(len(breaker), before + 1)
+        self.assertEqual(breaker[-1]["data"]["counts"]["unknown"], 9)
+
     def test_u1_limit_replacement_adopted_by_handoff_is_logged(self):
         self.plan()
         leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
@@ -762,6 +778,35 @@ class LeaderBreakerTests(BreakerBase):
         entry = [e for e in json.loads(leader.record()["lead_log"]) if e["id"] == child["id"]][0]
         self.assertEqual(entry["account"], "claude/owner-max")
         self.assertEqual(entry["reason"], "account_limited")
+
+    def test_u1_adopted_lead_counts_after_its_item_leaves_the_plan(self):
+        self.plan()
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra")]
+        now = time.time()
+        root = self.at(now)["session_task_id"]
+        self.fail(root, now, resets_at=now + 3600)
+        leader.handoff.resources = lambda **_: [slot("codex", "gpt-5.6-terra"), slot("claude", SONNET)]
+        child = self.ok(agent="claude", model=SONNET, kind="lead", worktree=False, repo=None,
+                        parent_id=root, replaces=root)
+        self.at(now + 1)  # adopts the handoff child
+        self.at(now + 2)  # a later adopt tick must not log the child twice
+        creations = json.loads(leader.record()["lead_creations"])
+        self.assertEqual([e["id"] for e in creations].count(child["id"]), 1)
+        self.put_items([("w-1", ["paused"], "blocked")])
+        self.at(now + 3)  # closing the item prunes its lead_log entries only
+        self.assertEqual([e for e in json.loads(leader.record()["lead_log"]) if e["id"] == child["id"]], [])
+        stored = json.loads(leader.record()["lead_creations"])
+        self.assertEqual([e["id"] for e in stored].count(child["id"]), 1)
+        seeds = [{"id": f"t-seed{n}", "account": "codex/owner-plus", "at": now - 60 * (n + 1),
+                  "item": "w-old", "revision": 0} for n in range(7)]
+        with db() as c:  # nine creations inside the hour, the adopted child among them
+            c.execute("UPDATE leader SET lead_creations=? WHERE id=1", (json.dumps(stored + seeds),))
+        self.fail(child["id"], now + 4, reason="error")
+        self.put_items([("w-1", ["after the adopt"], "open")])
+        before = len(events_of("leader.breaker"))
+        tenth = self.at(now + 10)
+        self.assertIn("session_task_id", tenth)
+        self.assertEqual(len(events_of("leader.breaker")), before + 1)
 
     def test_u1_jitter_never_negative(self):
         for _ in range(2000):

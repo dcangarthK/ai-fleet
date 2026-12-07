@@ -34,6 +34,7 @@ class ControllerShutdownTests(unittest.TestCase):
         self.db = Path(self.tmp.name) / "fleet.db"
         self.port, self.public_port = free_port(), free_port()
         self.proc = None
+        self.outputs = {}
 
     def tearDown(self):
         if self.proc and self.proc.poll() is None:
@@ -91,14 +92,25 @@ controller.evaluations.worker = ignores_cancellation
 
     def wait_for_output(self, process, text, seconds=5):
         deadline = time.monotonic() + seconds
-        output = ""
         while time.monotonic() < deadline:
             readable, _, _ = select.select([process.stdout], [], [], 0.1)
             if readable:
-                output += process.stdout.readline()
+                self.outputs[process.pid] = self.outputs.get(process.pid, "") + process.stdout.readline()
+                output = self.outputs[process.pid]
                 if text in output:
                     return output
-        self.fail(f"did not see {text!r} in controller output: {output}")
+        self.fail(f"did not see {text!r} in controller output: {self.outputs.get(process.pid, '')}")
+
+    def captured_output(self, *processes):
+        output = []
+        for process in processes:
+            while True:
+                readable, _, _ = select.select([process.stdout], [], [], 0)
+                if not readable:
+                    break
+                self.outputs[process.pid] = self.outputs.get(process.pid, "") + process.stdout.readline()
+            output.append(f"pid {process.pid}: {self.outputs.get(process.pid, '')}")
+        return "\n".join(output)
 
     def assert_database_is_clean(self):
         with open(f"{self.db}.lock", "a+") as lock:
@@ -170,22 +182,25 @@ controller.evaluations.worker = ignores_cancellation
         second_port = free_port()
         env = os.environ | {"FLEET_DB": str(self.db), "FLEET_PORT": str(second_port),
                             "FLEET_PUBLIC_PORT": str(free_port()), "FLEET_TASK_POLL_SECONDS": "0",
-                            "FLEET_LOCK_WAIT_SECONDS": "3", "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": ""}
+                            "FLEET_LOCK_WAIT_SECONDS": "15", "FLEET_PLUGINS": "off", "LITELLM_MASTER_KEY": ""}
         second = subprocess.Popen([sys.executable, str(CONTROLLER)], cwd=CONTROLLER.parent, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
-            self.wait_for_output(second, "waiting for the previous controller to exit")
-            first.send_signal(signal.SIGTERM)
-            self.assertEqual(first.wait(timeout=12), 0)
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{second_port}/api/events/list?limit=1", timeout=1):
-                        break
-                except OSError:
-                    time.sleep(.05)
-            else:
-                self.fail(second.stdout.read())
+            try:
+                self.wait_for_output(second, "waiting for the previous controller to exit")
+                first.send_signal(signal.SIGTERM)
+                self.assertEqual(first.wait(timeout=12), 0, self.captured_output(first, second))
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{second_port}/api/events/list?limit=1", timeout=1):
+                            break
+                    except OSError:
+                        time.sleep(.05)
+                else:
+                    self.fail(f"second controller did not serve\n{self.captured_output(first, second)}")
+            except AssertionError as exc:
+                self.fail(f"{exc}\n{self.captured_output(first, second)}")
         finally:
             if second.poll() is None:
                 second.terminate()

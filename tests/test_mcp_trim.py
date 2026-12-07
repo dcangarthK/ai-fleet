@@ -248,5 +248,13 @@ class ReviewVerdict(Stub):  # V3.2: a settled review always shows a verdict
         self.assertEqual(out["verdict"], "")
 
 
+class LeftoverWorktrees(Stub):  # V8: the trimmed fleet status keeps leftover_worktrees
+    def test_trimmed_and_full_fleet_status_keep_leftover_worktrees(self):
+        leftovers = {"count": 3, "ids": ["t-00000001", "t-00000002", "t-00000004"]}
+        self.reply(Reply(200, {"nodes": [], "assignments": [], "budget": {}, "leftover_worktrees": leftovers}))
+        self.assertEqual(json.loads(server.fleet_status())["leftover_worktrees"], leftovers)
+        self.assertEqual(json.loads(server.fleet_status(full=True))["leftover_worktrees"], leftovers)
+
+
 if __name__ == "__main__":
     unittest.main()

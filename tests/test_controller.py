@@ -51,7 +51,11 @@ FAKE_TS = TMP / "tailscale"
 FAKE_TS.write_text("#!/bin/sh\necho '{\"Peer\":{}}'\n")
 FAKE_TS.chmod(0o755)
 (TMP / "no-plugins").mkdir(exist_ok=True)  # never load the real notification plugin in tests
-os.environ.update({"FLEET_PLUGINS_DIR": str(TMP / "no-plugins"), "FLEET_DB": str(TMP / "fleet.db"), "TAILSCALE_BIN": str(FAKE_TS),
+FLEET_HOME = TMP / "fleet"
+FLEET_HOME.mkdir(exist_ok=True)
+(FLEET_HOME / "runner.token").write_text("test-runner-token\n")  # never fall back to the owner's real one
+os.environ.update({"FLEET_PLUGINS_DIR": str(TMP / "no-plugins"), "FLEET_DB": str(TMP / "fleet.db"),
+                   "FLEET_DIR": str(FLEET_HOME), "TAILSCALE_BIN": str(FAKE_TS),
                    "FLEET_POLL_SECONDS": "0.3", "FLEET_TASK_POLL_SECONDS": "0.2",
                    "FLEET_PUBLIC_HOST": "master.tail.ts.net", "FLEET_PUBLIC_PORT": "8701", "LITELLM_MASTER_KEY": "",
                    "FLEET_SKILLS_DIR": str(SKILLS_DIR), "FLEET_INSTRUCTIONS_DIR": str(TMP / "no-instructions"),

@@ -53,9 +53,8 @@ class OrchestratorGuardTests(unittest.TestCase):
         code, output = self.spawn("s-1", "two")
         self.assertEqual((code, output), (0, ""))
 
-    def test_stash_refuses_state_moving_forms_outside_builder_worktrees(self):
-        for command in ("git stash", "git stash push", "git stash save", "git stash -u",
-                        "git stash pop", "git stash apply", "git stash drop"):
+    def test_stash_refuses_only_the_forms_named_by_v2_outside_builder_worktrees(self):
+        for command in ("git stash", "git stash push", "git stash save", "git stash -u"):
             code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                       "tool_input": {"command": command}, "cwd": "/owner/repo"})
             self.assertEqual(code, 2, command)
@@ -64,7 +63,8 @@ class OrchestratorGuardTests(unittest.TestCase):
     def test_stash_allows_inspection_and_builder_worktrees(self):
         builder_repo = self.home / ".ai-fleet" / "worktrees" / "t-1"
         for command, cwd in (("git stash list", "/owner/repo"), ("git stash show", "/owner/repo"),
-                             ("git stash pop", str(builder_repo))):
+                             ("git stash pop", "/owner/repo"), ("git stash apply", "/owner/repo"),
+                             ("git stash branch topic", "/owner/repo"), ("git stash pop", str(builder_repo))):
             code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
                                       "tool_input": {"command": command}, "cwd": cwd})
             self.assertEqual((code, output), (0, ""), command)
@@ -76,16 +76,54 @@ class OrchestratorGuardTests(unittest.TestCase):
             for payload in (
                 {"tool_name": "Write", "tool_input": {"file_path": str(builder_file)}},
                 {"tool_name": "Edit", "tool_input": {"file_path": str(builder_file)}},
-                {"tool_name": "Bash", "tool_input": {"command": "git add file.py"}, "cwd": str(builder_file)},
+                {"tool_name": "Bash", "tool_input": {"command": "git -C " + str(builder_file) + " add file.py"}},
                 {"tool_name": "Bash", "tool_input": {"command": "git -C " + str(builder_file) + " commit -m x"}},
-                {"tool_name": "Bash", "tool_input": {"command": "git merge topic"}, "cwd": str(builder_file)},
-                {"tool_name": "Bash", "tool_input": {"command": "git rebase main"}, "cwd": str(builder_file)},
-                {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}, "cwd": str(builder_file)},
-                {"tool_name": "Bash", "tool_input": {"command": "git checkout -- file.py"}, "cwd": str(builder_file)},
+                {"tool_name": "Bash", "tool_input": {"command": "git -C " + str(builder_file) + " merge topic"}},
+                {"tool_name": "Bash", "tool_input": {"command": "git -C " + str(builder_file) + " rebase main"}},
+                {"tool_name": "Bash", "tool_input": {"command": "git -C " + str(builder_file) + " reset --hard"}},
+                {"tool_name": "Bash", "tool_input": {"command": "git -C " + str(builder_file) + " checkout -- file.py"}},
             ):
                 code, output = self.hook({"session_id": "s-1", **payload}, task=task)
                 self.assertEqual(code, 2, payload)
                 self.assertIn(f"builder worktree t-1 is {state}; do not edit it", output)
+
+    def test_allows_builder_session_to_edit_its_own_live_worktree(self):
+        builder_file = self.home / ".ai-fleet" / "worktrees" / "t-1" / "file.py"
+        for payload in (
+            {"tool_name": "Write", "tool_input": {"file_path": str(builder_file)}, "cwd": str(builder_file)},
+            {"tool_name": "Bash", "tool_input": {"command": "git add file.py"}, "cwd": str(builder_file)},
+        ):
+            self.assertEqual(self.hook({"session_id": "s-1", **payload}, task={"state": "working"}), (0, ""))
+
+    def test_refuses_bypasses_and_other_state_moving_git_operations(self):
+        builder = self.home / ".ai-fleet" / "worktrees" / "t-1"
+        builder_text = str(builder)
+        cases = (
+            "git -C $HOME/.ai-fleet/worktrees/t-1 add file.py",
+            "git -C ~/.ai-fleet/worktrees/t-1 add file.py",
+            f"cd {builder_text} && git add file.py",
+            f"sh -c 'git -C {builder_text} add file.py'",
+            f"eval 'git -C {builder_text} clean -fd'",
+            f"echo ok & git -C {builder_text} restore file.py",
+            f"git log && git -C {builder_text} switch topic",
+            f"git --work-tree {builder_text} --git-dir /tmp/other add file.py",
+            f"git --git-dir {builder_text}/.git add file.py",
+            f"git -C {builder_text} cherry-pick deadbeef",
+            f"git -C {builder_text} am patch.mbox",
+        )
+        for command in cases:
+            code, output = self.hook({"session_id": "s-1", "tool_name": "Bash",
+                                      "tool_input": {"command": command}, "cwd": "/owner/repo"},
+                                     task={"state": "working"})
+            self.assertEqual(code, 2, command)
+            self.assertIn("builder worktree t-1 is working; do not edit it", output)
+
+    def test_refuses_case_variant_of_a_builder_worktree_path(self):
+        builder_file = self.home / ".ai-fleet" / "worktrees" / "t-1" / "file.py"
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Write", "tool_input": {
+            "file_path": str(builder_file).upper()}}, task={"state": "working"})
+        self.assertEqual(code, 2)
+        self.assertIn("builder worktree t-1 is working; do not edit it", output)
 
     def test_allows_edits_outside_live_builder_worktrees_and_after_settlement(self):
         builder_file = self.home / ".ai-fleet" / "worktrees" / "t-1" / "file.py"
@@ -98,6 +136,12 @@ class OrchestratorGuardTests(unittest.TestCase):
         for payload, task in cases:
             self.assertEqual(self.hook({"session_id": "s-1", **payload}, task=task), (0, ""))
 
+    def test_allowed_write_does_not_persist_session_state(self):
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Write",
+                                  "tool_input": {"file_path": "/owner/repo/file.py"}})
+        self.assertEqual((code, output), (0, ""))
+        self.assertFalse((self.home / ".ai-fleet" / "orchestrator-sessions.json").exists())
+
     def test_refuses_builder_worktree_edits_when_controller_is_unavailable(self):
         builder_file = self.home / ".ai-fleet" / "worktrees" / "t-1" / "file.py"
         code, output = self.hook({"session_id": "s-1", "tool_name": "Write",
@@ -105,10 +149,29 @@ class OrchestratorGuardTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("cannot verify builder worktree t-1", output)
 
+    def test_allows_non_task_path_under_worktrees_when_controller_is_unavailable(self):
+        scratch_file = self.home / ".ai-fleet" / "worktrees" / "scratch" / "file.py"
+        self.assertEqual(self.hook({"session_id": "s-1", "tool_name": "Write",
+                                    "tool_input": {"file_path": str(scratch_file)}}, error=OSError("down")),
+                         (0, ""))
+
     def test_first_compaction_warns_without_refusing(self):
         code, output = self.hook({"session_id": "s-1", "source": "compact"})
         self.assertEqual(code, 0)
         self.assertIn("one more compaction ends spawning; put_plan at the next batch boundary", output)
+
+    def test_second_work_item_notice_records_the_claim_and_respects_compaction_stop(self):
+        self.assertEqual(self.spawn("s-1", "one")[0], 0)
+        code, output = self.spawn("s-1", "two")
+        self.assertEqual(code, 0)
+        self.assertIn("one more compaction ends spawning", output)
+        state = json.loads((self.home / ".ai-fleet" / "orchestrator-sessions.json").read_text())
+        self.assertEqual(state["sessions"]["s-1"]["work_item"], "two")
+        self.assertEqual(state["items"]["/repo\ntwo"]["session"], "s-1")
+        for _ in range(2):
+            self.hook({"session_id": "s-1", "source": "compact"})
+        code, _ = self.spawn("s-1", "three")
+        self.assertEqual(code, 2)
 
     def test_refuses_spawn_without_work_item(self):
         code, output = self.hook({"session_id": "s-1", "tool_name": "mcp__local-llm__spawn_task",
@@ -250,14 +313,15 @@ class OrchestratorGuardTests(unittest.TestCase):
         after = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
         self.assertEqual(before, after)
 
-    def test_second_item_notice_does_not_renew_its_claim(self):
+    def test_second_item_notice_renews_and_records_its_claim(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
         state_path = self.home / ".ai-fleet" / "orchestrator-sessions.json"
         before = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
         self.now += 60
         self.assertEqual(self.spawn("s-a", "Y")[0], 0)
         after = json.loads(state_path.read_text())["sessions"]["s-a"]["last_seen"]
-        self.assertEqual(before, after)
+        self.assertEqual(after, self.now)
+        self.assertGreater(after, before)
 
     def test_acceptance_9_controller_failure_fails_open_for_item_check_and_is_logged(self):
         self.assertEqual(self.spawn("s-a", "X")[0], 0)
@@ -585,6 +649,12 @@ class OrchestratorGuardTests(unittest.TestCase):
                              "tool_input": {"command": "git log fleet/t-1"}, "cwd": str(ROOT)},
                             task={"gate_result": {"state": "failed"}})
         self.assertEqual(code, 0)
+
+    def test_ignores_read_only_git_merge_base(self):
+        code, output = self.hook({"session_id": "s-1", "tool_name": "Bash", "tool_input": {
+            "command": "git merge-base --is-ancestor deadbeef fleet/t-1"}, "cwd": str(ROOT)},
+                                 task={"gate_result": {"state": "failed"}})
+        self.assertEqual((code, output), (0, ""))
 
     def test_project_settings_register_all_guard_hooks(self):
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())

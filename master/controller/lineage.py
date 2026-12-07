@@ -129,6 +129,7 @@ _DATED_RESET_RE = re.compile(
 _MONTHS = {name: number for number, name in enumerate(
     ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
      "december"), 1)}
+_MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 def _parse_dated_reset(text: str, after: float, local_tz: datetime.tzinfo | None) -> float | None:
@@ -205,10 +206,16 @@ def parse_reset(text: str | None, after: float, local_tz: datetime.tzinfo | None
     return None
 
 
-def clock(ts: float, tz: datetime.tzinfo | None = None) -> str:
-    """12-hour clock time, e.g. "2:30 PM"."""
+def clock(ts: float, tz: datetime.tzinfo | None = None, now: float | None = None) -> str:
+    """12-hour clock time with its zone, e.g. "2:30 PM SAST"; the date is added when it is not today
+    ("7 Dec 9:00 AM SAST"). `now` (default: the current time) decides what today is, in the same zone."""
     moment = datetime.datetime.fromtimestamp(ts, tz) if tz else datetime.datetime.fromtimestamp(ts).astimezone()
-    return f"{moment.hour % 12 or 12}:{moment.minute:02d} {'AM' if moment.hour < 12 else 'PM'}"
+    today = (datetime.datetime.fromtimestamp(now, tz) if now is not None and tz
+             else datetime.datetime.fromtimestamp(now).astimezone() if now is not None
+             else datetime.datetime.now(moment.tzinfo))
+    date = f"{moment.day} {_MONTH_ABBR[moment.month - 1]} " if moment.date() != today.date() else ""
+    zone = f" {moment.tzname()}" if moment.tzname() else ""
+    return f"{date}{moment.hour % 12 or 12}:{moment.minute:02d} {'AM' if moment.hour < 12 else 'PM'}{zone}"
 
 
 LIKELY_RESET_SECONDS = 5 * 3600  # Claude's usage windows are 5 hours
@@ -256,7 +263,7 @@ def display_status(task: dict, tz: datetime.tzinfo | None = None, now: float | N
             if resets:
                 if resets <= now:
                     return {"tone": "attention", "label": "Limit cleared: resume or hand off"}
-                return {"tone": "paused", "label": f"Paused: limit, resets {clock(resets, tz)}"}
+                return {"tone": "paused", "label": f"Paused: limit, resets {clock(resets, tz, now)}"}
             ended = task.get("ended_at")
             if ended and now - ended > LIKELY_RESET_SECONDS:
                 return {"tone": "attention", "label": "Limit cleared: resume or hand off"}

@@ -180,8 +180,10 @@ async def try_start(task: dict) -> bool:
             task_state.update(task["id"], **fields)
         _busy.pop(task["id"], None)  # held for another reason: an older 429 no longer counts
         return False
-    if held_until and (task.get("runs") or 0) >= 1:
-        _busy.pop(task["id"], None)  # a re-queued limit failure continues its own session
+    if (held_until or task.get("budget_wait") == "slot") and (task.get("runs") or 0) >= 1:
+        # A re-queued limit failure or a continuation that waited for a slot continues its own session; a fresh
+        # start would lose the session and its pre-approved tools (V4 HIGH).
+        _busy.pop(task["id"], None)
         import capacity
         return await capacity.restart_requeued(task)
     # The lease: claimed only on the node this check was for; a re-placement in between wins (12.5).
@@ -632,18 +634,21 @@ async def auto_approve_denials(task: dict) -> None:
         await resume(task_state.get_task(task["id"]), "Policy pre-approves the tools you were denied: " + ", ".join(tools)
                      + ". Continue the task.", tools, auto_approved=True)
     except NotAdmitted as exc:
-        # Admission deferred or refused it: the task stays blocked for the owner and the round isn't spent.
+        # A refusal keeps the task blocked for the owner; a deferral is a queue, not a decision (V4.1). The round
+        # isn't spent either way.
         task_state.update(task["id"], auto_approvals=rounds, error=str(exc.detail))
         verdict = exc.verdict or {}
-        if verdict.get("wait") == "limit" and (verdict.get("until") or 0) > time.time():
-            # A usage limit: hold the task queued until the reset (as requeue_limit_wait does) instead of leaving
-            # it blocked, and keep the pre-approved tools so the resume gets them.
+        wait = verdict.get("wait")
+        if wait in ("limit", "slot") and (wait == "slot" or (verdict.get("until") or 0) > time.time()):
+            # A usage limit holds the task queued until the reset; a full slot queues it with no time (V4.1, V4.2).
+            # Either way keep the pre-approved tools so the start path resumes it.
+            until = verdict.get("until") if wait == "limit" else None
             current = task_state.get_task(task["id"])
             kept = task_view.approvable_tools(current, [*(current.get("approved_tools") or []), *tools])
-            if task_state.transition(current, {current["state"]}, "queued", not_before=verdict["until"], budget_wait="limit",
+            if task_state.transition(current, {current["state"]}, "queued", not_before=until, budget_wait=wait,
                           ended_at=None, approved_tools=json.dumps(kept), error=str(exc.detail)):
                 emit(task["id"], "task.auto_approve_held", {"title": task["title"], "tools": tools,
-                                                            "reason": str(exc.detail), "queued_until": verdict["until"]})
+                                                            "reason": str(exc.detail), "queued_until": until})
                 return
         emit(task["id"], "task.auto_approve_held", {"title": task["title"], "tools": tools,
                                                     "reason": str(exc.detail)})
@@ -766,7 +771,10 @@ def continuation(task: dict, *, effort: str | None = None, now: float | None = N
 class NotAdmitted(HTTPException):
     """A continuation that admission deferred or refused (409); `verdict` says which, why and until when."""
     def __init__(self, verdict: dict):
-        when = f" (try again after {clock(verdict['until'])})" if verdict.get("until") else ""
+        # Only a limit wait carries a provider reset worth quoting. A slot or node deferral retries shortly, so
+        # it gets no time: "waiting for a codex slot", never "(try again after ...)" (V4.2).
+        when = (f" (try again after {clock(verdict['until'])})"
+                if verdict.get("until") and verdict.get("wait") == "limit" else "")
         super().__init__(409, f"{verdict['reason']}{when}")
         self.verdict = verdict
 

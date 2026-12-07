@@ -26,6 +26,7 @@ from store import db
 
 MAX_RESTART_FAILURES = 3  # runner refusals of a re-queued task's resume, per run, before it stops retrying
 RESUME_TEXT = "The usage limit has reset. Continue the task where you stopped."
+SLOT_RESUME_TEXT = "A slot is free. Continue the task where you stopped."
 _SEEN: set = set()  # shadow decisions already recorded (one event per distinct decision)
 _LIMIT_SEEN: dict[str, str] = {}
 
@@ -370,6 +371,26 @@ async def slot_reroute_tick(now: float | None = None) -> list[str]:
     return moved_ids
 
 
+async def resume_slot_waits() -> list[str]:
+    """Wake continuations queued for a slot (`runs >= 1`, no reset time) so `try_start` resumes their own session.
+    A slot is not a usage limit, so this runs in both capacity modes. Oldest first; each task is re-read under its
+    lock, and `try_start` keeps it queued while the slot is still full."""
+    with db() as c:
+        ids = [r[0] for r in c.execute(
+            "SELECT id FROM tasks WHERE state='queued' AND budget_wait='slot' AND COALESCE(runs,0)>=1 "
+            "AND not_before IS NULL ORDER BY created_at, rowid")]
+    resumed = []
+    for task_id in ids:
+        async with tasks._locks[task_id]:
+            task = tasks.get_task(task_id)
+            if (task["state"] != "queued" or task.get("budget_wait") != "slot"
+                    or (task.get("runs") or 0) < 1 or task.get("not_before")):
+                continue
+            if await tasks.try_start(task):
+                resumed.append(task_id)
+    return resumed
+
+
 # ---------- requirement 4: limit failures re-queue ----------
 
 async def requeue_on_limit(task_id: str, now: float | None = None) -> bool:
@@ -410,8 +431,9 @@ async def requeue_on_limit(task_id: str, now: float | None = None) -> bool:
 
 
 async def restart_requeued(task: dict) -> bool:
-    """Called by try_start (task lock held, limit cleared, not_before passed) for a re-queued task: continue its
-    session, as a scheduled resume does. It passes the same continuation admission; it stays queued if refused."""
+    """Called by try_start (task lock held, limit cleared or slot free) for a re-queued task: continue its
+    session, as a scheduled resume does. `not_before` may be None for a slot wait. It passes the same continuation
+    admission; it stays queued if refused."""
     verdict = tasks.continuation(task, now=usage.now())
     if verdict["outcome"] != "admit":
         if str(verdict["reason"]).startswith("context_capped"):
@@ -425,10 +447,12 @@ async def restart_requeued(task: dict) -> bool:
         return False
     node = tasks.node_of(task)
     account = budget.task_account(task)
+    slot_wait = task.get("budget_wait") == "slot"
+    text = SLOT_RESUME_TEXT if slot_wait else RESUME_TEXT
     budget.RESERVED[task["id"]] = (task["budget_key"], account, task.get("node_id"))
     try:
         await tasks.runner_call(node, "POST", f"/jobs/{task['id']}/message",
-                                {"text": RESUME_TEXT, "allowed_tools": list(task.get("approved_tools") or []),
+                                {"text": text, "allowed_tools": list(task.get("approved_tools") or []),
                                  "mode": None})
     except HTTPException as exc:
         tasks.update(task["id"], error=str(exc.detail))
@@ -439,9 +463,9 @@ async def restart_requeued(task: dict) -> bool:
     runs = (task.get("runs") or 0) + 1
     if tasks.transition(task, {"queued"}, "working", where_node=task.get("node_id"), runs=runs, not_before=None,
                         ended_at=None, error=None, budget_wait=None, denials="[]", usage=None, num_turns=None,
-                        run_prompt_bytes=len(RESUME_TEXT)):
+                        run_prompt_bytes=len(text)):
         emit(task["id"], "task.resumed", {"title": task.get("title"), "run": runs, "from": "queued",
-                                          "reason": "limit reset"})
+                                          "reason": "slot free" if slot_wait else "limit reset"})
     return True
 
 
@@ -480,3 +504,7 @@ async def tick(now: float | None = None) -> None:
         await slot_reroute_tick(now)
     except Exception as exc:  # a failed slot reroute must not stop the poll loop
         print(f"slot reroute failed: {exc!r}")
+    try:
+        await resume_slot_waits()
+    except Exception as exc:  # a failed wake must not stop the poll loop
+        print(f"slot wait resume failed: {exc!r}")
